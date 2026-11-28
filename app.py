@@ -127,7 +127,7 @@ Javobni FAQAT JSON massiv ko'rinishida qaytar:
     for attempt in range(3):
         try:
             resp = client.models.generate_content(
-                model="gemini-2.5-flash",
+                model=os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"),
                 contents=prompt,
                 config=types.GenerateContentConfig(response_mime_type="application/json"),
             )
