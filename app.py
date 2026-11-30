@@ -117,19 +117,46 @@ def clean_slides(raw, count):
     return slides[:count]
 
 
+def research_topic(topic: str) -> str:
+    """1-bosqich: Gemini internetdan (Google Search) qidirib, mavzu bo'yicha erkin, batafsil ma'lumot yozadi."""
+    if not client or os.environ.get("RESEARCH", "1") != "1":
+        return ""
+    model = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+    prompt = (
+        f"{topic} haqida batafsil va to'liq ma'lumot ber. Barcha muhim sanalar, ismlar, joy nomlari, "
+        "voqealar, raqamlar va misollarni keltir. O'zbek tilida (lotin yozuvida) yoz."
+    )
+    attempts = [True, True, False]  # oxirgisi: qidiruvsiz (agar qidiruv ishlamasa)
+    for i, use_search in enumerate(attempts):
+        try:
+            cfg = types.GenerateContentConfig(
+                tools=[types.Tool(google_search=types.GoogleSearch())] if use_search else None,
+                max_output_tokens=16384,
+            )
+            resp = client.models.generate_content(model=model, contents=prompt, config=cfg)
+            text = (resp.text or "").strip()
+            if len(text) > 300:
+                print(f"Tadqiqot tayyor ({'internet bilan' if use_search else 'qidiruvsiz'}, {len(text)} belgi)")
+                return text[:14000]
+        except Exception as e:
+            print(f"Tadqiqot urinish {i + 1} xatosi: {str(e)[:200]}")
+            time.sleep(2)
+    return ""
+
+
 def proofread_slides(slides):
     """Ikkinchi o'tish: imlo, grammatika, sarlavha-matn mosligini tekshirish."""
     if os.environ.get("PROOFREAD", "1") != "1" or not client:
         return slides
     payload = [{"title": x["title"], "points": x["points"], "highlight": x["highlight"]} for x in slides]
     prompt = f"""
-Quyida o'zbek tilidagi (lotin) taqdimot matni JSON ko'rinishida berilgan. Muharrir sifatida tekshir va tuzat:
-1. Imlo va grammatik xatolarni to'g'irla (masalan: e'tirof, rahbarlik, loyallik, ta'minlash).
-2. Har bir punktda sarlavha va jumla bir-biriga mos bo'lsin. Mos bo'lmasa, jumlani sarlavhaga moslab qayta yoz.
-3. Tugallanmagan, g'alati yoki ma'nosiz jumlalarni to'liq, tabiiy jumlaga aylantir.
-4. O'ylab topilgan raqam, foiz yoki isbotlanmagan da'volarni olib tashla yoki ehtiyotkorroq ifodala.
+Quyida o'zbek tilidagi (lotin) taqdimot matni JSON ko'rinishida berilgan. Muharrir sifatida faqat quyidagilarni tuzat:
+1. Imlo va grammatik xatolar (masalan: e'tirof, rahbarlik, loyallik, ta'minlash, asrab-avaylash).
+2. Tugallanmagan yoki g'alati jumlalarni tabiiy, to'liq jumlaga aylantir.
+3. Sarlavha va jumla bir-biriga mos bo'lsin.
+Sanalar, ismlar, joy nomlari, raqamlar va faktlarni O'ZGARTIRMA va OLIB TASHLAMA. Mazmunni qisqartirma.
 Tuzilmani o'zgartirma: massiv uzunligi, har slayddagi punktlar soni va "Sarlavha: jumla" formati bir xil qolsin.
-Mazmunni keraksiz qisqartirma yoki uzaytirma. Faqat JSON massivni qaytar.
+Faqat JSON massivni qaytar.
 
 {json.dumps(payload, ensure_ascii=False)}
 """
@@ -165,43 +192,30 @@ def generate_slide_data(topic: str, count: int):
     if not client:
         raise RuntimeError("GEMINI_API_KEY sozlanmagan.")
 
+    research = research_topic(topic)
+    if research:
+        source = f"Quyida \"{topic}\" mavzusi bo'yicha to'plangan ma'lumot berilgan:\n\n{research}\n\n"
+        task = "Shu ma'lumot asosida"
+    else:
+        source, task = "", f"\"{topic}\" mavzusida o'z bilimingdan foydalanib"
     prompt = f"""
-Mavzu: "{topic}".
-Shu mavzuda {count} ta slayddan iborat taqdimot tuzib ber. U tinglovchi uchun foydali, aniq va izchil bo'lsin.
+{source}{task} {count} ta slayddan iborat taqdimot tuz.
+Ma'lumotdagi sanalar, ismlar, joy nomlari, raqamlar va voqealarni slaydlarga to'liq kirit, mazmunni boyit.
 
-UMUMIY TUZILMA: 1-slayd titul. 2-slayd kirish (tushunchasi va ahamiyati). Keyingi slaydlar mantiqiy
-ketma-ketlikda, har biri bitta aniq kichik mavzuni ochadi va bir-birini takrorlamaydi. Oxirgi slayd xulosa.
+Tuzilma: 1-slayd titul, 2-slayd kirish, keyingi slaydlar mantiqiy ketma-ketlikda, oxirgi slayd xulosa.
+Slaydlar bir-biriga o'xshamasin: har birida har xil yo'nalish bo'lsin (ta'rif, voqealar xronologiyasi, bosqichlar,
+shaxslar, solishtirish, misol, savol-javob, tavsiyalar va hokazo), mavzuga qaysi biri mos kelsa o'shani ishlat.
 
-MUHIM: slaydlar bir xil qolipda bo'lmasin! Har bir slaydga quyidagi "format"lardan birini tanla va
-punktlarni shu formatga mos yoz. Ketma-ket ikki slayd bir xil formatda bo'lmasin, formatlar aralash kelsin:
-- "tushuncha": ta'rif, asosiy belgilari, turlari, ahamiyati (3-4 punkt);
-- "bosqichlar": ketma-ket jarayon, punktlar tartib bilan qadam-baqadam (4-5 punkt, sarlavha qadam nomi);
-- "taqqoslash": ikki yondashuv yoki tushunchani solishtirish; sarlavhalar "Afzalligi", "Kamchiligi", "Qachon qo'llanadi" kabi (4 punkt);
-- "faktlar": 3-4 ta muhim tezis, har birini jumla bilan asosla;
-- "keys": BITTA aniq hayotiy voqea hikoya qilinadi: "Vaziyat", "Muammo", "Yechim", "Natija" sarlavhali punktlar (4 punkt);
-- "xatolar": keng tarqalgan xatolar va to'g'ri yo'li (sarlavhada xato, jumlada qanday tuzatish) (3-4 punkt);
-- "maslahatlar": amaliy tavsiyalar, sarlavhalar buyruq shaklida (masalan "Rejalashtiring") (4 punkt);
-- "savol-javob": sarlavha savol shaklida, jumla qisqa javob (3-4 punkt).
-"keys" formatini butun taqdimotda ko'pi bilan 2 marta ishlat. Har bir slaydga "Misol" punktini majburan qo'shma:
-misol faqat kerak bo'lgan joyda, mavzuga tabiiy ravishda mos kelsa kiritiladi. Punktlar soni slaydlarda 3 dan 5 gacha bo'lib, turlicha bo'lsin.
-
-Titul slaydi: "format": "titul", "title" - taqdimot nomi, "points" - bitta qisqa kichik sarlavha (sarlavhasiz jumla), "highlight" - bo'sh.
-Xulosa slaydi: "format": "xulosa", 4 ta asosiy xulosa.
-
-Har bir slaydda:
-- "title": aniq va qisqa sarlavha;
-- "points": "Qisqa sarlavha: to'liq jumla" ko'rinishida, jumla 12-20 so'z;
-- sarlavha va jumla bir-biriga aniq mos bo'lsin: sarlavha nima haqida bo'lsa, jumla aynan shu haqida gapirsin;
-- har bir jumla to'liq, grammatik to'g'ri va ma'noli bo'lsin;
-- "samaradorlik oshadi", "muvaffaqiyatli bo'ladi" kabi umumiy, mazmunsiz gaplarni takrorlama, aniq amal, vosita yoki natijani yoz;
-- aniq bilmagan raqam, foiz, statistika, qonun moddasi yoki tadqiqot nomini o'ylab topma;
-- "highlight": slayd sarlavhasini takrorlamasin. U yangi, esda qoladigan fikr bo'lsin: muhim eslatma, qiziqarli fakt
-  yoki amaliy xulosa (bitta to'liq jumla, 10-16 so'z). Har slaydda highlight har xil boshlansin.
-Matnlar o'zbek tilida (lotin). Imloga alohida e'tibor ber (masalan: e'tirof, rahbarlik, loyallik), so'zlarni xatosiz yoz.
-"image_query" - inglizcha, 2-3 ta oddiy kalit so'z (masalan "business meeting", "team work"), shu slayd mavzusiga mos fotosurat qidirish uchun. Juda tor yoki abstrakt so'z yozma.
+Joylashuv uchun texnik talablar:
+- har slaydda 3 dan 5 gacha punkt;
+- har punkt "Qisqa sarlavha: jumla" ko'rinishida, jumla 12-25 so'z;
+- "highlight": slaydning asosiy fikri, bitta jumla (titul slaydda bo'sh);
+- titul slaydda "points" ichida bitta qisqa kichik sarlavha;
+- matn o'zbek tilida (lotin), imlo xatosiz;
+- "image_query": inglizcha 2-3 ta oddiy kalit so'z, slayd mavzusiga mos fotosurat qidirish uchun.
 
 Javobni FAQAT JSON massiv ko'rinishida qaytar:
-[{{"format": "...", "title": "...", "points": ["...", "..."], "highlight": "...", "image_query": "..."}}]
+[{{"title": "...", "points": ["...", "..."], "highlight": "...", "image_query": "..."}}]
 """
     models = [os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")]
     fallback = os.environ.get("GEMINI_FALLBACK_MODEL")
