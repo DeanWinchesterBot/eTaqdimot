@@ -169,28 +169,39 @@ def generate_slide_data(topic: str, count: int):
 Mavzu: "{topic}".
 Shu mavzuda {count} ta slayddan iborat taqdimot tuzib ber. U tinglovchi uchun foydali, aniq va izchil bo'lsin.
 
-Tuzilma: 1-slayd titul; 2-slayd mavzuga kirish (tushunchasi va ahamiyati); keyingi slaydlar mantiqiy
-ketma-ketlikda, har bir slayd bitta aniq kichik mavzuni ochsin va slaydlar bir-birini takrorlamasin;
-oxirgi slayd xulosa.
+UMUMIY TUZILMA: 1-slayd titul. 2-slayd kirish (tushunchasi va ahamiyati). Keyingi slaydlar mantiqiy
+ketma-ketlikda, har biri bitta aniq kichik mavzuni ochadi va bir-birini takrorlamaydi. Oxirgi slayd xulosa.
 
-Titul slaydi: "title" - taqdimot nomi, "points" - bitta qisqa kichik sarlavha (sarlavhasiz jumla), "highlight" - bo'sh.
+MUHIM: slaydlar bir xil qolipda bo'lmasin! Har bir slaydga quyidagi "format"lardan birini tanla va
+punktlarni shu formatga mos yoz. Ketma-ket ikki slayd bir xil formatda bo'lmasin, formatlar aralash kelsin:
+- "tushuncha": ta'rif, asosiy belgilari, turlari, ahamiyati (3-4 punkt);
+- "bosqichlar": ketma-ket jarayon, punktlar tartib bilan qadam-baqadam (4-5 punkt, sarlavha qadam nomi);
+- "taqqoslash": ikki yondashuv yoki tushunchani solishtirish; sarlavhalar "Afzalligi", "Kamchiligi", "Qachon qo'llanadi" kabi (4 punkt);
+- "faktlar": 3-4 ta muhim tezis, har birini jumla bilan asosla;
+- "keys": BITTA aniq hayotiy voqea hikoya qilinadi: "Vaziyat", "Muammo", "Yechim", "Natija" sarlavhali punktlar (4 punkt);
+- "xatolar": keng tarqalgan xatolar va to'g'ri yo'li (sarlavhada xato, jumlada qanday tuzatish) (3-4 punkt);
+- "maslahatlar": amaliy tavsiyalar, sarlavhalar buyruq shaklida (masalan "Rejalashtiring") (4 punkt);
+- "savol-javob": sarlavha savol shaklida, jumla qisqa javob (3-4 punkt).
+"keys" formatini butun taqdimotda ko'pi bilan 2 marta ishlat. Har bir slaydga "Misol" punktini majburan qo'shma:
+misol faqat kerak bo'lgan joyda, mavzuga tabiiy ravishda mos kelsa kiritiladi. Punktlar soni slaydlarda 3 dan 5 gacha bo'lib, turlicha bo'lsin.
 
-Qolgan har bir slaydda:
+Titul slaydi: "format": "titul", "title" - taqdimot nomi, "points" - bitta qisqa kichik sarlavha (sarlavhasiz jumla), "highlight" - bo'sh.
+Xulosa slaydi: "format": "xulosa", 4 ta asosiy xulosa.
+
+Har bir slaydda:
 - "title": aniq va qisqa sarlavha;
-- "points": aynan 4 ta punkt, har biri "Qisqa sarlavha: to'liq jumla" ko'rinishida (jumla 12-20 so'z).
-  Dastlabki 3 punkt slayd mavzusining turli tomonlarini ochsin, 4-punkt "Misol: ..." bo'lsin va
-  aniq hayotiy vaziyatni (qaerda, nima qilinadi, qanday natija beradi) tasvirlasin.
-  Xulosa slaydida esa 4 ta asosiy xulosa yoz ("Misol" shart emas);
+- "points": "Qisqa sarlavha: to'liq jumla" ko'rinishida, jumla 12-20 so'z;
 - sarlavha va jumla bir-biriga aniq mos bo'lsin: sarlavha nima haqida bo'lsa, jumla aynan shu haqida gapirsin;
 - har bir jumla to'liq, grammatik to'g'ri va ma'noli bo'lsin;
-- "muvaffaqiyatli bo'ladi", "samaradorlik oshadi" kabi umumiy, mazmunsiz gaplarni takrorlama, aniq amal, vosita yoki natijani yoz;
+- "samaradorlik oshadi", "muvaffaqiyatli bo'ladi" kabi umumiy, mazmunsiz gaplarni takrorlama, aniq amal, vosita yoki natijani yoz;
 - aniq bilmagan raqam, foiz, statistika, qonun moddasi yoki tadqiqot nomini o'ylab topma;
-- "highlight": shu slaydning asosiy fikri, bitta lo'nda va to'liq jumla (10-16 so'z).
+- "highlight": slayd sarlavhasini takrorlamasin. U yangi, esda qoladigan fikr bo'lsin: muhim eslatma, qiziqarli fakt
+  yoki amaliy xulosa (bitta to'liq jumla, 10-16 so'z). Har slaydda highlight har xil boshlansin.
 Matnlar o'zbek tilida (lotin). Imloga alohida e'tibor ber (masalan: e'tirof, rahbarlik, loyallik), so'zlarni xatosiz yoz.
 "image_query" - inglizcha, 2-3 ta oddiy kalit so'z (masalan "business meeting", "team work"), shu slayd mavzusiga mos fotosurat qidirish uchun. Juda tor yoki abstrakt so'z yozma.
 
 Javobni FAQAT JSON massiv ko'rinishida qaytar:
-[{{"title": "...", "points": ["...", "..."], "highlight": "...", "image_query": "..."}}]
+[{{"format": "...", "title": "...", "points": ["...", "..."], "highlight": "...", "image_query": "..."}}]
 """
     models = [os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")]
     fallback = os.environ.get("GEMINI_FALLBACK_MODEL")
