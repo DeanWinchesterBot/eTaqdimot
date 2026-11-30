@@ -2,6 +2,8 @@ import os
 import sys
 import re
 import json
+import math
+import random
 import time
 import threading
 import urllib.parse
@@ -17,6 +19,7 @@ from pptx import Presentation
 from pptx.util import Inches, Pt
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 
 BOT_TOKEN = (os.environ.get("BOT_TOKEN") or "").strip()
 GEMINI_API_KEY = (os.environ.get("GEMINI_API_KEY") or "").strip()
@@ -107,6 +110,7 @@ def clean_slides(raw, count):
             "points": points[:5],
             "highlight": str(item.get("highlight") or "").strip()[:200],
             "image_prompt": str(item.get("image_prompt") or title),
+            "image_query": str(item.get("image_query") or "").strip()[:80],
         })
     if len(slides) < 2:
         raise ValueError("Gemini yaroqli slaydlar qaytarmadi")
@@ -124,13 +128,14 @@ Shu mavzuda {count} ta slayddan iborat professional taqdimot tuzib ber.
 Oxirgi slayd xulosa bo'lsin.
 Qolgan har bir slaydda:
 - "title": aniq va qisqa sarlavha;
-- "points": aynan 4 ta punkt. Har biri "Qisqa sarlavha: 1-2 jumlali tushuntirish" ko'rinishida (jami 15-25 so'z), imkon bo'lsa aniq misol bilan. Aniq bilmagan raqam, foiz yoki statistikani o'ylab topma;
+- "points": aynan 4 ta punkt. Har biri "Qisqa sarlavha: 1-2 jumlali tushuntirish" ko'rinishida (jami 12-20 so'z), imkon bo'lsa aniq misol bilan. Aniq bilmagan raqam, foiz yoki statistikani o'ylab topma;
 - "highlight": shu slaydning asosiy fikri, bitta lo'nda jumla (10-16 so'z).
 Matnlar o'zbek tilida (lotin), mazmunli va takrorsiz bo'lsin.
 "image_prompt" - inglizcha, 8-14 so'z, slayd mavzusiga mos aniq sahna yoki obyekt tavsifi (matnsiz, yozuvsiz).
+"image_query" - inglizcha, 2-3 ta kalit so'z (masalan "business team meeting"), fotosurat qidirish uchun.
 
 Javobni FAQAT JSON massiv ko'rinishida qaytar:
-[{{"title": "...", "points": ["...", "..."], "highlight": "...", "image_prompt": "..."}}]
+[{{"title": "...", "points": ["...", "..."], "highlight": "...", "image_prompt": "...", "image_query": "..."}}]
 """
     models = [os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")]
     fallback = os.environ.get("GEMINI_FALLBACK_MODEL")
@@ -144,7 +149,7 @@ Javobni FAQAT JSON massiv ko'rinishida qaytar:
             resp = client.models.generate_content(
                 model=model,
                 contents=prompt,
-                config=types.GenerateContentConfig(response_mime_type="application/json"),
+                config=types.GenerateContentConfig(response_mime_type="application/json", max_output_tokens=16384),
             )
             return clean_slides(json.loads(resp.text), count)
         except Exception as e:
@@ -175,13 +180,13 @@ def image_from_gemini(prompt: str):
     return None
 
 
-def image_from_pexels(prompt: str):
-    if not PEXELS_API_KEY:
+def image_from_pexels(query: str):
+    if not PEXELS_API_KEY or not query:
         return None
     r = requests.get(
         "https://api.pexels.com/v1/search",
         headers={"Authorization": PEXELS_API_KEY},
-        params={"query": prompt[:100], "per_page": 1, "orientation": "portrait"},
+        params={"query": query[:100], "per_page": 1, "orientation": "portrait"},
         timeout=20,
     )
     r.raise_for_status()
@@ -193,45 +198,160 @@ def image_from_pexels(prompt: str):
     return img.content
 
 
+def image_from_commons(query: str):
+    """Kalitsiz zaxira: Wikimedia Commons (muallif litsenziyalari har xil)."""
+    if not query:
+        return None
+    headers = {"User-Agent": "eTaqdimotBot/1.0 (telegram slide bot)"}
+    r = requests.get(
+        "https://commons.wikimedia.org/w/api.php",
+        headers=headers,
+        params={
+            "action": "query", "format": "json", "generator": "search",
+            "gsrsearch": f"filetype:bitmap {query}", "gsrnamespace": 6, "gsrlimit": 8,
+            "prop": "imageinfo", "iiprop": "url|mime|size", "iiurlwidth": 900,
+        },
+        timeout=20,
+    )
+    r.raise_for_status()
+    pages = (r.json().get("query") or {}).get("pages") or {}
+    for page in sorted(pages.values(), key=lambda p: p.get("index", 99)):
+        info = (page.get("imageinfo") or [{}])[0]
+        if info.get("mime") in ("image/jpeg", "image/png") and info.get("width", 0) >= 700:
+            img = requests.get(info.get("thumburl") or info["url"], headers=headers, timeout=25)
+            img.raise_for_status()
+            return img.content
+    return None
+
+
 def download_single_image(task):
-    idx, prompt, filename = task
-    sources = [image_from_gemini, image_from_pexels]
+    idx, prompt, query, filename = task
+    attempts = [("gemini", lambda: image_from_gemini(prompt)),
+                ("pexels", lambda: image_from_pexels(query)),
+                ("commons", lambda: image_from_commons(query))]
     if IMAGE_SOURCE == "pexels":
-        sources.reverse()
-    for fn in sources:
+        attempts = [attempts[1], attempts[0], attempts[2]]
+    elif IMAGE_SOURCE == "commons":
+        attempts = [attempts[2], attempts[0], attempts[1]]
+    for name, fn in attempts:
         try:
-            data = fn(prompt)
+            data = fn()
             if data and len(data) > 1000:
                 with open(filename, "wb") as f:
                     f.write(data)
+                print(f"Rasm {idx}: {name} orqali olindi")
                 return idx, filename
         except Exception as e:
-            print(f"Rasm {idx} ({fn.__name__}) xatosi: {e}")
+            print(f"Rasm {idx} ({name}) xatosi: {e}")
     return idx, None
 
 
 # ---------------------------------------------------------------- PPTX
+FONT = "Calibri"
 WHITE = RGBColor(255, 255, 255)
-SOFT = RGBColor(219, 230, 255)
-MUTED = RGBColor(95, 105, 125)
-BORDER = RGBColor(214, 222, 238)
 
 
+def rgb(t):
+    return RGBColor(*t)
+
+
+def lighter(c, k):
+    return tuple(int(v + (255 - v) * k) for v in c)
+
+
+THEMES = [
+    {"name": "ocean",    "dark": (18, 38, 82),  "accent": (37, 99, 235),  "bg": (246, 248, 252), "text": (35, 38, 45), "border": (214, 222, 238)},
+    {"name": "emerald",  "dark": (6, 62, 54),   "accent": (16, 160, 120), "bg": (244, 251, 248), "text": (30, 44, 40), "border": (205, 230, 220)},
+    {"name": "sunset",   "dark": (74, 30, 62),  "accent": (240, 110, 60), "bg": (253, 247, 244), "text": (50, 36, 40), "border": (238, 220, 214)},
+    {"name": "graphite", "dark": (30, 34, 44),  "accent": (240, 160, 30), "bg": (247, 247, 248), "text": (35, 38, 45), "border": (222, 224, 230)},
+    {"name": "violet",   "dark": (40, 28, 92),  "accent": (124, 58, 237), "bg": (248, 246, 254), "text": (38, 34, 55), "border": (224, 218, 244)},
+]
+
+
+# ---- matn o'lchamini hisoblash (sig'maslik va ustma-ust tushishning oldini oladi)
+def count_lines(text, pt, width_in, bold=False):
+    factor = 0.56 if bold else 0.52
+    per_line = max(1, int(width_in * 72 / (factor * pt)))
+    lines, cur = 1, 0
+    for word in text.split():
+        need = len(word) + (1 if cur else 0)
+        if cur + need > per_line and cur > 0:
+            lines += 1
+            cur = len(word)
+        else:
+            cur += need
+    return lines
+
+
+def fit_pair(head, body, width, height, max_pt, min_pt, head_extra=4):
+    for body_pt in range(max_pt, min_pt - 1, -1):
+        head_pt = body_pt + head_extra
+        h = 0.1
+        if head:
+            h += count_lines(head, head_pt, width, True) * head_pt * 1.22 / 72
+        h += count_lines(body, body_pt, width) * body_pt * 1.22 / 72
+        if h <= height:
+            return body_pt
+    return min_pt
+
+
+def fit_single(text, width, height, max_pt, min_pt, bold=True):
+    for pt in range(max_pt, min_pt - 1, -1):
+        if count_lines(text, pt, width, bold) * pt * 1.22 / 72 + 0.08 <= height:
+            return pt
+    return min_pt
+
+
+# ---- yordamchi chizish funksiyalari
 def add_shape(slide, kind, x, y, w, h, fill, line=None):
-    shp = slide.shapes.add_shape(kind, x, y, w, h)
+    shp = slide.shapes.add_shape(kind, Inches(x), Inches(y), Inches(w), Inches(h))
     shp.fill.solid()
-    shp.fill.fore_color.rgb = fill
+    shp.fill.fore_color.rgb = rgb(fill)
     if line is None:
         shp.line.fill.background()
     else:
-        shp.line.color.rgb = line
+        shp.line.color.rgb = rgb(line)
         shp.line.width = Pt(1)
     shp.shadow.inherit = False
     return shp
 
 
-def add_rect(slide, x, y, w, h, color):
-    return add_shape(slide, MSO_SHAPE.RECTANGLE, x, y, w, h, color)
+def add_text(slide, x, y, w, h, paras, anchor=MSO_ANCHOR.MIDDLE, align=PP_ALIGN.LEFT):
+    """paras: [(matn, pt, qalin, rang, keyingi_oraliq_pt), ...]"""
+    tb = slide.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
+    tf = tb.text_frame
+    tf.word_wrap = True
+    tf.auto_size = MSO_AUTO_SIZE.NONE
+    tf.vertical_anchor = anchor
+    tf.margin_left = tf.margin_right = Inches(0.05)
+    tf.margin_top = tf.margin_bottom = Inches(0.03)
+    for i, (text, pt, bold, color, space) in enumerate(paras):
+        p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+        p.alignment = align
+        run = p.add_run()
+        run.text = text
+        run.font.name = FONT
+        run.font.size = Pt(pt)
+        run.font.bold = bold
+        run.font.color.rgb = rgb(color)
+        p.space_after = Pt(space)
+    return tb
+
+
+def badge(slide, t, x, y, d, text, pt=18):
+    c = add_shape(slide, MSO_SHAPE.OVAL, x, y, d, d, t["accent"])
+    tf = c.text_frame
+    tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
+    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    p = tf.paragraphs[0]
+    p.alignment = PP_ALIGN.CENTER
+    r = p.add_run()
+    r.text = str(text)
+    r.font.name = FONT
+    r.font.size = Pt(pt)
+    r.font.bold = True
+    r.font.color.rgb = WHITE
+    return c
 
 
 def split_point(text):
@@ -243,167 +363,195 @@ def split_point(text):
     return "", text.strip()
 
 
-def build_title_slide(prs, item):
+def add_image(slide, t, path, x, y, w, h):
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            ratio = im.width / im.height
+        target = w / h
+        pic = slide.shapes.add_picture(path, Inches(x), Inches(y), width=Inches(w), height=Inches(h))
+        if ratio > target:
+            c = (1 - target / ratio) / 2
+            pic.crop_left = pic.crop_right = c
+        else:
+            c = (1 - ratio / target) / 2
+            pic.crop_top = pic.crop_bottom = c
+        pic.line.color.rgb = rgb(t["border"])
+        pic.line.width = Pt(1)
+        return True
+    except Exception as e:
+        print("Rasm joylashda xato:", e)
+        return False
+
+
+# ---- slayd qismlari
+def slide_base(prs, t):
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     slide.background.fill.solid()
-    slide.background.fill.fore_color.rgb = NAVY
-    add_rect(slide, 0, 0, Inches(0.45), prs.slide_height, ACCENT)
-    add_shape(slide, MSO_SHAPE.OVAL, Inches(9.6), Inches(-1.6), Inches(6.2), Inches(6.2), RGBColor(26, 52, 108))
-    add_shape(slide, MSO_SHAPE.OVAL, Inches(11.0), Inches(4.6), Inches(3.6), Inches(3.6), RGBColor(32, 64, 130))
-
-    tb = slide.shapes.add_textbox(Inches(1.2), Inches(2.1), Inches(9.8), Inches(3.0))
-    tf = tb.text_frame
-    tf.word_wrap = True
-    p = tf.paragraphs[0]
-    p.text = item["title"]
-    p.font.size = Pt(48 if len(item["title"]) < 45 else 38)
-    p.font.bold = True
-    p.font.color.rgb = WHITE
-    if item["points"]:
-        p2 = tf.add_paragraph()
-        p2.text = split_point(item["points"][0])[1]
-        p2.font.size = Pt(22)
-        p2.font.color.rgb = SOFT
-        p2.space_before = Pt(20)
-
-    tag = slide.shapes.add_textbox(Inches(1.2), Inches(6.5), Inches(6), Inches(0.5))
-    tag.text_frame.word_wrap = True
-    tp = tag.text_frame.paragraphs[0]
-    tp.alignment = 1
-    tp.text = "eTaqdimot"
-    tp.font.size = Pt(14)
-    tp.font.color.rgb = SOFT
+    slide.background.fill.fore_color.rgb = rgb(t["bg"])
+    return slide
 
 
-def build_content_slide(prs, item, number, img_path=None):
-    slide = prs.slides.add_slide(prs.slide_layouts[6])
-    slide.background.fill.solid()
-    slide.background.fill.fore_color.rgb = BG
-    W = prs.slide_width
+def draw_header(slide, t, title, number):
+    add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 0, 13.333, 1.3, t["dark"])
+    add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 1.3, 13.333, 0.07, t["accent"])
+    pt = fit_single(title, 10.9, 1.0, 32, 20)
+    add_text(slide, 0.65, 0.15, 10.9, 1.0, [(title, pt, True, WHITE, 0)])
+    badge(slide, t, 12.0, 0.3, 0.7, number)
 
-    # sarlavha paneli
-    add_rect(slide, 0, 0, W, Inches(1.3), NAVY)
-    add_rect(slide, 0, Inches(1.3), W, Inches(0.07), ACCENT)
-    tb = slide.shapes.add_textbox(Inches(0.7), Inches(0.2), Inches(11.0), Inches(0.9))
-    tf = tb.text_frame
-    tf.word_wrap = True
-    p = tf.paragraphs[0]
-    p.text = item["title"]
-    p.font.size = Pt(32 if len(item["title"]) < 45 else 26)
-    p.font.bold = True
-    p.font.color.rgb = WHITE
-    badge = add_shape(slide, MSO_SHAPE.OVAL, Inches(12.0), Inches(0.3), Inches(0.7), Inches(0.7), ACCENT)
-    bt = badge.text_frame
-    bt.paragraphs[0].text = str(number)
-    bt.paragraphs[0].font.size = Pt(18)
-    bt.paragraphs[0].font.bold = True
-    bt.paragraphs[0].font.color.rgb = WHITE
-    bt.paragraphs[0].alignment = 2  # center
 
-    points = item["points"] or [""]
+def draw_highlight(slide, t, text):
+    box = add_shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, 0.7, 6.4, 11.95, 0.78, t["dark"])
+    box.adjustments[0] = 0.2
+    add_shape(slide, MSO_SHAPE.RECTANGLE, 0.7, 6.4, 0.12, 0.78, t["accent"])
+    pt = fit_single(text, 11.3, 0.74, 18, 12)
+    add_text(slide, 1.05, 6.4, 11.4, 0.78, [(text, pt, True, WHITE, 0)])
+
+
+def layout_list(slide, t, points, top, bottom, img):
     n = len(points)
-    has_hl = bool(item.get("highlight"))
-    top = 1.7
-    bottom = 6.2 if has_hl else 7.0
     gap = 0.15
-    card_h = (bottom - top - gap * (n - 1)) / n
-    card_w = 7.9 if img_path else 11.95
-    lead_pt = 22 if n <= 4 else 19
-    body_pt = 18 if n <= 4 else 15
-
-    for i, pt in enumerate(points):
-        y = top + i * (card_h + gap)
-        card = add_shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.7), Inches(y),
-                         Inches(card_w), Inches(card_h), WHITE, BORDER)
+    ch = (bottom - top - gap * (n - 1)) / n
+    cw = 8.45 if img else 11.95
+    tw = cw - 1.45
+    sizes = []
+    for p in points:
+        head, body = split_point(p)
+        sizes.append(fit_pair(head, body, tw, ch - 0.06, 20, 12))
+    pt = min(sizes)
+    for i, p in enumerate(points):
+        y = top + i * (ch + gap)
+        head, body = split_point(p)
+        card = add_shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, 0.7, y, cw, ch, (255, 255, 255), t["border"])
         card.adjustments[0] = 0.12
-        num = add_shape(slide, MSO_SHAPE.OVAL, Inches(0.95), Inches(y + card_h / 2 - 0.3),
-                        Inches(0.6), Inches(0.6), ACCENT)
-        nt = num.text_frame.paragraphs[0]
-        nt.text = str(i + 1)
-        nt.font.size = Pt(18)
-        nt.font.bold = True
-        nt.font.color.rgb = WHITE
-        nt.alignment = 2
-
-        head, body = split_point(pt)
-        box = slide.shapes.add_textbox(Inches(1.8), Inches(y + 0.05), Inches(card_w - 1.4), Inches(card_h - 0.1))
-        tf = box.text_frame
-        tf.word_wrap = True
-        tf.vertical_anchor = 3  # middle
-        first = True
+        badge(slide, t, 0.95, y + ch / 2 - 0.3, 0.6, i + 1)
+        paras = []
         if head:
-            hp = tf.paragraphs[0]
-            hp.text = head
-            hp.font.size = Pt(lead_pt)
-            hp.font.bold = True
-            hp.font.color.rgb = NAVY
-            first = False
-        bp = tf.paragraphs[0] if first else tf.add_paragraph()
-        bp.text = body
-        bp.font.size = Pt(body_pt)
-        bp.font.color.rgb = TEXT
+            paras.append((head, pt + 4, True, t["dark"], 2))
+        paras.append((body, pt, False, t["text"], 0))
+        add_text(slide, 1.75, y + 0.05, tw, ch - 0.1, paras)
+    if img:
+        add_image(slide, t, img, 9.35, top, 3.3, bottom - top)
 
-    if img_path:
-        pic_w, pic_h = 3.75, bottom - top
-        try:
-            from PIL import Image
-            with Image.open(img_path) as im:
-                ratio = im.width / im.height
-            target = pic_w / pic_h
-            pic = slide.shapes.add_picture(img_path, Inches(8.9), Inches(top),
-                                           width=Inches(pic_w), height=Inches(pic_h))
-            if ratio > target:
-                c = (1 - target / ratio) / 2
-                pic.crop_left = pic.crop_right = c
-            else:
-                c = (1 - ratio / target) / 2
-                pic.crop_top = pic.crop_bottom = c
-            pic.line.color.rgb = BORDER
-            pic.line.width = Pt(1)
-        except Exception as e:
-            print("Rasm joylashda xato:", e)
 
+def layout_split(slide, t, points, top, bottom, img):
+    n = len(points)
+    add_image(slide, t, img, 0.7, top, 3.9, bottom - top)
+    x0, w = 4.9, 7.75
+    ih = (bottom - top) / n
+    tw = w - 1.0
+    pt = min(fit_pair(*split_point(p), tw, ih - 0.12, 20, 11) for p in points)
+    for i, p in enumerate(points):
+        y = top + i * ih
+        head, body = split_point(p)
+        add_text(slide, x0, y, 0.8, ih, [(str(i + 1), 34, True, t["accent"], 0)], align=PP_ALIGN.CENTER)
+        paras = []
+        if head:
+            paras.append((head, pt + 4, True, t["dark"], 2))
+        paras.append((body, pt, False, t["text"], 0))
+        add_text(slide, x0 + 0.9, y + 0.03, tw, ih - 0.06, paras)
+        if i < n - 1:
+            add_shape(slide, MSO_SHAPE.RECTANGLE, x0, y + ih - 0.01, w, 0.02, t["border"])
+
+
+def layout_grid(slide, t, points, top, bottom, img=None):
+    n = len(points)
+    cols = 2 if n > 1 else 1
+    rows = math.ceil(n / cols)
+    gap = 0.2
+    full_w = 11.95
+    cw = (full_w - gap * (cols - 1)) / cols
+    ch = (bottom - top - gap * (rows - 1)) / rows
+    spans = []
+    for i in range(n):
+        last_alone = (i == n - 1 and n % cols == 1 and cols > 1)
+        spans.append(full_w if last_alone else cw)
+    pt = min(
+        fit_pair(*split_point(p), w - 1.25, ch - 0.25, 20, 11)
+        for p, w in zip(points, spans)
+    )
+    for i, p in enumerate(points):
+        r, c = divmod(i, cols)
+        x = 0.7 + c * (cw + gap)
+        y = top + r * (ch + gap)
+        w = spans[i]
+        head, body = split_point(p)
+        card = add_shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x, y, w, ch, (255, 255, 255), t["border"])
+        card.adjustments[0] = 0.08
+        add_shape(slide, MSO_SHAPE.RECTANGLE, x + 0.02, y + 0.25, 0.08, ch - 0.5, t["accent"])
+        badge(slide, t, x + 0.3, y + 0.2, 0.55, i + 1, 16)
+        paras = []
+        if head:
+            paras.append((head, pt + 4, True, t["dark"], 2))
+        paras.append((body, pt, False, t["text"], 0))
+        add_text(slide, x + 1.0, y + 0.12, w - 1.2, ch - 0.24, paras)
+
+
+def build_title_slide(prs, t, item):
+    slide = slide_base(prs, t)
+    slide.background.fill.fore_color.rgb = rgb(t["dark"])
+    add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 0, 0.45, 7.5, t["accent"])
+    add_shape(slide, MSO_SHAPE.OVAL, 9.6, -1.6, 6.2, 6.2, lighter(t["dark"], 0.08))
+    add_shape(slide, MSO_SHAPE.OVAL, 11.0, 4.6, 3.6, 3.6, lighter(t["dark"], 0.14))
+    title = item["title"]
+    sub = split_point(item["points"][0])[1] if item["points"] else ""
+    tpt = fit_single(title, 9.6, 2.4, 50, 28)
+    paras = [(title, tpt, True, WHITE, 18)]
+    if sub:
+        spt = fit_single(sub, 9.6, 1.2, 24, 14, bold=False)
+        paras.append((sub, spt, False, lighter(t["accent"], 0.6), 0))
+    add_text(slide, 1.2, 1.9, 9.8, 3.6, paras)
+    add_text(slide, 1.2, 6.5, 6, 0.5, [("eTaqdimot", 14, False, lighter(t["dark"], 0.6), 0)])
+
+
+def build_content_slide(prs, t, item, number, layout, img=None):
+    slide = slide_base(prs, t)
+    draw_header(slide, t, item["title"], number)
+    points = item["points"] or [""]
+    has_hl = bool(item.get("highlight"))
+    top, bottom = 1.7, (6.2 if has_hl else 7.05)
+    if layout == "split" and img:
+        layout_split(slide, t, points, top, bottom, img)
+    elif layout == "grid":
+        layout_grid(slide, t, points, top, bottom)
+    else:
+        layout_list(slide, t, points, top, bottom, img)
     if has_hl:
-        strip = add_shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.7), Inches(6.4),
-                          Inches(11.95), Inches(0.75), NAVY)
-        strip.adjustments[0] = 0.2
-        add_rect(slide, Inches(0.7), Inches(6.4), Inches(0.12), Inches(0.75), ACCENT)
-        st = slide.shapes.add_textbox(Inches(1.1), Inches(6.4), Inches(11.4), Inches(0.75))
-        stf = st.text_frame
-        stf.word_wrap = True
-        stf.vertical_anchor = 3
-        sp = stf.paragraphs[0]
-        sp.text = item["highlight"]
-        sp.font.size = Pt(17)
-        sp.font.bold = True
-        sp.font.color.rgb = WHITE
+        draw_highlight(slide, t, item["highlight"])
 
 
 def build_pptx(slides_data: list, output_file: str):
     prs = Presentation()
     prs.slide_width = Inches(13.333)
     prs.slide_height = Inches(7.5)
+    t = random.choice(THEMES)
+    last = len(slides_data) - 1
+
+    cycle = ["list", "split", "grid"]
+    layouts = {}
+    for idx in range(1, len(slides_data)):
+        layouts[idx] = "grid" if idx == last else cycle[(idx - 1) % 3]
 
     image_paths, tasks = {}, []
     stamp = int(time.time() * 1000)
     if USE_IMAGES:
         for idx, item in enumerate(slides_data):
-            if 0 < idx < len(slides_data) - 1 and len(tasks) < MAX_IMAGES:
-                tasks.append((idx, item["image_prompt"], f"img_{idx}_{stamp}.png"))
+            if 0 < idx < last and layouts[idx] in ("list", "split") and len(tasks) < MAX_IMAGES:
+                tasks.append((idx, item["image_prompt"], item.get("image_query") or item["title"],
+                              f"img_{idx}_{stamp}.png"))
     if tasks:
         with ThreadPoolExecutor(max_workers=3) as ex:
             for idx, path in ex.map(download_single_image, tasks):
                 if path:
                     image_paths[idx] = path
+        print(f"Rasmlar: {len(image_paths)}/{len(tasks)} ta olindi")
 
     try:
-        last = len(slides_data) - 1
         for idx, item in enumerate(slides_data):
             if idx == 0:
-                build_title_slide(prs, item)
+                build_title_slide(prs, t, item)
             else:
-                img = image_paths.get(idx) if idx != last else None
-                build_content_slide(prs, item, idx + 1, img)
+                build_content_slide(prs, t, item, idx + 1, layouts[idx], image_paths.get(idx))
         prs.save(output_file)
     finally:
         for path in image_paths.values():
