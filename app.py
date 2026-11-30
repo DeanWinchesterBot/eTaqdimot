@@ -21,7 +21,7 @@ from pptx.enum.shapes import MSO_SHAPE
 BOT_TOKEN = (os.environ.get("BOT_TOKEN") or "").strip()
 GEMINI_API_KEY = (os.environ.get("GEMINI_API_KEY") or "").strip()
 DAILY_LIMIT = int(os.environ.get("DAILY_LIMIT", "3"))      # bitta foydalanuvchiga kuniga
-USE_IMAGES = os.environ.get("USE_IMAGES", "1") == "1"
+USE_IMAGES = os.environ.get("USE_IMAGES", "0") == "1"
 ALLOWED_USERS = set()  # bo'sh = hamma uchun ochiq. Masalan: {123456789}
 ADMIN_IDS = set()      # limitdan ozod foydalanuvchilar
 
@@ -100,7 +100,8 @@ def clean_slides(raw, count):
             continue
         slides.append({
             "title": title[:120],
-            "points": points[:6],
+            "points": points[:5],
+            "highlight": str(item.get("highlight") or "").strip()[:200],
             "image_prompt": str(item.get("image_prompt") or title),
         })
     if len(slides) < 2:
@@ -114,14 +115,18 @@ def generate_slide_data(topic: str, count: int):
 
     prompt = f"""
 Mavzu: "{topic}".
-Shu mavzuda {count} ta slayddan iborat taqdimot tuzib ber.
-1-slayd titul slaydi bo'lsin: "title" - taqdimot nomi, "points" - bitta qisqa kichik sarlavha.
+Shu mavzuda {count} ta slayddan iborat professional taqdimot tuzib ber.
+1-slayd titul slaydi: "title" - taqdimot nomi, "points" - bitta qisqa kichik sarlavha, "highlight" - bo'sh qoldir.
 Oxirgi slayd xulosa bo'lsin.
-Matnlar o'zbek tilida (lotin), lo'nda va mazmunli bo'lsin. Har bir punkt 8-14 so'z, har slaydda 3-5 punkt.
+Qolgan har bir slaydda:
+- "title": aniq va qisqa sarlavha;
+- "points": aynan 4 ta punkt. Har biri "Qisqa sarlavha: 1-2 jumlali tushuntirish" ko'rinishida (jami 15-25 so'z), imkon bo'lsa aniq fakt, raqam yoki misol bilan;
+- "highlight": shu slaydning asosiy fikri, bitta lo'nda jumla (10-16 so'z).
+Matnlar o'zbek tilida (lotin), mazmunli va takrorsiz bo'lsin.
 "image_prompt" - inglizcha, mavzuga mos, minimal uslubdagi illustratsiya tavsifi.
 
 Javobni FAQAT JSON massiv ko'rinishida qaytar:
-[{{"title": "...", "points": ["...", "..."], "image_prompt": "..."}}]
+[{{"title": "...", "points": ["...", "..."], "highlight": "...", "image_prompt": "..."}}]
 """
     models = [os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")]
     fallback = os.environ.get("GEMINI_FALLBACK_MODEL")
@@ -164,12 +169,155 @@ def download_single_image(task):
 
 
 # ---------------------------------------------------------------- PPTX
-def add_rect(slide, x, y, w, h, color):
-    shp = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, x, y, w, h)
+WHITE = RGBColor(255, 255, 255)
+SOFT = RGBColor(219, 230, 255)
+MUTED = RGBColor(95, 105, 125)
+BORDER = RGBColor(214, 222, 238)
+
+
+def add_shape(slide, kind, x, y, w, h, fill, line=None):
+    shp = slide.shapes.add_shape(kind, x, y, w, h)
     shp.fill.solid()
-    shp.fill.fore_color.rgb = color
-    shp.line.fill.background()
+    shp.fill.fore_color.rgb = fill
+    if line is None:
+        shp.line.fill.background()
+    else:
+        shp.line.color.rgb = line
+        shp.line.width = Pt(1)
+    shp.shadow.inherit = False
     return shp
+
+
+def add_rect(slide, x, y, w, h, color):
+    return add_shape(slide, MSO_SHAPE.RECTANGLE, x, y, w, h, color)
+
+
+def split_point(text):
+    """'Sarlavha: tushuntirish' -> (sarlavha, tushuntirish)"""
+    if ":" in text[:70]:
+        head, body = text.split(":", 1)
+        if body.strip():
+            return head.strip(), body.strip()
+    return "", text.strip()
+
+
+def build_title_slide(prs, item):
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    slide.background.fill.solid()
+    slide.background.fill.fore_color.rgb = NAVY
+    add_rect(slide, 0, 0, Inches(0.45), prs.slide_height, ACCENT)
+    add_shape(slide, MSO_SHAPE.OVAL, Inches(9.6), Inches(-1.6), Inches(6.2), Inches(6.2), RGBColor(26, 52, 108))
+    add_shape(slide, MSO_SHAPE.OVAL, Inches(11.0), Inches(4.6), Inches(3.6), Inches(3.6), RGBColor(32, 64, 130))
+
+    tb = slide.shapes.add_textbox(Inches(1.2), Inches(2.1), Inches(9.8), Inches(3.0))
+    tf = tb.text_frame
+    tf.word_wrap = True
+    p = tf.paragraphs[0]
+    p.text = item["title"]
+    p.font.size = Pt(48 if len(item["title"]) < 45 else 38)
+    p.font.bold = True
+    p.font.color.rgb = WHITE
+    if item["points"]:
+        p2 = tf.add_paragraph()
+        p2.text = item["points"][0]
+        p2.font.size = Pt(22)
+        p2.font.color.rgb = SOFT
+        p2.space_before = Pt(20)
+
+    tag = slide.shapes.add_textbox(Inches(1.2), Inches(6.5), Inches(6), Inches(0.5))
+    tag.text_frame.word_wrap = True
+    tp = tag.text_frame.paragraphs[0]
+    tp.alignment = 1
+    tp.text = "eTaqdimot"
+    tp.font.size = Pt(14)
+    tp.font.color.rgb = SOFT
+
+
+def build_content_slide(prs, item, number, img_path=None):
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    slide.background.fill.solid()
+    slide.background.fill.fore_color.rgb = BG
+    W = prs.slide_width
+
+    # sarlavha paneli
+    add_rect(slide, 0, 0, W, Inches(1.3), NAVY)
+    add_rect(slide, 0, Inches(1.3), W, Inches(0.07), ACCENT)
+    tb = slide.shapes.add_textbox(Inches(0.7), Inches(0.2), Inches(11.0), Inches(0.9))
+    tf = tb.text_frame
+    tf.word_wrap = True
+    p = tf.paragraphs[0]
+    p.text = item["title"]
+    p.font.size = Pt(32 if len(item["title"]) < 45 else 26)
+    p.font.bold = True
+    p.font.color.rgb = WHITE
+    badge = add_shape(slide, MSO_SHAPE.OVAL, Inches(12.0), Inches(0.3), Inches(0.7), Inches(0.7), ACCENT)
+    bt = badge.text_frame
+    bt.paragraphs[0].text = str(number)
+    bt.paragraphs[0].font.size = Pt(18)
+    bt.paragraphs[0].font.bold = True
+    bt.paragraphs[0].font.color.rgb = WHITE
+    bt.paragraphs[0].alignment = 2  # center
+
+    points = item["points"] or [""]
+    n = len(points)
+    has_hl = bool(item.get("highlight"))
+    top = 1.7
+    bottom = 6.2 if has_hl else 7.0
+    gap = 0.15
+    card_h = (bottom - top - gap * (n - 1)) / n
+    card_w = 7.9 if img_path else 11.95
+    lead_pt = 20 if n <= 4 else 18
+    body_pt = 16 if n <= 4 else 14
+
+    for i, pt in enumerate(points):
+        y = top + i * (card_h + gap)
+        card = add_shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.7), Inches(y),
+                         Inches(card_w), Inches(card_h), WHITE, BORDER)
+        card.adjustments[0] = 0.12
+        num = add_shape(slide, MSO_SHAPE.OVAL, Inches(0.95), Inches(y + card_h / 2 - 0.3),
+                        Inches(0.6), Inches(0.6), ACCENT)
+        nt = num.text_frame.paragraphs[0]
+        nt.text = str(i + 1)
+        nt.font.size = Pt(18)
+        nt.font.bold = True
+        nt.font.color.rgb = WHITE
+        nt.alignment = 2
+
+        head, body = split_point(pt)
+        box = slide.shapes.add_textbox(Inches(1.8), Inches(y + 0.05), Inches(card_w - 1.4), Inches(card_h - 0.1))
+        tf = box.text_frame
+        tf.word_wrap = True
+        tf.vertical_anchor = 3  # middle
+        first = True
+        if head:
+            hp = tf.paragraphs[0]
+            hp.text = head
+            hp.font.size = Pt(lead_pt)
+            hp.font.bold = True
+            hp.font.color.rgb = NAVY
+            first = False
+        bp = tf.paragraphs[0] if first else tf.add_paragraph()
+        bp.text = body
+        bp.font.size = Pt(body_pt)
+        bp.font.color.rgb = TEXT
+
+    if img_path:
+        slide.shapes.add_picture(img_path, Inches(8.9), Inches(top), width=Inches(3.75))
+
+    if has_hl:
+        strip = add_shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.7), Inches(6.4),
+                          Inches(11.95), Inches(0.75), NAVY)
+        strip.adjustments[0] = 0.2
+        add_rect(slide, Inches(0.7), Inches(6.4), Inches(0.12), Inches(0.75), ACCENT)
+        st = slide.shapes.add_textbox(Inches(1.1), Inches(6.4), Inches(11.4), Inches(0.75))
+        stf = st.text_frame
+        stf.word_wrap = True
+        stf.vertical_anchor = 3
+        sp = stf.paragraphs[0]
+        sp.text = item["highlight"]
+        sp.font.size = Pt(17)
+        sp.font.bold = True
+        sp.font.color.rgb = WHITE
 
 
 def build_pptx(slides_data: list, output_file: str):
@@ -192,66 +340,11 @@ def build_pptx(slides_data: list, output_file: str):
     try:
         last = len(slides_data) - 1
         for idx, item in enumerate(slides_data):
-            slide = prs.slides.add_slide(prs.slide_layouts[6])
-            slide.background.fill.solid()
-            slide.background.fill.fore_color.rgb = BG
-
-            # titul slayd
             if idx == 0:
-                add_rect(slide, 0, 0, Inches(0.5), prs.slide_height, ACCENT)
-                tb = slide.shapes.add_textbox(Inches(1.2), Inches(2.2), Inches(10.9), Inches(2.4))
-                tf = tb.text_frame
-                tf.word_wrap = True
-                p = tf.paragraphs[0]
-                p.text = item["title"]
-                p.font.size = Pt(42 if len(item["title"]) < 60 else 34)
-                p.font.bold = True
-                p.font.color.rgb = NAVY
-                if item["points"]:
-                    p2 = tf.add_paragraph()
-                    p2.text = item["points"][0]
-                    p2.font.size = Pt(22)
-                    p2.font.color.rgb = ACCENT
-                    p2.space_before = Pt(18)
-                continue
-
-            # sarlavha paneli
-            add_rect(slide, 0, 0, prs.slide_width, Inches(1.35), NAVY)
-            tb = slide.shapes.add_textbox(Inches(0.7), Inches(0.25), Inches(11.9), Inches(0.95))
-            tf = tb.text_frame
-            tf.word_wrap = True
-            p = tf.paragraphs[0]
-            p.text = item["title"]
-            p.font.size = Pt(28 if len(item["title"]) < 50 else 22)
-            p.font.bold = True
-            p.font.color.rgb = RGBColor(255, 255, 255)
-
-            has_img = idx in image_paths and idx != last
-            width = Inches(6.6) if has_img else Inches(11.9)
-            points = item["points"]
-            chars = sum(len(x) for x in points)
-            size = 22 if chars < 250 else 19 if chars < 350 else 16
-
-            bb = slide.shapes.add_textbox(Inches(0.7), Inches(1.8), width, Inches(5.0))
-            tf = bb.text_frame
-            tf.word_wrap = True
-            for i, point in enumerate(points):
-                para = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
-                para.text = f"▪ {point}"
-                para.font.size = Pt(size)
-                para.font.color.rgb = TEXT
-                para.space_after = Pt(12)
-
-            if has_img:
-                slide.shapes.add_picture(image_paths[idx], Inches(7.6), Inches(1.85), width=Inches(5.0))
-
-            # slayd raqami
-            nb = slide.shapes.add_textbox(Inches(12.2), Inches(6.9), Inches(0.9), Inches(0.4))
-            np_ = nb.text_frame.paragraphs[0]
-            np_.text = str(idx + 1)
-            np_.font.size = Pt(12)
-            np_.font.color.rgb = ACCENT
-
+                build_title_slide(prs, item)
+            else:
+                img = image_paths.get(idx) if idx != last else None
+                build_content_slide(prs, item, idx + 1, img)
         prs.save(output_file)
     finally:
         for path in image_paths.values():
