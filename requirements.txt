@@ -1,4 +1,4 @@
-pyTelegramBotAPI
-google-genai
-python-pptx
-requests
+pyTelegramBotAPI>=4.26,<5
+google-genai>=1.0,<2
+python-pptx>=1.0,<2
+psycopg[binary]>=3.2,<4
