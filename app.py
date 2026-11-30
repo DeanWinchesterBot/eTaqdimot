@@ -26,9 +26,9 @@ GEMINI_API_KEY = (os.environ.get("GEMINI_API_KEY") or "").strip()
 DAILY_LIMIT = int(os.environ.get("DAILY_LIMIT", "3"))      # bitta foydalanuvchiga kuniga
 USE_IMAGES = os.environ.get("USE_IMAGES", "1") == "1"
 MAX_IMAGES = int(os.environ.get("MAX_IMAGES", "6"))
-IMAGE_MODEL = os.environ.get("GEMINI_IMAGE_MODEL", "gemini-3.1-flash-image")
 PEXELS_API_KEY = (os.environ.get("PEXELS_API_KEY") or "").strip()
-IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "gemini")  # "gemini" yoki "pexels"
+PIXABAY_API_KEY = (os.environ.get("PIXABAY_API_KEY") or "").strip()
+IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexels"
 ALLOWED_USERS = set()  # bo'sh = hamma uchun ochiq. Masalan: {123456789}
 ADMIN_IDS = set()      # limitdan ozod foydalanuvchilar
 
@@ -117,25 +117,80 @@ def clean_slides(raw, count):
     return slides[:count]
 
 
+def proofread_slides(slides):
+    """Ikkinchi o'tish: imlo, grammatika, sarlavha-matn mosligini tekshirish."""
+    if os.environ.get("PROOFREAD", "1") != "1" or not client:
+        return slides
+    payload = [{"title": x["title"], "points": x["points"], "highlight": x["highlight"]} for x in slides]
+    prompt = f"""
+Quyida o'zbek tilidagi (lotin) taqdimot matni JSON ko'rinishida berilgan. Muharrir sifatida tekshir va tuzat:
+1. Imlo va grammatik xatolarni to'g'irla (masalan: e'tirof, rahbarlik, loyallik, ta'minlash).
+2. Har bir punktda sarlavha va jumla bir-biriga mos bo'lsin. Mos bo'lmasa, jumlani sarlavhaga moslab qayta yoz.
+3. Tugallanmagan, g'alati yoki ma'nosiz jumlalarni to'liq, tabiiy jumlaga aylantir.
+4. O'ylab topilgan raqam, foiz yoki isbotlanmagan da'volarni olib tashla yoki ehtiyotkorroq ifodala.
+Tuzilmani o'zgartirma: massiv uzunligi, har slayddagi punktlar soni va "Sarlavha: jumla" formati bir xil qolsin.
+Mazmunni keraksiz qisqartirma yoki uzaytirma. Faqat JSON massivni qaytar.
+
+{json.dumps(payload, ensure_ascii=False)}
+"""
+    try:
+        resp = client.models.generate_content(
+            model=os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"),
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json", max_output_tokens=16384, temperature=0.2),
+        )
+        fixed = json.loads(resp.text)
+        if isinstance(fixed, dict):
+            fixed = fixed.get("slides", [])
+        if not isinstance(fixed, list) or len(fixed) != len(slides):
+            raise ValueError("tekshiruv javobi mos kelmadi")
+        out = []
+        for old, new in zip(slides, fixed):
+            pts = [str(p).strip() for p in (new.get("points") or []) if str(p).strip()]
+            title = str(new.get("title", "")).strip()
+            if not title or len(pts) != len(old["points"]):
+                out.append(old)
+                continue
+            hl = str(new.get("highlight") or "").strip()[:200] if old["highlight"] else ""
+            out.append({**old, "title": title[:120], "points": pts, "highlight": hl or old["highlight"]})
+        print("Matn tekshiruvdan o'tdi")
+        return out
+    except Exception as e:
+        print("Tekshiruv bosqichi xatosi (asl matn ishlatiladi):", str(e)[:200])
+        return slides
+
+
 def generate_slide_data(topic: str, count: int):
     if not client:
         raise RuntimeError("GEMINI_API_KEY sozlanmagan.")
 
     prompt = f"""
 Mavzu: "{topic}".
-Shu mavzuda {count} ta slayddan iborat professional taqdimot tuzib ber.
-1-slayd titul slaydi: "title" - taqdimot nomi, "points" - bitta qisqa kichik sarlavha, "highlight" - bo'sh qoldir.
-Oxirgi slayd xulosa bo'lsin.
+Shu mavzuda {count} ta slayddan iborat taqdimot tuzib ber. U tinglovchi uchun foydali, aniq va izchil bo'lsin.
+
+Tuzilma: 1-slayd titul; 2-slayd mavzuga kirish (tushunchasi va ahamiyati); keyingi slaydlar mantiqiy
+ketma-ketlikda, har bir slayd bitta aniq kichik mavzuni ochsin va slaydlar bir-birini takrorlamasin;
+oxirgi slayd xulosa.
+
+Titul slaydi: "title" - taqdimot nomi, "points" - bitta qisqa kichik sarlavha (sarlavhasiz jumla), "highlight" - bo'sh.
+
 Qolgan har bir slaydda:
 - "title": aniq va qisqa sarlavha;
-- "points": aynan 4 ta punkt. Har biri "Qisqa sarlavha: 1-2 jumlali tushuntirish" ko'rinishida (jami 12-20 so'z), imkon bo'lsa aniq misol bilan. Aniq bilmagan raqam, foiz yoki statistikani o'ylab topma;
-- "highlight": shu slaydning asosiy fikri, bitta lo'nda jumla (10-16 so'z).
-Matnlar o'zbek tilida (lotin), mazmunli va takrorsiz bo'lsin.
-"image_prompt" - inglizcha, 8-14 so'z, slayd mavzusiga mos aniq sahna yoki obyekt tavsifi (matnsiz, yozuvsiz).
-"image_query" - inglizcha, 2-3 ta kalit so'z (masalan "business team meeting"), fotosurat qidirish uchun.
+- "points": aynan 4 ta punkt, har biri "Qisqa sarlavha: to'liq jumla" ko'rinishida (jumla 12-20 so'z).
+  Dastlabki 3 punkt slayd mavzusining turli tomonlarini ochsin, 4-punkt "Misol: ..." bo'lsin va
+  aniq hayotiy vaziyatni (qaerda, nima qilinadi, qanday natija beradi) tasvirlasin.
+  Xulosa slaydida esa 4 ta asosiy xulosa yoz ("Misol" shart emas);
+- sarlavha va jumla bir-biriga aniq mos bo'lsin: sarlavha nima haqida bo'lsa, jumla aynan shu haqida gapirsin;
+- har bir jumla to'liq, grammatik to'g'ri va ma'noli bo'lsin;
+- "muvaffaqiyatli bo'ladi", "samaradorlik oshadi" kabi umumiy, mazmunsiz gaplarni takrorlama, aniq amal, vosita yoki natijani yoz;
+- aniq bilmagan raqam, foiz, statistika, qonun moddasi yoki tadqiqot nomini o'ylab topma;
+- "highlight": shu slaydning asosiy fikri, bitta lo'nda va to'liq jumla (10-16 so'z).
+Matnlar o'zbek tilida (lotin). Imloga alohida e'tibor ber (masalan: e'tirof, rahbarlik, loyallik), so'zlarni xatosiz yoz.
+"image_query" - inglizcha, 2-3 ta oddiy kalit so'z (masalan "business meeting", "team work"), shu slayd mavzusiga mos fotosurat qidirish uchun. Juda tor yoki abstrakt so'z yozma.
 
 Javobni FAQAT JSON massiv ko'rinishida qaytar:
-[{{"title": "...", "points": ["...", "..."], "highlight": "...", "image_prompt": "...", "image_query": "..."}}]
+[{{"title": "...", "points": ["...", "..."], "highlight": "...", "image_query": "..."}}]
 """
     models = [os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")]
     fallback = os.environ.get("GEMINI_FALLBACK_MODEL")
@@ -151,7 +206,7 @@ Javobni FAQAT JSON massiv ko'rinishida qaytar:
                 contents=prompt,
                 config=types.GenerateContentConfig(response_mime_type="application/json", max_output_tokens=16384),
             )
-            return clean_slides(json.loads(resp.text), count)
+            return proofread_slides(clean_slides(json.loads(resp.text), count))
         except Exception as e:
             last = e
             print(f"Gemini urinish {attempt + 1}/5 ({model}) xato: {e}")
@@ -160,26 +215,6 @@ Javobni FAQAT JSON massiv ko'rinishida qaytar:
 
 
 # ---------------------------------------------------------------- rasm
-def image_from_gemini(prompt: str):
-    if not client:
-        return None
-    full = (
-        f"{prompt}. Clean modern flat illustration, soft blue and white palette, "
-        "professional presentation style, no text, no letters, no watermark."
-    )
-    resp = client.models.generate_content(
-        model=IMAGE_MODEL,
-        contents=full,
-        config=types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"]),
-    )
-    for cand in resp.candidates or []:
-        for part in (cand.content.parts if cand.content else []) or []:
-            data = getattr(getattr(part, "inline_data", None), "data", None)
-            if data:
-                return data
-    return None
-
-
 def image_from_pexels(query: str):
     if not PEXELS_API_KEY or not query:
         return None
@@ -196,6 +231,29 @@ def image_from_pexels(query: str):
     img = requests.get(photos[0]["src"]["large"], timeout=25)
     img.raise_for_status()
     return img.content
+
+
+def image_from_pixabay(query: str):
+    if not PIXABAY_API_KEY or not query:
+        return None
+    words = query.split()
+    queries = [query[:100]] + ([" ".join(words[:2])] if len(words) > 2 else [])
+    for q in queries:
+        for orient in ("vertical", "all"):
+            r = requests.get(
+                "https://pixabay.com/api/",
+                params={"key": PIXABAY_API_KEY, "q": q, "image_type": "photo",
+                        "orientation": orient, "safesearch": "true", "per_page": 5},
+                timeout=20,
+            )
+            r.raise_for_status()
+            hits = r.json().get("hits") or []
+            if hits:
+                url = hits[0].get("largeImageURL") or hits[0]["webformatURL"]
+                img = requests.get(url, timeout=25)
+                img.raise_for_status()
+                return img.content
+    return None
 
 
 def image_from_commons(query: str):
@@ -225,24 +283,23 @@ def image_from_commons(query: str):
 
 
 def download_single_image(task):
-    idx, prompt, query, filename = task
-    attempts = [("gemini", lambda: image_from_gemini(prompt)),
-                ("pexels", lambda: image_from_pexels(query)),
-                ("commons", lambda: image_from_commons(query))]
+    idx, _prompt, query, filename = task
+    attempts = [("pixabay", lambda: image_from_pixabay(query)),
+                ("pexels", lambda: image_from_pexels(query))]
     if IMAGE_SOURCE == "pexels":
-        attempts = [attempts[1], attempts[0], attempts[2]]
-    elif IMAGE_SOURCE == "commons":
-        attempts = [attempts[2], attempts[0], attempts[1]]
+        attempts.reverse()
+    if os.environ.get("ALLOW_COMMONS", "0") == "1":
+        attempts.append(("commons", lambda: image_from_commons(query)))
     for name, fn in attempts:
         try:
             data = fn()
             if data and len(data) > 1000:
                 with open(filename, "wb") as f:
                     f.write(data)
-                print(f"Rasm {idx}: {name} orqali olindi")
+                print(f"Rasm {idx}: {name} orqali olindi ({query})")
                 return idx, filename
         except Exception as e:
-            print(f"Rasm {idx} ({name}) xatosi: {e}")
+            print(f"Rasm {idx} ({name}) xatosi: {str(e)[:200]}")
     return idx, None
 
 
@@ -417,7 +474,7 @@ def layout_list(slide, t, points, top, bottom, img):
     sizes = []
     for p in points:
         head, body = split_point(p)
-        sizes.append(fit_pair(head, body, tw, ch - 0.06, 20, 12))
+        sizes.append(fit_pair(head, body, tw, ch - 0.06, 24, 12))
     pt = min(sizes)
     for i, p in enumerate(points):
         y = top + i * (ch + gap)
@@ -440,7 +497,7 @@ def layout_split(slide, t, points, top, bottom, img):
     x0, w = 4.9, 7.75
     ih = (bottom - top) / n
     tw = w - 1.0
-    pt = min(fit_pair(*split_point(p), tw, ih - 0.12, 20, 11) for p in points)
+    pt = min(fit_pair(*split_point(p), tw, ih - 0.12, 24, 11) for p in points)
     for i, p in enumerate(points):
         y = top + i * ih
         head, body = split_point(p)
@@ -537,7 +594,7 @@ def build_pptx(slides_data: list, output_file: str):
     if USE_IMAGES:
         for idx, item in enumerate(slides_data):
             if 0 < idx < last and layouts[idx] in ("list", "split") and len(tasks) < MAX_IMAGES:
-                tasks.append((idx, item["image_prompt"], item.get("image_query") or item["title"],
+                tasks.append((idx, item.get("image_prompt", ""), item.get("image_query") or item["title"],
                               f"img_{idx}_{stamp}.png"))
     if tasks:
         with ThreadPoolExecutor(max_workers=3) as ex:
@@ -622,6 +679,8 @@ def run_bot():
         bot.remove_webhook()
     except Exception as e:
         print("Webhook o'chirishda xato:", e)
+    if not (PEXELS_API_KEY or PIXABAY_API_KEY):
+        print("Eslatma: PIXABAY_API_KEY topilmadi, taqdimotlar rasmsiz chiqadi")
     print("Telegram bot polling boshlandi...")
     while True:
         try:
