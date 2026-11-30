@@ -21,7 +21,11 @@ from pptx.enum.shapes import MSO_SHAPE
 BOT_TOKEN = (os.environ.get("BOT_TOKEN") or "").strip()
 GEMINI_API_KEY = (os.environ.get("GEMINI_API_KEY") or "").strip()
 DAILY_LIMIT = int(os.environ.get("DAILY_LIMIT", "3"))      # bitta foydalanuvchiga kuniga
-USE_IMAGES = os.environ.get("USE_IMAGES", "0") == "1"
+USE_IMAGES = os.environ.get("USE_IMAGES", "1") == "1"
+MAX_IMAGES = int(os.environ.get("MAX_IMAGES", "6"))
+IMAGE_MODEL = os.environ.get("GEMINI_IMAGE_MODEL", "gemini-3.1-flash-image")
+PEXELS_API_KEY = (os.environ.get("PEXELS_API_KEY") or "").strip()
+IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "gemini")  # "gemini" yoki "pexels"
 ALLOWED_USERS = set()  # bo'sh = hamma uchun ochiq. Masalan: {123456789}
 ADMIN_IDS = set()      # limitdan ozod foydalanuvchilar
 
@@ -120,10 +124,10 @@ Shu mavzuda {count} ta slayddan iborat professional taqdimot tuzib ber.
 Oxirgi slayd xulosa bo'lsin.
 Qolgan har bir slaydda:
 - "title": aniq va qisqa sarlavha;
-- "points": aynan 4 ta punkt. Har biri "Qisqa sarlavha: 1-2 jumlali tushuntirish" ko'rinishida (jami 15-25 so'z), imkon bo'lsa aniq fakt, raqam yoki misol bilan;
+- "points": aynan 4 ta punkt. Har biri "Qisqa sarlavha: 1-2 jumlali tushuntirish" ko'rinishida (jami 15-25 so'z), imkon bo'lsa aniq misol bilan. Aniq bilmagan raqam, foiz yoki statistikani o'ylab topma;
 - "highlight": shu slaydning asosiy fikri, bitta lo'nda jumla (10-16 so'z).
 Matnlar o'zbek tilida (lotin), mazmunli va takrorsiz bo'lsin.
-"image_prompt" - inglizcha, mavzuga mos, minimal uslubdagi illustratsiya tavsifi.
+"image_prompt" - inglizcha, 8-14 so'z, slayd mavzusiga mos aniq sahna yoki obyekt tavsifi (matnsiz, yozuvsiz).
 
 Javobni FAQAT JSON massiv ko'rinishida qaytar:
 [{{"title": "...", "points": ["...", "..."], "highlight": "...", "image_prompt": "..."}}]
@@ -151,20 +155,58 @@ Javobni FAQAT JSON massiv ko'rinishida qaytar:
 
 
 # ---------------------------------------------------------------- rasm
+def image_from_gemini(prompt: str):
+    if not client:
+        return None
+    full = (
+        f"{prompt}. Clean modern flat illustration, soft blue and white palette, "
+        "professional presentation style, no text, no letters, no watermark."
+    )
+    resp = client.models.generate_content(
+        model=IMAGE_MODEL,
+        contents=full,
+        config=types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"]),
+    )
+    for cand in resp.candidates or []:
+        for part in (cand.content.parts if cand.content else []) or []:
+            data = getattr(getattr(part, "inline_data", None), "data", None)
+            if data:
+                return data
+    return None
+
+
+def image_from_pexels(prompt: str):
+    if not PEXELS_API_KEY:
+        return None
+    r = requests.get(
+        "https://api.pexels.com/v1/search",
+        headers={"Authorization": PEXELS_API_KEY},
+        params={"query": prompt[:100], "per_page": 1, "orientation": "portrait"},
+        timeout=20,
+    )
+    r.raise_for_status()
+    photos = r.json().get("photos") or []
+    if not photos:
+        return None
+    img = requests.get(photos[0]["src"]["large"], timeout=25)
+    img.raise_for_status()
+    return img.content
+
+
 def download_single_image(task):
     idx, prompt, filename = task
-    try:
-        url = (
-            "https://image.pollinations.ai/prompt/"
-            f"{urllib.parse.quote(prompt)}?width=800&height=600&nologo=true"
-        )
-        res = requests.get(url, timeout=25)
-        if res.status_code == 200 and len(res.content) > 1000:
-            with open(filename, "wb") as f:
-                f.write(res.content)
-            return idx, filename
-    except Exception as e:
-        print(f"Rasm {idx} xatosi:", e)
+    sources = [image_from_gemini, image_from_pexels]
+    if IMAGE_SOURCE == "pexels":
+        sources.reverse()
+    for fn in sources:
+        try:
+            data = fn(prompt)
+            if data and len(data) > 1000:
+                with open(filename, "wb") as f:
+                    f.write(data)
+                return idx, filename
+        except Exception as e:
+            print(f"Rasm {idx} ({fn.__name__}) xatosi: {e}")
     return idx, None
 
 
@@ -219,7 +261,7 @@ def build_title_slide(prs, item):
     p.font.color.rgb = WHITE
     if item["points"]:
         p2 = tf.add_paragraph()
-        p2.text = item["points"][0]
+        p2.text = split_point(item["points"][0])[1]
         p2.font.size = Pt(22)
         p2.font.color.rgb = SOFT
         p2.space_before = Pt(20)
@@ -266,8 +308,8 @@ def build_content_slide(prs, item, number, img_path=None):
     gap = 0.15
     card_h = (bottom - top - gap * (n - 1)) / n
     card_w = 7.9 if img_path else 11.95
-    lead_pt = 20 if n <= 4 else 18
-    body_pt = 16 if n <= 4 else 14
+    lead_pt = 22 if n <= 4 else 19
+    body_pt = 18 if n <= 4 else 15
 
     for i, pt in enumerate(points):
         y = top + i * (card_h + gap)
@@ -302,7 +344,24 @@ def build_content_slide(prs, item, number, img_path=None):
         bp.font.color.rgb = TEXT
 
     if img_path:
-        slide.shapes.add_picture(img_path, Inches(8.9), Inches(top), width=Inches(3.75))
+        pic_w, pic_h = 3.75, bottom - top
+        try:
+            from PIL import Image
+            with Image.open(img_path) as im:
+                ratio = im.width / im.height
+            target = pic_w / pic_h
+            pic = slide.shapes.add_picture(img_path, Inches(8.9), Inches(top),
+                                           width=Inches(pic_w), height=Inches(pic_h))
+            if ratio > target:
+                c = (1 - target / ratio) / 2
+                pic.crop_left = pic.crop_right = c
+            else:
+                c = (1 - ratio / target) / 2
+                pic.crop_top = pic.crop_bottom = c
+            pic.line.color.rgb = BORDER
+            pic.line.width = Pt(1)
+        except Exception as e:
+            print("Rasm joylashda xato:", e)
 
     if has_hl:
         strip = add_shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.7), Inches(6.4),
@@ -329,10 +388,10 @@ def build_pptx(slides_data: list, output_file: str):
     stamp = int(time.time() * 1000)
     if USE_IMAGES:
         for idx, item in enumerate(slides_data):
-            if idx > 0 and idx % 2 == 1:
-                tasks.append((idx, item["image_prompt"], f"img_{idx}_{stamp}.jpg"))
+            if 0 < idx < len(slides_data) - 1 and len(tasks) < MAX_IMAGES:
+                tasks.append((idx, item["image_prompt"], f"img_{idx}_{stamp}.png"))
     if tasks:
-        with ThreadPoolExecutor(max_workers=4) as ex:
+        with ThreadPoolExecutor(max_workers=3) as ex:
             for idx, path in ex.map(download_single_image, tasks):
                 if path:
                     image_paths[idx] = path
