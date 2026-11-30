@@ -1,78 +1,242 @@
 import os
-import sys
 import re
+import sys
 import json
-import math
-import random
+import uuid
 import time
-import threading
-import urllib.parse
-from collections import defaultdict
-from datetime import date
+import logging
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from concurrent.futures import ThreadPoolExecutor
 
-import requests
+import psycopg
 import telebot
 from google import genai
 from google.genai import types
 from pptx import Presentation
 from pptx.util import Inches, Pt
 from pptx.dml.color import RGBColor
+from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
 from pptx.enum.shapes import MSO_SHAPE
-from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 
-BOT_TOKEN = (os.environ.get("BOT_TOKEN") or "").strip()
-GEMINI_API_KEY = (os.environ.get("GEMINI_API_KEY") or "").strip()
-DAILY_LIMIT = int(os.environ.get("DAILY_LIMIT", "3"))      # bitta foydalanuvchiga kuniga
-USE_IMAGES = os.environ.get("USE_IMAGES", "1") == "1"
-MAX_IMAGES = int(os.environ.get("MAX_IMAGES", "6"))
-PEXELS_API_KEY = (os.environ.get("PEXELS_API_KEY") or "").strip()
-PIXABAY_API_KEY = (os.environ.get("PIXABAY_API_KEY") or "").strip()
-IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexels"
-ALLOWED_USERS = set()  # bo'sh = hamma uchun ochiq. Masalan: {123456789}
-ADMIN_IDS = set()      # limitdan ozod foydalanuvchilar
+# ------------------------------- Config
+BOT_TOKEN = (os.getenv("BOT_TOKEN") or "").strip()
+GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip()
+DATABASE_URL = (os.getenv("DATABASE_URL") or "").strip()
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = "postgresql://" + DATABASE_URL[len("postgres://"):]
+DAILY_LIMIT = max(0, int(os.getenv("DAILY_LIMIT", "3")))
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+DB_TIMEZONE = os.getenv("DB_TIMEZONE", "Asia/Tashkent")
+ADMIN_IDS = {
+    int(value.strip()) for value in os.getenv("ADMIN_IDS", "").split(",")
+    if value.strip().isdigit()
+}
+MAX_SLIDES = 25
+MIN_SLIDES = 3
 
-NAVY = RGBColor(18, 38, 82)
-ACCENT = RGBColor(37, 99, 235)
-TEXT = RGBColor(35, 38, 45)
-BG = RGBColor(246, 248, 252)
-
-bot = telebot.TeleBot(BOT_TOKEN, threaded=True) if BOT_TOKEN else None
-client = (
-    genai.Client(api_key=GEMINI_API_KEY, http_options=types.HttpOptions(timeout=90000))
-    if GEMINI_API_KEY else None
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO"),
+    format="%(asctime)s %(levelname)s %(message)s",
 )
+log = logging.getLogger("etaqdimot")
 
-usage = defaultdict(lambda: {"day": None, "n": 0})
-usage_lock = threading.Lock()
+if not BOT_TOKEN:
+    raise RuntimeError("BOT_TOKEN environment variable is required")
+if not GEMINI_API_KEY:
+    raise RuntimeError("GEMINI_API_KEY environment variable is required")
+if not DATABASE_URL:
+    raise RuntimeError("DATABASE_URL environment variable is required")
+
+bot = telebot.TeleBot(BOT_TOKEN, threaded=True, num_threads=4)
+ai = genai.Client(api_key=GEMINI_API_KEY, http_options=types.HttpOptions(timeout=120000))
+executor = ThreadPoolExecutor(max_workers=3)
 
 
-# ---------------------------------------------------------------- limitlar
-def is_allowed(user_id: int) -> bool:
-    return not ALLOWED_USERS or user_id in ALLOWED_USERS
+# ------------------------------- Database
+def db():
+    return psycopg.connect(DATABASE_URL)
 
 
-def try_consume(user_id: int) -> bool:
+def local_today():
+    return datetime.now(ZoneInfo(DB_TIMEZONE)).date()
+
+
+def init_db():
+    with db() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                user_id BIGINT PRIMARY KEY,
+                username TEXT NOT NULL DEFAULT '',
+                first_name TEXT NOT NULL DEFAULT '',
+                bonus_balance INTEGER NOT NULL DEFAULT 0 CHECK (bonus_balance >= 0),
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS referrals (
+                referred_id BIGINT PRIMARY KEY REFERENCES users(user_id),
+                inviter_id BIGINT NOT NULL REFERENCES users(user_id),
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                CHECK (referred_id <> inviter_id)
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS daily_usage (
+                user_id BIGINT NOT NULL REFERENCES users(user_id),
+                usage_date DATE NOT NULL,
+                used_count INTEGER NOT NULL DEFAULT 0 CHECK (used_count >= 0),
+                PRIMARY KEY (user_id, usage_date)
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS consumptions (
+                token UUID PRIMARY KEY,
+                user_id BIGINT NOT NULL REFERENCES users(user_id),
+                kind TEXT NOT NULL CHECK (kind IN ('bonus', 'daily', 'admin')),
+                usage_date DATE,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+    log.info("PostgreSQL schema is ready")
+
+
+def register_user(user_id, username="", first_name="", referrer_id=None):
+    """Register only once. A referral can credit an inviter only for a truly new user."""
+    with db() as conn:
+        created = conn.execute(
+            """INSERT INTO users(user_id, username, first_name)
+               VALUES (%s, %s, %s)
+               ON CONFLICT (user_id) DO NOTHING
+               RETURNING user_id""",
+            (user_id, username or "", first_name or ""),
+        ).fetchone()
+        is_new = created is not None
+
+        if not is_new:
+            conn.execute(
+                "UPDATE users SET username=%s, first_name=%s WHERE user_id=%s",
+                (username or "", first_name or "", user_id),
+            )
+
+        if is_new and referrer_id and referrer_id != user_id:
+            inviter = conn.execute(
+                "SELECT user_id FROM users WHERE user_id=%s FOR UPDATE",
+                (referrer_id,),
+            ).fetchone()
+            if inviter:
+                linked = conn.execute(
+                    """INSERT INTO referrals(referred_id, inviter_id)
+                       VALUES (%s, %s)
+                       ON CONFLICT (referred_id) DO NOTHING
+                       RETURNING referred_id""",
+                    (user_id, referrer_id),
+                ).fetchone()
+                if linked:
+                    conn.execute(
+                        "UPDATE users SET bonus_balance=bonus_balance+1 WHERE user_id=%s",
+                        (referrer_id,),
+                    )
+                    log.info("Referral credited: inviter=%s new_user=%s", referrer_id, user_id)
+    return is_new
+
+
+def consume_one(user_id):
+    """Return a unique consumption token, or None if the daily quota is exhausted."""
+    token = uuid.uuid4()
     if user_id in ADMIN_IDS:
-        return True
-    today = date.today().isoformat()
-    with usage_lock:
-        u = usage[user_id]
-        if u["day"] != today:
-            u["day"], u["n"] = today, 0
-        if u["n"] >= DAILY_LIMIT:
-            return False
-        u["n"] += 1
-        return True
+        with db() as conn:
+            conn.execute(
+                "INSERT INTO consumptions(token,user_id,kind) VALUES (%s,%s,'admin')",
+                (token, user_id),
+            )
+        return token
+
+    today = local_today()
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO users(user_id) VALUES (%s) ON CONFLICT (user_id) DO NOTHING",
+            (user_id,),
+        )
+        user = conn.execute(
+            "SELECT bonus_balance FROM users WHERE user_id=%s FOR UPDATE",
+            (user_id,),
+        ).fetchone()
+
+        if user[0] > 0:
+            conn.execute(
+                "UPDATE users SET bonus_balance=bonus_balance-1 WHERE user_id=%s",
+                (user_id,),
+            )
+            kind = "bonus"
+        else:
+            conn.execute(
+                """INSERT INTO daily_usage(user_id,usage_date,used_count)
+                   VALUES (%s,%s,0) ON CONFLICT (user_id,usage_date) DO NOTHING""",
+                (user_id, today),
+            )
+            used = conn.execute(
+                """SELECT used_count FROM daily_usage
+                   WHERE user_id=%s AND usage_date=%s FOR UPDATE""",
+                (user_id, today),
+            ).fetchone()[0]
+            if used >= DAILY_LIMIT:
+                return None
+            conn.execute(
+                """UPDATE daily_usage SET used_count=used_count+1
+                   WHERE user_id=%s AND usage_date=%s""",
+                (user_id, today),
+            )
+            kind = "daily"
+
+        conn.execute(
+            """INSERT INTO consumptions(token,user_id,kind,usage_date)
+               VALUES (%s,%s,%s,%s)""",
+            (token, user_id, kind, today),
+        )
+    return token
 
 
-def refund(user_id: int):
-    with usage_lock:
-        if usage[user_id]["n"] > 0:
-            usage[user_id]["n"] -= 1
+def refund_consumption(token):
+    """Refund exactly the quota item reserved for a failed generation."""
+    if not token:
+        return
+    with db() as conn:
+        row = conn.execute(
+            "SELECT user_id,kind,usage_date FROM consumptions WHERE token=%s FOR UPDATE",
+            (token,),
+        ).fetchone()
+        if not row:
+            return
+        user_id, kind, usage_date = row
+        if kind == "bonus":
+            conn.execute(
+                "UPDATE users SET bonus_balance=bonus_balance+1 WHERE user_id=%s",
+                (user_id,),
+            )
+        elif kind == "daily":
+            conn.execute(
+                """UPDATE daily_usage SET used_count=GREATEST(0,used_count-1)
+                   WHERE user_id=%s AND usage_date=%s""",
+                (user_id, usage_date),
+            )
+        conn.execute("DELETE FROM consumptions WHERE token=%s", (token,))
 
 
-# ---------------------------------------------------------------- matnni tahlil
+def get_referral_stats(user_id):
+    with db() as conn:
+        invited = conn.execute(
+            "SELECT COUNT(*) FROM referrals WHERE inviter_id=%s",
+            (user_id,),
+        ).fetchone()[0]
+        balance = conn.execute(
+            "SELECT bonus_balance FROM users WHERE user_id=%s",
+            (user_id,),
+        ).fetchone()
+    return invited, balance[0] if balance else 0
+
+
+# ------------------------------- Request parsing and Gemini
 COUNT_RE = re.compile(
     r"(\d+)\s*(?:ta\s+)?(?:betlik|slaydlik|sahifalik|bet|slayd|sahifa|ta)\b",
     re.IGNORECASE,
@@ -83,18 +247,38 @@ FILLER_RE = re.compile(
 )
 
 
-def parse_request(text: str):
-    m = COUNT_RE.search(text)
-    count = int(m.group(1)) if m else 10
-    count = max(3, min(count, 25))
-    topic = COUNT_RE.sub(" ", text)
+def parse_request(raw):
+    match = COUNT_RE.search(raw)
+    count = int(match.group(1)) if match else 10
+    count = max(MIN_SLIDES, min(count, MAX_SLIDES))
+    topic = COUNT_RE.sub(" ", raw)
     topic = FILLER_RE.sub(" ", topic)
-    topic = re.sub(r"\s+", " ", topic).strip(" .,:;-") or text.strip()
+    topic = re.sub(r"\s+", " ", topic).strip(" .,:;-") or raw.strip()
     return topic[:200], count
 
 
-# ---------------------------------------------------------------- Gemini
-def clean_slides(raw, count):
+def generate_slide_data(topic, count):
+    prompt = f"""
+O'zbek tilida (lotin yozuvida) {count} slaydli taqdimot tuz.
+Mavzu: {topic}
+Har bir slaydda title, points (3-5 ta punkt), highlight (asosiy fikr) bo'lsin.
+Birinchi slayd titul, ikkinchi kirish, oxirgisi xulosa bo'lsin.
+Faktlarni uydirma. Matn lo'nda, tushunarli va imloviy jihatdan to'g'ri bo'lsin.
+Faqat quyidagi shakldagi JSON massivni qaytar:
+[
+ {{"title":"Sarlavha","points":["Qisqa sarlavha: izoh","..."],"highlight":"Asosiy fikr"}}
+]
+"""
+    response = ai.models.generate_content(
+        model=GEMINI_MODEL,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            max_output_tokens=12000,
+            temperature=0.35,
+        ),
+    )
+    raw = json.loads(response.text or "[]")
     if isinstance(raw, dict):
         raw = raw.get("slides", [])
     slides = []
@@ -102,671 +286,246 @@ def clean_slides(raw, count):
         if not isinstance(item, dict):
             continue
         title = str(item.get("title", "")).strip()
-        points = [str(p).strip() for p in (item.get("points") or []) if str(p).strip()]
-        if not title:
-            continue
-        slides.append({
-            "title": title[:120],
-            "points": points[:5],
-            "highlight": str(item.get("highlight") or "").strip()[:200],
-            "image_prompt": str(item.get("image_prompt") or title),
-            "image_query": str(item.get("image_query") or "").strip()[:80],
-        })
+        points = [str(x).strip() for x in item.get("points", []) if str(x).strip()]
+        if title:
+            slides.append({
+                "title": title[:120],
+                "points": points[:5] or ["Mavzu bo'yicha asosiy ma'lumotlar."],
+                "highlight": str(item.get("highlight", "")).strip()[:250],
+            })
     if len(slides) < 2:
-        raise ValueError("Gemini yaroqli slaydlar qaytarmadi")
+        raise ValueError("Gemini yetarli slayd yaratmadi")
     return slides[:count]
 
 
-SEARCH_OFF = False
-
-
-def research_topic(topic: str) -> str:
-    """Gemini internetdan (Google Search) qidirib, mavzu bo'yicha erkin, batafsil ma'lumot yozadi."""
-    global SEARCH_OFF
-    if not client or SEARCH_OFF or os.environ.get("RESEARCH", "1") != "1":
-        return ""
-    model = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
-    prompt = (
-        f"{topic} haqida batafsil va to'liq ma'lumot ber. Barcha muhim sanalar, ismlar, joy nomlari, "
-        "voqealar, raqamlar va misollarni keltir. O'zbek tilida (lotin yozuvida) yoz."
-    )
-    for attempt in range(2):
-        try:
-            cfg = types.GenerateContentConfig(
-                tools=[types.Tool(google_search=types.GoogleSearch())],
-                max_output_tokens=16384,
-            )
-            resp = client.models.generate_content(model=model, contents=prompt, config=cfg)
-            text = (resp.text or "").strip()
-            if len(text) > 300:
-                print(f"Tadqiqot tayyor (Google Search, {len(text)} belgi)")
-                return text[:14000]
-        except Exception as e:
-            msg = str(e)
-            print(f"Tadqiqot urinish {attempt + 1} xatosi: {msg[:200]}")
-            if any(k in msg for k in ("RESOURCE_EXHAUSTED", "PERMISSION_DENIED", "INVALID_ARGUMENT", "not supported")):
-                SEARCH_OFF = True
-                print("Google Search ishlamadi (kvota yoki ruxsat yo'q), Vikipediya zaxirasiga o'tildi")
-                return ""
-            time.sleep(3)
-    return ""
-
-
-def wiki_research(topic: str) -> str:
-    """Zaxira: Vikipediyadan (uz, keyin en) mavzu bo'yicha maqola matnini olish. Kalit kerak emas."""
-    headers = {"User-Agent": "eTaqdimotBot/1.0 (telegram slide bot)"}
-    parts = []
-    for lang in ("uz", "en"):
-        try:
-            api = f"https://{lang}.wikipedia.org/w/api.php"
-            r = requests.get(api, headers=headers, timeout=15, params={
-                "action": "query", "format": "json", "list": "search", "srsearch": topic, "srlimit": 1})
-            r.raise_for_status()
-            hits = (r.json().get("query") or {}).get("search") or []
-            if not hits:
-                continue
-            title = hits[0]["title"]
-            r2 = requests.get(api, headers=headers, timeout=20, params={
-                "action": "query", "format": "json", "prop": "extracts", "explaintext": 1,
-                "exsectionformat": "plain", "titles": title, "redirects": 1})
-            r2.raise_for_status()
-            pages = (r2.json().get("query") or {}).get("pages") or {}
-            text = (next(iter(pages.values()), {}).get("extract") or "").strip()
-            if len(text) > 500:
-                parts.append(f"[{lang}.wikipedia.org: {title}]\n{text[:7000]}")
-                print(f"Vikipediya ({lang}): {title}, {len(text)} belgi")
-        except Exception as e:
-            print(f"Vikipediya ({lang}) xatosi: {str(e)[:150]}")
-    return "\n\n".join(parts)
-
-
-def proofread_slides(slides):
-    """Ikkinchi o'tish: imlo, grammatika, sarlavha-matn mosligini tekshirish."""
-    if os.environ.get("PROOFREAD", "1") != "1" or not client:
-        return slides
-    payload = [{"title": x["title"], "points": x["points"], "highlight": x["highlight"]} for x in slides]
-    prompt = f"""
-Quyida o'zbek tilidagi (lotin) taqdimot matni JSON ko'rinishida berilgan. Muharrir sifatida faqat quyidagilarni tuzat:
-1. Imlo va grammatik xatolar (masalan: e'tirof, rahbarlik, loyallik, ta'minlash, asrab-avaylash).
-2. Tugallanmagan yoki g'alati jumlalarni tabiiy, to'liq jumlaga aylantir.
-3. Sarlavha va jumla bir-biriga mos bo'lsin.
-Sanalar, ismlar, joy nomlari, raqamlar va faktlarni O'ZGARTIRMA va OLIB TASHLAMA. Mazmunni qisqartirma.
-Tuzilmani o'zgartirma: massiv uzunligi, har slayddagi punktlar soni va "Sarlavha: jumla" formati bir xil qolsin.
-Faqat JSON massivni qaytar.
-
-{json.dumps(payload, ensure_ascii=False)}
-"""
-    for attempt in range(3):
-        try:
-            resp = client.models.generate_content(
-                model=os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"),
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json", max_output_tokens=16384, temperature=0.2),
-            )
-            fixed = json.loads(resp.text)
-            if isinstance(fixed, dict):
-                fixed = fixed.get("slides", [])
-            if not isinstance(fixed, list) or len(fixed) != len(slides):
-                raise ValueError("tekshiruv javobi mos kelmadi")
-            out = []
-            for old, new in zip(slides, fixed):
-                pts = [str(p).strip() for p in (new.get("points") or []) if str(p).strip()]
-                title = str(new.get("title", "")).strip()
-                if not title or len(pts) != len(old["points"]):
-                    out.append(old)
-                    continue
-                hl = str(new.get("highlight") or "").strip()[:200] if old["highlight"] else ""
-                out.append({**old, "title": title[:120], "points": pts, "highlight": hl or old["highlight"]})
-            print("Matn tekshiruvdan o'tdi")
-            return out
-        except Exception as e:
-            print(f"Tekshiruv urinish {attempt + 1} xatosi:", str(e)[:150])
-            time.sleep(3 * (attempt + 1))
-    print("Tekshiruv bosqichi o'tkazib yuborildi (asl matn ishlatiladi)")
-    return slides
-
-
-def generate_slide_data(topic: str, count: int):
-    if not client:
-        raise RuntimeError("GEMINI_API_KEY sozlanmagan.")
-
-    source_name = ""
-    research = research_topic(topic)
-    if research:
-        source_name = "Google Search"
-    else:
-        research = wiki_research(topic)
-        if research:
-            source_name = "Vikipediya"
-    if research:
-        source = (
-            f"Quyida \"{topic}\" mavzusi bo'yicha internetdan olingan ma'lumot berilgan (u to'liq bo'lmasligi yoki "
-            f"mavzuga qisman mos kelishi mumkin: mos qismidan foydalan, yetishmaganini o'z bilimingdan to'ldir):\n\n"
-            f"{research}\n\n"
-        )
-        task = "Shu ma'lumot va o'z bilimingdan foydalanib"
-    else:
-        source, task = "", f"\"{topic}\" mavzusida o'z bilimingdan foydalanib"
-    prompt = f"""
-{source}{task} {count} ta slayddan iborat taqdimot tuz.
-Ma'lumotdagi sanalar, ismlar, joy nomlari, raqamlar va voqealarni slaydlarga to'liq kirit, mazmunni boyit.
-
-Tuzilma: 1-slayd titul, 2-slayd kirish, keyingi slaydlar mantiqiy ketma-ketlikda, oxirgi slayd xulosa.
-Slaydlar bir-biriga o'xshamasin: har birida har xil yo'nalish bo'lsin (ta'rif, voqealar xronologiyasi, bosqichlar,
-shaxslar, solishtirish, misol, savol-javob, tavsiyalar va hokazo), mavzuga qaysi biri mos kelsa o'shani ishlat.
-
-Joylashuv uchun texnik talablar:
-- har slaydda 3 dan 5 gacha punkt;
-- har punkt "Qisqa sarlavha: jumla" ko'rinishida, jumla 12-25 so'z;
-- "highlight": slaydning asosiy fikri, bitta jumla (titul slaydda bo'sh);
-- titul slaydda "points" ichida bitta qisqa kichik sarlavha;
-- matn o'zbek tilida (lotin), imlo xatosiz;
-- "image_query": inglizcha 2-3 ta oddiy kalit so'z, slayd mavzusiga mos fotosurat qidirish uchun.
-
-Javobni FAQAT JSON massiv ko'rinishida qaytar:
-[{{"title": "...", "points": ["...", "..."], "highlight": "...", "image_query": "..."}}]
-"""
-    models = [os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")]
-    fallback = os.environ.get("GEMINI_FALLBACK_MODEL")
-    if fallback:
-        models.append(fallback)
-
-    last = None
-    for attempt in range(5):
-        model = models[attempt % len(models)]
-        try:
-            resp = client.models.generate_content(
-                model=model,
-                contents=prompt,
-                config=types.GenerateContentConfig(response_mime_type="application/json", max_output_tokens=16384),
-            )
-            result = proofread_slides(clean_slides(json.loads(resp.text), count))
-            if source_name:
-                result[0]["source"] = source_name
-            return result
-        except Exception as e:
-            last = e
-            print(f"Gemini urinish {attempt + 1}/5 ({model}) xato: {e}")
-            time.sleep(3 * (attempt + 1))
-    raise last
-
-
-# ---------------------------------------------------------------- rasm
-def image_from_pexels(query: str):
-    if not PEXELS_API_KEY or not query:
-        return None
-    r = requests.get(
-        "https://api.pexels.com/v1/search",
-        headers={"Authorization": PEXELS_API_KEY},
-        params={"query": query[:100], "per_page": 1, "orientation": "portrait"},
-        timeout=20,
-    )
-    r.raise_for_status()
-    photos = r.json().get("photos") or []
-    if not photos:
-        return None
-    img = requests.get(photos[0]["src"]["large"], timeout=25)
-    img.raise_for_status()
-    return img.content
-
-
-def image_from_pixabay(query: str):
-    if not PIXABAY_API_KEY or not query:
-        return None
-    words = query.split()
-    queries = [query[:100]] + ([" ".join(words[:2])] if len(words) > 2 else [])
-    for q in queries:
-        for orient in ("vertical", "all"):
-            r = requests.get(
-                "https://pixabay.com/api/",
-                params={"key": PIXABAY_API_KEY, "q": q, "image_type": "photo",
-                        "orientation": orient, "safesearch": "true", "per_page": 5},
-                timeout=20,
-            )
-            r.raise_for_status()
-            hits = r.json().get("hits") or []
-            if hits:
-                url = hits[0].get("largeImageURL") or hits[0]["webformatURL"]
-                img = requests.get(url, timeout=25)
-                img.raise_for_status()
-                return img.content
-    return None
-
-
-def image_from_commons(query: str):
-    """Kalitsiz zaxira: Wikimedia Commons (muallif litsenziyalari har xil)."""
-    if not query:
-        return None
-    headers = {"User-Agent": "eTaqdimotBot/1.0 (telegram slide bot)"}
-    r = requests.get(
-        "https://commons.wikimedia.org/w/api.php",
-        headers=headers,
-        params={
-            "action": "query", "format": "json", "generator": "search",
-            "gsrsearch": f"filetype:bitmap {query}", "gsrnamespace": 6, "gsrlimit": 8,
-            "prop": "imageinfo", "iiprop": "url|mime|size", "iiurlwidth": 900,
-        },
-        timeout=20,
-    )
-    r.raise_for_status()
-    pages = (r.json().get("query") or {}).get("pages") or {}
-    for page in sorted(pages.values(), key=lambda p: p.get("index", 99)):
-        info = (page.get("imageinfo") or [{}])[0]
-        if info.get("mime") in ("image/jpeg", "image/png") and info.get("width", 0) >= 700:
-            img = requests.get(info.get("thumburl") or info["url"], headers=headers, timeout=25)
-            img.raise_for_status()
-            return img.content
-    return None
-
-
-def download_single_image(task):
-    idx, _prompt, query, filename = task
-    attempts = [("pixabay", lambda: image_from_pixabay(query)),
-                ("pexels", lambda: image_from_pexels(query))]
-    if IMAGE_SOURCE == "pexels":
-        attempts.reverse()
-    if os.environ.get("ALLOW_COMMONS", "0") == "1":
-        attempts.append(("commons", lambda: image_from_commons(query)))
-    for name, fn in attempts:
-        try:
-            data = fn()
-            if data and len(data) > 1000:
-                with open(filename, "wb") as f:
-                    f.write(data)
-                print(f"Rasm {idx}: {name} orqali olindi ({query})")
-                return idx, filename
-        except Exception as e:
-            print(f"Rasm {idx} ({name}) xatosi: {str(e)[:200]}")
-    return idx, None
-
-
-# ---------------------------------------------------------------- PPTX
-FONT = "Calibri"
+# ------------------------------- PowerPoint design
+NAVY = RGBColor(18, 38, 82)
+BLUE = RGBColor(37, 99, 235)
+INK = RGBColor(35, 38, 45)
+PALE = RGBColor(246, 248, 252)
 WHITE = RGBColor(255, 255, 255)
 
 
-def rgb(t):
-    return RGBColor(*t)
+def add_text(slide, x, y, w, h, text, size=20, bold=False, color=INK, align=PP_ALIGN.LEFT):
+    box = slide.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
+    frame = box.text_frame
+    frame.clear()
+    frame.word_wrap = True
+    frame.margin_left = Inches(0.08)
+    frame.margin_right = Inches(0.08)
+    frame.margin_top = Inches(0.04)
+    frame.margin_bottom = Inches(0.04)
+    frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+    p = frame.paragraphs[0]
+    p.alignment = align
+    run = p.add_run()
+    run.text = text
+    run.font.name = "Aptos"
+    run.font.size = Pt(size)
+    run.font.bold = bold
+    run.font.color.rgb = color
+    return box
 
 
-def lighter(c, k):
-    return tuple(int(v + (255 - v) * k) for v in c)
+def add_rect(slide, x, y, w, h, color, radius=True):
+    shape_type = MSO_SHAPE.ROUNDED_RECTANGLE if radius else MSO_SHAPE.RECTANGLE
+    shape = slide.shapes.add_shape(shape_type, Inches(x), Inches(y), Inches(w), Inches(h))
+    shape.fill.solid()
+    shape.fill.fore_color.rgb = color
+    shape.line.fill.background()
+    return shape
 
 
-THEMES = [
-    {"name": "ocean",    "dark": (18, 38, 82),  "accent": (37, 99, 235),  "bg": (246, 248, 252), "text": (35, 38, 45), "border": (214, 222, 238)},
-    {"name": "emerald",  "dark": (6, 62, 54),   "accent": (16, 160, 120), "bg": (244, 251, 248), "text": (30, 44, 40), "border": (205, 230, 220)},
-    {"name": "sunset",   "dark": (74, 30, 62),  "accent": (240, 110, 60), "bg": (253, 247, 244), "text": (50, 36, 40), "border": (238, 220, 214)},
-    {"name": "graphite", "dark": (30, 34, 44),  "accent": (240, 160, 30), "bg": (247, 247, 248), "text": (35, 38, 45), "border": (222, 224, 230)},
-    {"name": "violet",   "dark": (40, 28, 92),  "accent": (124, 58, 237), "bg": (248, 246, 254), "text": (38, 34, 55), "border": (224, 218, 244)},
-]
+def split_point(value):
+    if ":" in value[:65]:
+        left, right = value.split(":", 1)
+        if right.strip():
+            return left.strip(), right.strip()
+    return "", value
 
 
-# ---- matn o'lchamini hisoblash (sig'maslik va ustma-ust tushishning oldini oladi)
-def count_lines(text, pt, width_in, bold=False):
-    factor = 0.56 if bold else 0.52
-    per_line = max(1, int(width_in * 72 / (factor * pt)))
-    lines, cur = 1, 0
-    for word in text.split():
-        need = len(word) + (1 if cur else 0)
-        if cur + need > per_line and cur > 0:
-            lines += 1
-            cur = len(word)
-        else:
-            cur += need
-    return lines
-
-
-def fit_pair(head, body, width, height, max_pt, min_pt, head_extra=4):
-    for body_pt in range(max_pt, min_pt - 1, -1):
-        head_pt = body_pt + head_extra
-        h = 0.1
-        if head:
-            h += count_lines(head, head_pt, width, True) * head_pt * 1.22 / 72
-        h += count_lines(body, body_pt, width) * body_pt * 1.22 / 72
-        if h <= height:
-            return body_pt
-    return min_pt
-
-
-def fit_single(text, width, height, max_pt, min_pt, bold=True):
-    for pt in range(max_pt, min_pt - 1, -1):
-        if count_lines(text, pt, width, bold) * pt * 1.22 / 72 + 0.08 <= height:
-            return pt
-    return min_pt
-
-
-# ---- yordamchi chizish funksiyalari
-def add_shape(slide, kind, x, y, w, h, fill, line=None):
-    shp = slide.shapes.add_shape(kind, Inches(x), Inches(y), Inches(w), Inches(h))
-    shp.fill.solid()
-    shp.fill.fore_color.rgb = rgb(fill)
-    if line is None:
-        shp.line.fill.background()
-    else:
-        shp.line.color.rgb = rgb(line)
-        shp.line.width = Pt(1)
-    shp.shadow.inherit = False
-    return shp
-
-
-def add_text(slide, x, y, w, h, paras, anchor=MSO_ANCHOR.MIDDLE, align=PP_ALIGN.LEFT):
-    """paras: [(matn, pt, qalin, rang, keyingi_oraliq_pt), ...]"""
-    tb = slide.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
-    tf = tb.text_frame
-    tf.word_wrap = True
-    tf.auto_size = MSO_AUTO_SIZE.NONE
-    tf.vertical_anchor = anchor
-    tf.margin_left = tf.margin_right = Inches(0.05)
-    tf.margin_top = tf.margin_bottom = Inches(0.03)
-    for i, (text, pt, bold, color, space) in enumerate(paras):
-        p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
-        p.alignment = align
-        run = p.add_run()
-        run.text = text
-        run.font.name = FONT
-        run.font.size = Pt(pt)
-        run.font.bold = bold
-        run.font.color.rgb = rgb(color)
-        p.space_after = Pt(space)
-    return tb
-
-
-def badge(slide, t, x, y, d, text, pt=18):
-    c = add_shape(slide, MSO_SHAPE.OVAL, x, y, d, d, t["accent"])
-    tf = c.text_frame
-    tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
-    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
-    p = tf.paragraphs[0]
-    p.alignment = PP_ALIGN.CENTER
-    r = p.add_run()
-    r.text = str(text)
-    r.font.name = FONT
-    r.font.size = Pt(pt)
-    r.font.bold = True
-    r.font.color.rgb = WHITE
-    return c
-
-
-def split_point(text):
-    """'Sarlavha: tushuntirish' -> (sarlavha, tushuntirish)"""
-    if ":" in text[:70]:
-        head, body = text.split(":", 1)
-        if body.strip():
-            return head.strip(), body.strip()
-    return "", text.strip()
-
-
-def add_image(slide, t, path, x, y, w, h):
-    try:
-        from PIL import Image
-        with Image.open(path) as im:
-            ratio = im.width / im.height
-        target = w / h
-        pic = slide.shapes.add_picture(path, Inches(x), Inches(y), width=Inches(w), height=Inches(h))
-        if ratio > target:
-            c = (1 - target / ratio) / 2
-            pic.crop_left = pic.crop_right = c
-        else:
-            c = (1 - ratio / target) / 2
-            pic.crop_top = pic.crop_bottom = c
-        pic.line.color.rgb = rgb(t["border"])
-        pic.line.width = Pt(1)
-        return True
-    except Exception as e:
-        print("Rasm joylashda xato:", e)
-        return False
-
-
-# ---- slayd qismlari
-def slide_base(prs, t):
-    slide = prs.slides.add_slide(prs.slide_layouts[6])
-    slide.background.fill.solid()
-    slide.background.fill.fore_color.rgb = rgb(t["bg"])
-    return slide
-
-
-def draw_header(slide, t, title, number):
-    add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 0, 13.333, 1.3, t["dark"])
-    add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 1.3, 13.333, 0.07, t["accent"])
-    pt = fit_single(title, 10.9, 1.0, 32, 20)
-    add_text(slide, 0.65, 0.15, 10.9, 1.0, [(title, pt, True, WHITE, 0)])
-    badge(slide, t, 12.0, 0.3, 0.7, number)
-
-
-def draw_highlight(slide, t, text):
-    box = add_shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, 0.7, 6.4, 11.95, 0.78, t["dark"])
-    box.adjustments[0] = 0.2
-    add_shape(slide, MSO_SHAPE.RECTANGLE, 0.7, 6.4, 0.12, 0.78, t["accent"])
-    pt = fit_single(text, 11.3, 0.74, 18, 12)
-    add_text(slide, 1.05, 6.4, 11.4, 0.78, [(text, pt, True, WHITE, 0)])
-
-
-def layout_list(slide, t, points, top, bottom, img):
-    n = len(points)
-    gap = 0.15
-    ch = (bottom - top - gap * (n - 1)) / n
-    cw = 8.45 if img else 11.95
-    tw = cw - 1.45
-    sizes = []
-    for p in points:
-        head, body = split_point(p)
-        sizes.append(fit_pair(head, body, tw, ch - 0.06, 24, 12))
-    pt = min(sizes)
-    for i, p in enumerate(points):
-        y = top + i * (ch + gap)
-        head, body = split_point(p)
-        card = add_shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, 0.7, y, cw, ch, (255, 255, 255), t["border"])
-        card.adjustments[0] = 0.12
-        badge(slide, t, 0.95, y + ch / 2 - 0.3, 0.6, i + 1)
-        paras = []
-        if head:
-            paras.append((head, pt + 4, True, t["dark"], 2))
-        paras.append((body, pt, False, t["text"], 0))
-        add_text(slide, 1.75, y + 0.05, tw, ch - 0.1, paras)
-    if img:
-        add_image(slide, t, img, 9.35, top, 3.3, bottom - top)
-
-
-def layout_split(slide, t, points, top, bottom, img):
-    n = len(points)
-    add_image(slide, t, img, 0.7, top, 3.9, bottom - top)
-    x0, w = 4.9, 7.75
-    ih = (bottom - top) / n
-    tw = w - 1.0
-    pt = min(fit_pair(*split_point(p), tw, ih - 0.12, 24, 11) for p in points)
-    for i, p in enumerate(points):
-        y = top + i * ih
-        head, body = split_point(p)
-        add_text(slide, x0, y, 0.8, ih, [(str(i + 1), 34, True, t["accent"], 0)], align=PP_ALIGN.CENTER)
-        paras = []
-        if head:
-            paras.append((head, pt + 4, True, t["dark"], 2))
-        paras.append((body, pt, False, t["text"], 0))
-        add_text(slide, x0 + 0.9, y + 0.03, tw, ih - 0.06, paras)
-        if i < n - 1:
-            add_shape(slide, MSO_SHAPE.RECTANGLE, x0, y + ih - 0.01, w, 0.02, t["border"])
-
-
-def layout_grid(slide, t, points, top, bottom, img=None):
-    n = len(points)
-    cols = 2 if n > 1 else 1
-    rows = math.ceil(n / cols)
-    gap = 0.2
-    full_w = 11.95
-    cw = (full_w - gap * (cols - 1)) / cols
-    ch = (bottom - top - gap * (rows - 1)) / rows
-    spans = []
-    for i in range(n):
-        last_alone = (i == n - 1 and n % cols == 1 and cols > 1)
-        spans.append(full_w if last_alone else cw)
-    pt = min(
-        fit_pair(*split_point(p), w - 1.25, ch - 0.25, 20, 11)
-        for p, w in zip(points, spans)
-    )
-    for i, p in enumerate(points):
-        r, c = divmod(i, cols)
-        x = 0.7 + c * (cw + gap)
-        y = top + r * (ch + gap)
-        w = spans[i]
-        head, body = split_point(p)
-        card = add_shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x, y, w, ch, (255, 255, 255), t["border"])
-        card.adjustments[0] = 0.08
-        add_shape(slide, MSO_SHAPE.RECTANGLE, x + 0.02, y + 0.25, 0.08, ch - 0.5, t["accent"])
-        badge(slide, t, x + 0.3, y + 0.2, 0.55, i + 1, 16)
-        paras = []
-        if head:
-            paras.append((head, pt + 4, True, t["dark"], 2))
-        paras.append((body, pt, False, t["text"], 0))
-        add_text(slide, x + 1.0, y + 0.12, w - 1.2, ch - 0.24, paras)
-
-
-def build_title_slide(prs, t, item):
-    slide = slide_base(prs, t)
-    slide.background.fill.fore_color.rgb = rgb(t["dark"])
-    add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 0, 0.45, 7.5, t["accent"])
-    add_shape(slide, MSO_SHAPE.OVAL, 9.6, -1.6, 6.2, 6.2, lighter(t["dark"], 0.08))
-    add_shape(slide, MSO_SHAPE.OVAL, 11.0, 4.6, 3.6, 3.6, lighter(t["dark"], 0.14))
-    title = item["title"]
-    sub = split_point(item["points"][0])[1] if item["points"] else ""
-    tpt = fit_single(title, 9.6, 2.4, 50, 28)
-    paras = [(title, tpt, True, WHITE, 18)]
-    if sub:
-        spt = fit_single(sub, 9.6, 1.2, 24, 14, bold=False)
-        paras.append((sub, spt, False, lighter(t["accent"], 0.6), 0))
-    add_text(slide, 1.2, 1.9, 9.8, 3.6, paras)
-    add_text(slide, 1.2, 6.5, 6, 0.5, [("eTaqdimot", 14, False, lighter(t["dark"], 0.6), 0)])
-
-
-def build_content_slide(prs, t, item, number, layout, img=None):
-    slide = slide_base(prs, t)
-    draw_header(slide, t, item["title"], number)
-    points = item["points"] or [""]
-    has_hl = bool(item.get("highlight"))
-    top, bottom = 1.7, (6.2 if has_hl else 7.05)
-    if layout == "split" and img:
-        layout_split(slide, t, points, top, bottom, img)
-    elif layout == "grid":
-        layout_grid(slide, t, points, top, bottom)
-    else:
-        layout_list(slide, t, points, top, bottom, img)
-    if has_hl:
-        draw_highlight(slide, t, item["highlight"])
-
-
-def build_pptx(slides_data: list, output_file: str):
+def build_pptx(slides_data, path):
     prs = Presentation()
     prs.slide_width = Inches(13.333)
     prs.slide_height = Inches(7.5)
-    t = random.choice(THEMES)
-    last = len(slides_data) - 1
 
-    cycle = ["list", "split", "grid"]
-    layouts = {}
-    for idx in range(1, len(slides_data)):
-        layouts[idx] = "grid" if idx == last else cycle[(idx - 1) % 3]
+    # Cover
+    cover = prs.slides.add_slide(prs.slide_layouts[6])
+    cover.background.fill.solid()
+    cover.background.fill.fore_color.rgb = NAVY
+    add_rect(cover, 0, 0, 0.28, 7.5, BLUE, False)
+    add_rect(cover, 9.9, -1.0, 4.5, 4.5, RGBColor(29, 55, 108))
+    add_text(cover, 1.0, 1.65, 10.8, 2.4, slides_data[0]["title"], 38, True, WHITE)
+    subtitle = slides_data[0]["points"][0] if slides_data[0]["points"] else "Taqdimot"
+    add_text(cover, 1.05, 4.15, 10.0, 0.8, subtitle, 21, False, RGBColor(190, 210, 255))
+    add_text(cover, 1.05, 6.65, 5.0, 0.4, "eTaqdimot", 14, False, RGBColor(190, 210, 255))
 
-    image_paths, tasks = {}, []
-    stamp = int(time.time() * 1000)
-    if USE_IMAGES:
-        for idx, item in enumerate(slides_data):
-            if 0 < idx < last and layouts[idx] in ("list", "split") and len(tasks) < MAX_IMAGES:
-                tasks.append((idx, item.get("image_prompt", ""), item.get("image_query") or item["title"],
-                              f"img_{idx}_{stamp}.png"))
-    if tasks:
-        with ThreadPoolExecutor(max_workers=3) as ex:
-            for idx, path in ex.map(download_single_image, tasks):
-                if path:
-                    image_paths[idx] = path
-        print(f"Rasmlar: {len(image_paths)}/{len(tasks)} ta olindi")
+    for index, item in enumerate(slides_data[1:], start=2):
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        slide.background.fill.solid()
+        slide.background.fill.fore_color.rgb = PALE
+        add_rect(slide, 0, 0, 13.333, 1.15, NAVY, False)
+        add_rect(slide, 0, 1.15, 13.333, 0.07, BLUE, False)
+        add_text(slide, 0.55, 0.12, 11.5, 0.85, item["title"], 27, True, WHITE)
+        add_text(slide, 12.0, 0.2, 0.75, 0.7, str(index), 22, True, WHITE, PP_ALIGN.CENTER)
 
-    try:
-        for idx, item in enumerate(slides_data):
-            if idx == 0:
-                build_title_slide(prs, t, item)
+        points = item["points"]
+        n = len(points)
+        top = 1.55
+        bottom = 6.55 if item.get("highlight") else 7.05
+        gap = 0.16
+        card_h = (bottom - top - gap * (n - 1)) / n
+        for j, point in enumerate(points):
+            y = top + j * (card_h + gap)
+            add_rect(slide, 0.65, y, 12.0, card_h, WHITE)
+            add_rect(slide, 0.65, y, 0.09, card_h, BLUE, False)
+            add_text(slide, 0.95, y + 0.05, 0.55, card_h - 0.1, str(j + 1), 22, True, BLUE, PP_ALIGN.CENTER)
+            heading, body = split_point(point)
+            if heading:
+                add_text(slide, 1.65, y + 0.02, 10.65, 0.35, heading, 17, True, NAVY)
+                add_text(slide, 1.65, y + 0.36, 10.65, max(0.28, card_h - 0.4), body, 15, False, INK)
             else:
-                build_content_slide(prs, t, item, idx + 1, layouts[idx], image_paths.get(idx))
-        prs.save(output_file)
-    finally:
-        for path in image_paths.values():
-            if os.path.exists(path):
-                os.remove(path)
+                add_text(slide, 1.65, y + 0.05, 10.65, card_h - 0.1, body, 16, False, INK)
+
+        if item.get("highlight"):
+            add_rect(slide, 0.65, 6.65, 12.0, 0.55, NAVY)
+            add_text(slide, 0.9, 6.68, 11.5, 0.48, item["highlight"], 13, True, WHITE)
+
+    prs.save(path)
 
 
-# ---------------------------------------------------------------- Telegram
-if bot:
-    @bot.message_handler(commands=["start", "help"])
-    def cmd_start(message):
-        if not is_allowed(message.from_user.id):
-            bot.reply_to(message, "Bu bot hozircha faqat test guruhi uchun ishlaydi.")
-            return
+# ------------------------------- Telegram handlers
+def safe_register(message, referrer_id=None):
+    user = message.from_user
+    register_user(user.id, user.username, user.first_name, referrer_id)
+
+
+@bot.message_handler(commands=["start", "help"])
+def start_handler(message):
+    uid = message.from_user.id
+    referrer = None
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) > 1:
+        payload = parts[1].strip()
+        if payload.startswith("ref") and payload[3:].isdigit():
+            referrer = int(payload[3:])
+        elif payload.isdigit():
+            referrer = int(payload)
+    try:
+        safe_register(message, referrer)
+    except Exception:
+        log.exception("Could not register Telegram user")
+        bot.reply_to(message, "Hozircha bazaga ulanishda muammo bor. Keyinroq urinib ko'ring.")
+        return
+
+    bot.reply_to(
+        message,
+        "Salom! ð eTaqdimot botiga xush kelibsiz.\n\n"
+        "Taqdimot mavzusi va slaydlar sonini yuboring.\n"
+        "Masalan: O'zbekiston tarixi 12 ta slayd\n\n"
+        f"Kunlik bepul limit: {DAILY_LIMIT} ta.\n"
+        "Har bir yangi do'stingiz botni taklif havolangiz orqali birinchi marta boshlasa, +1 bonus olasiz.\n"
+        "Shaxsiy havola: /invite",
+    )
+
+
+@bot.message_handler(commands=["invite"])
+def invite_handler(message):
+    try:
+        safe_register(message)
+        me = bot.get_me()
+        invited, balance = get_referral_stats(message.from_user.id)
+        link = f"https://t.me/{me.username}?start=ref{message.from_user.id}"
         bot.reply_to(
             message,
-            "Salom! Mavzu va slaydlar sonini yozing:\n\n"
-            "Menejment asoslari mavzusida 12 betlik slayd kerak\n\n"
-            f"Kuniga {DAILY_LIMIT} tagacha taqdimot yasash mumkin.",
+            "ð Sizning shaxsiy taklif havolangiz:\n"
+            f"{link}\n\n"
+            f"ð¥ Taklif qilgan yangi do'stlar: {invited}\n"
+            f"â­ Ishlatilmagan bonuslar: {balance}\n\n"
+            "Do'stingiz havola orqali botni birinchi marta /start qilganda sizga 1 ta bonus taqdimot beriladi. "
+            "Bonuslar kunlik limitdan alohida.",
+            disable_web_page_preview=True,
         )
+    except Exception:
+        log.exception("Invite command failed")
+        bot.reply_to(message, "Taklif havolasini yaratishda xato. Keyinroq urinib ko'ring.")
 
-    @bot.message_handler(content_types=["text"])
-    def handle_text(message):
-        uid = message.from_user.id
-        if not is_allowed(uid):
-            bot.reply_to(message, "Bu bot hozircha faqat test guruhi uchun ishlaydi.")
-            return
 
-        text = (message.text or "").strip()
-        if len(text) < 3:
-            bot.reply_to(message, "Mavzuni yozing, masalan: Menejment asoslari 10 ta slayd")
-            return
-        if not try_consume(uid):
-            bot.reply_to(message, f"Bugungi limit ({DAILY_LIMIT} ta) tugadi. Ertaga qayta urinib ko'ring.")
-            return
-
-        topic, count = parse_request(text)
-        wait_msg = bot.reply_to(message, f"⚙️ {topic} mavzusida {count} betlik slayd tayyorlanmoqda...")
-        out_file = f"slayd_{message.chat.id}_{int(time.time())}.pptx"
-
-        try:
-            data = generate_slide_data(topic, count)
-            build_pptx(data, out_file)
-            with open(out_file, "rb") as f:
-                bot.send_document(
-                    message.chat.id, f,
-                    caption=f"✅ Tayyor!\n📌 Mavzu: {topic}\n📄 Slaydlar: {len(data)} bet" + (f"\n📚 Ma'lumot manbasi: {data[0]['source']}" if data[0].get("source") == "Vikipediya" else ""),
-                )
-            bot.delete_message(message.chat.id, wait_msg.message_id)
-        except Exception as e:
-            print("Xato:", repr(e))
-            refund(uid)  # xato bo'lsa limit qaytariladi
-            bot.edit_message_text(
-                "❌ Slayd tayyorlab bo'lmadi. Birozdan keyin qayta urinib ko'ring.",
-                message.chat.id, wait_msg.message_id,
+def process_presentation(message, topic, count, token, wait_message):
+    uid = message.from_user.id
+    output = f"/tmp/etaqdimot_{message.chat.id}_{uuid.uuid4().hex}.pptx"
+    try:
+        slides = generate_slide_data(topic, count)
+        build_pptx(slides, output)
+        with open(output, "rb") as file_obj:
+            bot.send_document(
+                message.chat.id,
+                file_obj,
+                caption=f"â Taqdimot tayyor!\nð {topic}\nð {len(slides)} ta slayd",
             )
-        finally:
-            if os.path.exists(out_file):
-                os.remove(out_file)
+        try:
+            bot.delete_message(message.chat.id, wait_message.message_id)
+        except Exception:
+            pass
+    except Exception:
+        log.exception("Presentation generation failed")
+        try:
+            refund_consumption(token)
+        except Exception:
+            log.exception("Could not refund quota")
+        try:
+            bot.edit_message_text(
+                "â Taqdimot tayyorlashda xatolik yuz berdi. Sarflangan limit qaytarildi. "
+                "Birozdan keyin qayta urinib ko'ring.",
+                message.chat.id,
+                wait_message.message_id,
+            )
+        except Exception:
+            bot.send_message(message.chat.id, "Taqdimot tayyorlanmadi. Sarflangan limit qaytarildi.")
+    finally:
+        if os.path.exists(output):
+            os.remove(output)
 
 
-def run_bot():
-    sys.stdout.reconfigure(line_buffering=True)
-    if not bot:
-        print("XATO: BOT_TOKEN topilmadi!")
+@bot.message_handler(content_types=["text"])
+def text_handler(message):
+    raw = (message.text or "").strip()
+    if raw.startswith("/"):
         return
+    if len(raw) < 3:
+        bot.reply_to(message, "Mavzuni batafsilroq yozing. Masalan: Marketing strategiyasi 10 ta slayd")
+        return
+
+    try:
+        safe_register(message)
+        token = consume_one(message.from_user.id)
+    except Exception:
+        log.exception("Quota reservation failed")
+        bot.reply_to(message, "Bazaga ulanishda xato. Keyinroq urinib ko'ring.")
+        return
+
+    if token is None:
+        bot.reply_to(
+            message,
+            f"Bugungi bepul limit ({DAILY_LIMIT} ta) tugadi. /invite orqali do'st taklif qilib bonus oling.",
+        )
+        return
+
+    topic, count = parse_request(raw)
+    wait = bot.reply_to(message, f"âï¸ Â«{topic}Â» mavzusida {count} slayd tayyorlanmoqda...")
+    executor.submit(process_presentation, message, topic, count, token, wait)
+
+
+def main():
+    init_db()
     try:
         bot.remove_webhook()
-    except Exception as e:
-        print("Webhook o'chirishda xato:", e)
-    if not (PEXELS_API_KEY or PIXABAY_API_KEY):
-        print("Eslatma: PIXABAY_API_KEY topilmadi, taqdimotlar rasmsiz chiqadi")
-    print("Telegram bot polling boshlandi...")
-    while True:
-        try:
-            bot.infinity_polling(skip_pending=True, timeout=20, long_polling_timeout=20)
-        except Exception as e:
-            print("Polling xatosi:", e)
-            time.sleep(5)
+    except Exception:
+        log.exception("Webhook removal warning")
+    log.info("eTaqdimot Telegram bot is running (public mode)")
+    bot.infinity_polling(skip_pending=True, timeout=30, long_polling_timeout=30)
 
 
 if __name__ == "__main__":
-    run_bot()
+    sys.stdout.reconfigure(line_buffering=True)
+    main()
