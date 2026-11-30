@@ -117,31 +117,67 @@ def clean_slides(raw, count):
     return slides[:count]
 
 
+SEARCH_OFF = False
+
+
 def research_topic(topic: str) -> str:
-    """1-bosqich: Gemini internetdan (Google Search) qidirib, mavzu bo'yicha erkin, batafsil ma'lumot yozadi."""
-    if not client or os.environ.get("RESEARCH", "1") != "1":
+    """Gemini internetdan (Google Search) qidirib, mavzu bo'yicha erkin, batafsil ma'lumot yozadi."""
+    global SEARCH_OFF
+    if not client or SEARCH_OFF or os.environ.get("RESEARCH", "1") != "1":
         return ""
     model = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
     prompt = (
         f"{topic} haqida batafsil va to'liq ma'lumot ber. Barcha muhim sanalar, ismlar, joy nomlari, "
         "voqealar, raqamlar va misollarni keltir. O'zbek tilida (lotin yozuvida) yoz."
     )
-    attempts = [True, True, False]  # oxirgisi: qidiruvsiz (agar qidiruv ishlamasa)
-    for i, use_search in enumerate(attempts):
+    for attempt in range(2):
         try:
             cfg = types.GenerateContentConfig(
-                tools=[types.Tool(google_search=types.GoogleSearch())] if use_search else None,
+                tools=[types.Tool(google_search=types.GoogleSearch())],
                 max_output_tokens=16384,
             )
             resp = client.models.generate_content(model=model, contents=prompt, config=cfg)
             text = (resp.text or "").strip()
             if len(text) > 300:
-                print(f"Tadqiqot tayyor ({'internet bilan' if use_search else 'qidiruvsiz'}, {len(text)} belgi)")
+                print(f"Tadqiqot tayyor (Google Search, {len(text)} belgi)")
                 return text[:14000]
         except Exception as e:
-            print(f"Tadqiqot urinish {i + 1} xatosi: {str(e)[:200]}")
-            time.sleep(2)
+            msg = str(e)
+            print(f"Tadqiqot urinish {attempt + 1} xatosi: {msg[:200]}")
+            if any(k in msg for k in ("RESOURCE_EXHAUSTED", "PERMISSION_DENIED", "INVALID_ARGUMENT", "not supported")):
+                SEARCH_OFF = True
+                print("Google Search ishlamadi (kvota yoki ruxsat yo'q), Vikipediya zaxirasiga o'tildi")
+                return ""
+            time.sleep(3)
     return ""
+
+
+def wiki_research(topic: str) -> str:
+    """Zaxira: Vikipediyadan (uz, keyin en) mavzu bo'yicha maqola matnini olish. Kalit kerak emas."""
+    headers = {"User-Agent": "eTaqdimotBot/1.0 (telegram slide bot)"}
+    parts = []
+    for lang in ("uz", "en"):
+        try:
+            api = f"https://{lang}.wikipedia.org/w/api.php"
+            r = requests.get(api, headers=headers, timeout=15, params={
+                "action": "query", "format": "json", "list": "search", "srsearch": topic, "srlimit": 1})
+            r.raise_for_status()
+            hits = (r.json().get("query") or {}).get("search") or []
+            if not hits:
+                continue
+            title = hits[0]["title"]
+            r2 = requests.get(api, headers=headers, timeout=20, params={
+                "action": "query", "format": "json", "prop": "extracts", "explaintext": 1,
+                "exsectionformat": "plain", "titles": title, "redirects": 1})
+            r2.raise_for_status()
+            pages = (r2.json().get("query") or {}).get("pages") or {}
+            text = (next(iter(pages.values()), {}).get("extract") or "").strip()
+            if len(text) > 500:
+                parts.append(f"[{lang}.wikipedia.org: {title}]\n{text[:7000]}")
+                print(f"Vikipediya ({lang}): {title}, {len(text)} belgi")
+        except Exception as e:
+            print(f"Vikipediya ({lang}) xatosi: {str(e)[:150]}")
+    return "\n\n".join(parts)
 
 
 def proofread_slides(slides):
@@ -160,42 +196,56 @@ Faqat JSON massivni qaytar.
 
 {json.dumps(payload, ensure_ascii=False)}
 """
-    try:
-        resp = client.models.generate_content(
-            model=os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"),
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json", max_output_tokens=16384, temperature=0.2),
-        )
-        fixed = json.loads(resp.text)
-        if isinstance(fixed, dict):
-            fixed = fixed.get("slides", [])
-        if not isinstance(fixed, list) or len(fixed) != len(slides):
-            raise ValueError("tekshiruv javobi mos kelmadi")
-        out = []
-        for old, new in zip(slides, fixed):
-            pts = [str(p).strip() for p in (new.get("points") or []) if str(p).strip()]
-            title = str(new.get("title", "")).strip()
-            if not title or len(pts) != len(old["points"]):
-                out.append(old)
-                continue
-            hl = str(new.get("highlight") or "").strip()[:200] if old["highlight"] else ""
-            out.append({**old, "title": title[:120], "points": pts, "highlight": hl or old["highlight"]})
-        print("Matn tekshiruvdan o'tdi")
-        return out
-    except Exception as e:
-        print("Tekshiruv bosqichi xatosi (asl matn ishlatiladi):", str(e)[:200])
-        return slides
+    for attempt in range(3):
+        try:
+            resp = client.models.generate_content(
+                model=os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"),
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json", max_output_tokens=16384, temperature=0.2),
+            )
+            fixed = json.loads(resp.text)
+            if isinstance(fixed, dict):
+                fixed = fixed.get("slides", [])
+            if not isinstance(fixed, list) or len(fixed) != len(slides):
+                raise ValueError("tekshiruv javobi mos kelmadi")
+            out = []
+            for old, new in zip(slides, fixed):
+                pts = [str(p).strip() for p in (new.get("points") or []) if str(p).strip()]
+                title = str(new.get("title", "")).strip()
+                if not title or len(pts) != len(old["points"]):
+                    out.append(old)
+                    continue
+                hl = str(new.get("highlight") or "").strip()[:200] if old["highlight"] else ""
+                out.append({**old, "title": title[:120], "points": pts, "highlight": hl or old["highlight"]})
+            print("Matn tekshiruvdan o'tdi")
+            return out
+        except Exception as e:
+            print(f"Tekshiruv urinish {attempt + 1} xatosi:", str(e)[:150])
+            time.sleep(3 * (attempt + 1))
+    print("Tekshiruv bosqichi o'tkazib yuborildi (asl matn ishlatiladi)")
+    return slides
 
 
 def generate_slide_data(topic: str, count: int):
     if not client:
         raise RuntimeError("GEMINI_API_KEY sozlanmagan.")
 
+    source_name = ""
     research = research_topic(topic)
     if research:
-        source = f"Quyida \"{topic}\" mavzusi bo'yicha to'plangan ma'lumot berilgan:\n\n{research}\n\n"
-        task = "Shu ma'lumot asosida"
+        source_name = "Google Search"
+    else:
+        research = wiki_research(topic)
+        if research:
+            source_name = "Vikipediya"
+    if research:
+        source = (
+            f"Quyida \"{topic}\" mavzusi bo'yicha internetdan olingan ma'lumot berilgan (u to'liq bo'lmasligi yoki "
+            f"mavzuga qisman mos kelishi mumkin: mos qismidan foydalan, yetishmaganini o'z bilimingdan to'ldir):\n\n"
+            f"{research}\n\n"
+        )
+        task = "Shu ma'lumot va o'z bilimingdan foydalanib"
     else:
         source, task = "", f"\"{topic}\" mavzusida o'z bilimingdan foydalanib"
     prompt = f"""
@@ -231,7 +281,10 @@ Javobni FAQAT JSON massiv ko'rinishida qaytar:
                 contents=prompt,
                 config=types.GenerateContentConfig(response_mime_type="application/json", max_output_tokens=16384),
             )
-            return proofread_slides(clean_slides(json.loads(resp.text), count))
+            result = proofread_slides(clean_slides(json.loads(resp.text), count))
+            if source_name:
+                result[0]["source"] = source_name
+            return result
         except Exception as e:
             last = e
             print(f"Gemini urinish {attempt + 1}/5 ({model}) xato: {e}")
@@ -680,7 +733,7 @@ if bot:
             with open(out_file, "rb") as f:
                 bot.send_document(
                     message.chat.id, f,
-                    caption=f"✅ Tayyor!\n📌 Mavzu: {topic}\n📄 Slaydlar: {len(data)} bet",
+                    caption=f"✅ Tayyor!\n📌 Mavzu: {topic}\n📄 Slaydlar: {len(data)} bet" + (f"\n📚 Ma'lumot manbasi: {data[0]['source']}" if data[0].get("source") == "Vikipediya" else ""),
                 )
             bot.delete_message(message.chat.id, wait_msg.message_id)
         except Exception as e:
