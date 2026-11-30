@@ -123,19 +123,25 @@ Matnlar o'zbek tilida (lotin), lo'nda va mazmunli bo'lsin. Har bir punkt 8-14 so
 Javobni FAQAT JSON massiv ko'rinishida qaytar:
 [{{"title": "...", "points": ["...", "..."], "image_prompt": "..."}}]
 """
+    models = [os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")]
+    fallback = os.environ.get("GEMINI_FALLBACK_MODEL")
+    if fallback:
+        models.append(fallback)
+
     last = None
-    for attempt in range(3):
+    for attempt in range(5):
+        model = models[attempt % len(models)]
         try:
             resp = client.models.generate_content(
-                model=os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"),
+                model=model,
                 contents=prompt,
                 config=types.GenerateContentConfig(response_mime_type="application/json"),
             )
             return clean_slides(json.loads(resp.text), count)
         except Exception as e:
             last = e
-            print(f"Gemini urinish {attempt + 1}/3 xato: {e}")
-            time.sleep(2 * (attempt + 1))
+            print(f"Gemini urinish {attempt + 1}/5 ({model}) xato: {e}")
+            time.sleep(3 * (attempt + 1))
     raise last
 
 
