@@ -805,6 +805,11 @@ def send_wait(message, caption: str):
         if _loading_file_id:
             return bot.send_animation(message.chat.id, _loading_file_id, caption=caption,
                                       reply_to_message_id=message.message_id)
+        if not os.path.exists(LOADING_GIF) and not getattr(send_wait, "_warned", False):
+            send_wait._warned = True
+            folder = os.path.dirname(LOADING_GIF)
+            print(f"DIQQAT: loading.gif topilmadi: {LOADING_GIF}")
+            print("Papkadagi fayllar:", sorted(os.listdir(folder)))
         if os.path.exists(LOADING_GIF):
             with open(LOADING_GIF, "rb") as f:
                 m = bot.send_animation(message.chat.id, f, caption=caption,
@@ -929,6 +934,8 @@ def run_bot():
         print("Webhook o'chirishda xato:", e)
     if not (PEXELS_API_KEY or PIXABAY_API_KEY):
         print("Eslatma: PIXABAY_API_KEY topilmadi, taqdimotlar rasmsiz chiqadi")
+    _folder = os.path.dirname(os.path.abspath(__file__))
+    print("loading.gif:", "bor" if os.path.exists(LOADING_GIF) else "YO'Q", "| papkadagi fayllar:", sorted(os.listdir(_folder)))
     print("Telegram bot polling boshlandi...")
     while True:
         try:
