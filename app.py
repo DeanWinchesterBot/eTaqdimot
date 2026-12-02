@@ -794,6 +794,30 @@ def build_pptx(slides_data: list, output_file: str):
 
 
 # ---------------------------------------------------------------- Telegram
+LOADING_GIF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "loading.gif")
+_loading_file_id = None
+
+
+def send_wait(message, caption: str):
+    """Kutish xabari: logotip animatsiyasi (loading.gif). Bo'lmasa oddiy matn."""
+    global _loading_file_id
+    try:
+        if _loading_file_id:
+            return bot.send_animation(message.chat.id, _loading_file_id, caption=caption,
+                                      reply_to_message_id=message.message_id)
+        if os.path.exists(LOADING_GIF):
+            with open(LOADING_GIF, "rb") as f:
+                m = bot.send_animation(message.chat.id, f, caption=caption,
+                                       reply_to_message_id=message.message_id)
+            media = getattr(m, "animation", None) or getattr(m, "document", None)
+            if media:
+                _loading_file_id = media.file_id
+            return m
+    except Exception as e:
+        print("Animatsiya yuborilmadi, matn ishlatiladi:", str(e)[:150])
+    return bot.reply_to(message, caption)
+
+
 def invite_text(uid: int) -> str:
     link = invite_link(uid)
     return (
@@ -864,7 +888,7 @@ if bot:
             return
 
         topic, count = parse_request(text)
-        wait_msg = bot.reply_to(message, f"⚙️ {topic} mavzusida {count} betlik slayd tayyorlanmoqda...")
+        wait_msg = send_wait(message, f"⚙️ {topic} mavzusida {count} betlik slayd tayyorlanmoqda...")
         out_file = f"slayd_{message.chat.id}_{int(time.time())}.pptx"
 
         try:
@@ -881,9 +905,13 @@ if bot:
         except Exception as e:
             print("Xato:", repr(e))
             refund(uid)  # xato bo'lsa balans qaytariladi
-            bot.edit_message_text(
+            try:
+                bot.delete_message(message.chat.id, wait_msg.message_id)
+            except Exception:
+                pass
+            bot.reply_to(
+                message,
                 "❌ Slayd tayyorlab bo'lmadi. Balansingiz qaytarildi, birozdan keyin qayta urinib ko'ring.",
-                message.chat.id, wait_msg.message_id,
             )
         finally:
             if os.path.exists(out_file):
