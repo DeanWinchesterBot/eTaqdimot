@@ -850,9 +850,10 @@ for name in ("loading.gif", "loading.gif.png", "loading.png", "Loading.gif.png",
         break
 if LOADING_GIF is None:
     LOADING_GIF = os.path.join(_base, "loading.gif")  # fallback
-_loading_file_id = None
+def send_wait(message, caption: str):
+    """Oddiy kutish xabari (matn)."""
+    return bot.reply_to(message, caption)
 
-wait_msg = send_wait(message, "⏳ Tayyorlanmoqda...")
 
 def invite_text(uid: int) -> str:
     link = invite_link(uid)
@@ -1009,7 +1010,7 @@ if bot:
             return
 
         topic, count = parse_request(text)
-        wait_msg = send_wait(message, f"⚙️ {topic} mavzusida {count} betlik slayd tayyorlanmoqda...")
+        wait_msg = send_wait(message, "⏳ Tayyorlanmoqda...")
         out_file = f"slayd_{message.chat.id}_{int(time.time())}.pptx"
 
         try:
