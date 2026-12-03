@@ -71,8 +71,30 @@ _db.execute(
     "CREATE TABLE IF NOT EXISTS file_quota ("
     "uid INTEGER NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (uid, day))"
 )
+_db.execute(
+    "CREATE TABLE IF NOT EXISTS slides_log ("
+    "id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, topic TEXT, slides INTEGER, created_at TEXT)"
+)
+_db.execute(
+    "CREATE TABLE IF NOT EXISTS promos ("
+    "code TEXT PRIMARY KEY, credits INTEGER NOT NULL, max_uses INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, created_at TEXT)"
+)
+_db.execute(
+    "CREATE TABLE IF NOT EXISTS promo_redeem (code TEXT NOT NULL, uid INTEGER NOT NULL, PRIMARY KEY (code, uid))"
+)
+_db.execute("CREATE TABLE IF NOT EXISTS banned (uid INTEGER PRIMARY KEY)")
+try:
+    _db.execute("ALTER TABLE users ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
+except sqlite3.OperationalError:
+    pass  # ustun allaqachon bor
 _db.commit()
 print(f"Ma'lumotlar bazasi: {DB_PATH}")
+
+try:
+    from telebot.apihelper import ApiTelegramException
+except Exception:  # pragma: no cover
+    class ApiTelegramException(Exception):
+        pass
 
 
 # ---------------------------------------------------------------- foydalanuvchilar va balans
@@ -82,6 +104,9 @@ def register_user(uid: int, username: str, ref: int = None):
     with db_lock:
         row = _db.execute("SELECT id FROM users WHERE id=?", (uid,)).fetchone()
         if row:
+            cur = _db.execute("UPDATE users SET blocked=0 WHERE id=? AND blocked=1", (uid,))
+            if cur.rowcount:
+                _db.commit()
             return False, None
         inviter = None
         if ref and ref != uid:
@@ -140,6 +165,199 @@ def invite_link(uid: int) -> str:
         except Exception:
             _bot_username = ""   # xato bo'lsa keshlanmaydi, keyingi safar yana urinadi
     return f"https://t.me/{_bot_username}?start=ref_{uid}" if _bot_username else ""
+
+
+# ---------------------------------------------------------------- admin: kredit, statistika, promokod, ban
+USER_COLS = "id, username, credits, invited_count, created_at, blocked"
+
+
+def add_credits(uid: int, n: int) -> int:
+    with db_lock:
+        _db.execute("UPDATE users SET credits = MAX(0, credits + ?) WHERE id=?", (n, uid))
+        _db.commit()
+    return get_credits(uid)
+
+
+def find_user(arg: str):
+    arg = (arg or "").strip()
+    with db_lock:
+        if arg.lstrip("-").isdigit():
+            return _db.execute(f"SELECT {USER_COLS} FROM users WHERE id=?", (int(arg),)).fetchone()
+        name = arg.lstrip("@").lower()
+        if not name:
+            return None
+        return _db.execute(f"SELECT {USER_COLS} FROM users WHERE lower(username)=?", (name,)).fetchone()
+
+
+def list_user_ids():
+    with db_lock:
+        return [r[0] for r in _db.execute("SELECT id FROM users WHERE blocked=0").fetchall()]
+
+
+def mark_blocked(uid: int):
+    with db_lock:
+        _db.execute("UPDATE users SET blocked=1 WHERE id=?", (uid,))
+        _db.commit()
+
+
+def log_slide(uid: int, topic: str, n: int):
+    with db_lock:
+        _db.execute(
+            "INSERT INTO slides_log (uid, topic, slides, created_at) VALUES (?,?,?,datetime('now'))",
+            (uid, topic[:200], n),
+        )
+        _db.commit()
+
+
+def stats_summary() -> dict:
+    with db_lock:
+        q = lambda sql, *a: _db.execute(sql, a).fetchone()[0] or 0
+        return {
+            "total": q("SELECT COUNT(*) FROM users"),
+            "new_today": q("SELECT COUNT(*) FROM users WHERE date(created_at)=date('now')"),
+            "blocked": q("SELECT SUM(blocked) FROM users"),
+            "credits": q("SELECT SUM(credits) FROM users"),
+            "referrals": q("SELECT SUM(invited_count) FROM users"),
+            "slides_today": q("SELECT COUNT(*) FROM slides_log WHERE date(created_at)=date('now')"),
+            "slides_total": q("SELECT COUNT(*) FROM slides_log"),
+            "active_today": q("SELECT COUNT(DISTINCT uid) FROM slides_log WHERE date(created_at)=date('now')"),
+        }
+
+
+def user_slide_info(uid: int):
+    with db_lock:
+        cnt = _db.execute("SELECT COUNT(*) FROM slides_log WHERE uid=?", (uid,)).fetchone()[0]
+        last = _db.execute(
+            "SELECT topic FROM slides_log WHERE uid=? ORDER BY id DESC LIMIT 3", (uid,)
+        ).fetchall()
+    return cnt, [r[0] for r in last]
+
+
+def create_promo(code: str, credits: int, max_uses: int) -> bool:
+    code = code.strip().upper()
+    with db_lock:
+        if _db.execute("SELECT 1 FROM promos WHERE code=?", (code,)).fetchone():
+            return False
+        _db.execute(
+            "INSERT INTO promos (code, credits, max_uses, used, created_at) VALUES (?,?,?,0,datetime('now'))",
+            (code, credits, max_uses),
+        )
+        _db.commit()
+        return True
+
+
+def list_promos():
+    with db_lock:
+        return _db.execute(
+            "SELECT code, credits, max_uses, used FROM promos ORDER BY created_at DESC LIMIT 20"
+        ).fetchall()
+
+
+def redeem_promo(uid: int, code: str):
+    """Qaytaradi: (ok, xabar_yoki_kredit)."""
+    code = (code or "").strip().upper()
+    with db_lock:
+        row = _db.execute("SELECT credits, max_uses, used FROM promos WHERE code=?", (code,)).fetchone()
+        if not row:
+            return False, "Bunday promokod topilmadi."
+        credits, max_uses, used = row
+        if used >= max_uses:
+            return False, "Bu promokod tugagan."
+        if _db.execute("SELECT 1 FROM promo_redeem WHERE code=? AND uid=?", (code, uid)).fetchone():
+            return False, "Siz bu promokodni allaqachon ishlatgansiz."
+        _db.execute("INSERT INTO promo_redeem (code, uid) VALUES (?,?)", (code, uid))
+        _db.execute("UPDATE promos SET used = used + 1 WHERE code=?", (code,))
+        _db.execute("UPDATE users SET credits = credits + ? WHERE id=?", (credits, uid))
+        _db.commit()
+        return True, credits
+
+
+def is_banned(uid: int) -> bool:
+    if uid in ADMIN_IDS:
+        return False
+    with db_lock:
+        return _db.execute("SELECT 1 FROM banned WHERE uid=?", (uid,)).fetchone() is not None
+
+
+def set_ban(uid: int, flag: bool):
+    with db_lock:
+        if flag:
+            _db.execute("INSERT OR IGNORE INTO banned (uid) VALUES (?)", (uid,))
+        else:
+            _db.execute("DELETE FROM banned WHERE uid=?", (uid,))
+        _db.commit()
+
+
+ADMIN_HELP = (
+    "🛠 Admin buyruqlari:\n\n"
+    "/stats — umumiy statistika\n"
+    "/user <id yoki @nom> — foydalanuvchi haqida\n"
+    "/addcredit <id yoki @nom> <son> — kredit qo'shish (manfiy son ayiradi)\n"
+    "/giftall <son> [xabar] — hammaga bonus kredit\n"
+    "/broadcast <matn> — hammaga xabar (rasm/video uchun: xabarga reply qilib /broadcast)\n"
+    "/confirm — kutilayotgan jo'natishni tasdiqlash, /cancel — bekor qilish\n"
+    "/newpromo <KOD> <kredit> <necha_kishi> — promokod yaratish\n"
+    "/promos — promokodlar ro'yxati\n"
+    "/ban <id>, /unban <id> — bloklash\n"
+    "/users — oxirgi 50 ta foydalanuvchi"
+)
+
+pending_actions = {}   # admin_id -> {"type", ..., "ts"}
+
+
+def _send_one(uid: int, action: dict):
+    if action["type"] == "broadcast_copy":
+        bot.copy_message(uid, action["chat_id"], action["msg_id"])
+    else:
+        bot.send_message(uid, action["text"])
+
+
+def run_broadcast(admin_chat: int, action: dict):
+    """Fon oqimida: (kerak bo'lsa) kredit beradi va hammaga xabar yuboradi."""
+    try:
+        if action["type"] == "giftall":
+            with db_lock:
+                _db.execute("UPDATE users SET credits = credits + ?", (action["n"],))
+                _db.commit()
+        ids = list_user_ids()
+        sent = failed = blocked = 0
+        for uid in ids:
+            for attempt in range(2):
+                try:
+                    _send_one(uid, action)
+                    sent += 1
+                    break
+                except ApiTelegramException as e:
+                    code = getattr(e, "error_code", None)
+                    if code == 429 and attempt == 0:
+                        retry = 5
+                        try:
+                            retry = int(e.result_json["parameters"]["retry_after"]) + 1
+                        except Exception:
+                            pass
+                        time.sleep(min(retry, 60))
+                        continue
+                    if code in (403, 400):
+                        mark_blocked(uid)
+                        blocked += 1
+                    else:
+                        failed += 1
+                    break
+                except Exception:
+                    failed += 1
+                    break
+            time.sleep(0.05)   # Telegram: soniyasiga ~30 xabar chegarasi
+        extra = f"\n🎁 Har biriga +{action['n']} slayd qo'shildi." if action["type"] == "giftall" else ""
+        bot.send_message(
+            admin_chat,
+            f"✅ Jo'natish tugadi.\nYetkazildi: {sent}\nBloklaganlar: {blocked}\nXato: {failed}{extra}",
+        )
+    except Exception as e:
+        print("Jo'natish xatosi:", safe_err(e))
+        try:
+            bot.send_message(admin_chat, "❌ Jo'natishda xatolik chiqdi, loglarni tekshiring.")
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------- ZIP uchun fayllar (limit + 30 daqiqada o'chirish)
@@ -1010,6 +1228,7 @@ if bot:
             "📦 Fayllarni ZIP qilish uchun:\n"
             f"Fayllarni yuboring (kuniga {FILE_DAILY_LIMIT} tagacha, {FILE_TTL_MIN} daqiqa saqlanadi), "
             "keyin /zip yozing\n\n"
+            f"🎟 Promokodingiz bormi? /promo KOD\n"
             f"💳 Balans: {get_credits(uid)} ta slayd\n\n" + invite_text(uid),
         )
 
@@ -1034,6 +1253,8 @@ if bot:
     def cmd_zip(message):
         uid = message.from_user.id
         register_user(uid, message.from_user.username)
+        if is_banned(uid):
+            return
         files = get_user_files(uid)
         if not files:
             bot.reply_to(message, "Hali hech qanday fayl yuborilmadi.\n\nFayllarni yuboring, keyin /zip yozing.")
@@ -1110,6 +1331,195 @@ if bot:
             text_out = text_out[:4000] + "\n..."
         bot.reply_to(message, text_out)
 
+    # ------------------------------------------------ promokod (hamma uchun)
+    @bot.message_handler(commands=["promo", "kod"])
+    def cmd_promo(message):
+        uid = message.from_user.id
+        register_user(uid, message.from_user.username)
+        if is_banned(uid):
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2:
+            bot.reply_to(message, "Promokodni shunday yuboring: /promo KOD")
+            return
+        ok, res = redeem_promo(uid, parts[1])
+        if ok:
+            bot.reply_to(message, f"🎉 Promokod qabul qilindi! Sizga +{res} bepul slayd berildi.\n💳 Balans: {get_credits(uid)} ta")
+        else:
+            bot.reply_to(message, f"❌ {res}")
+
+    # ------------------------------------------------ admin buyruqlari
+    def is_admin_msg(message) -> bool:
+        return message.from_user.id in ADMIN_IDS
+
+    @bot.message_handler(commands=["admin"])
+    def cmd_admin(message):
+        if is_admin_msg(message):
+            bot.reply_to(message, ADMIN_HELP)
+
+    @bot.message_handler(commands=["stats", "statistika"])
+    def cmd_stats(message):
+        if not is_admin_msg(message):
+            return
+        s = stats_summary()
+        bot.reply_to(
+            message,
+            "📊 Statistika\n\n"
+            f"👥 Foydalanuvchilar: {s['total']} (bugun yangi: {s['new_today']})\n"
+            f"🚫 Botni bloklaganlar: {s['blocked']}\n"
+            f"📄 Slaydlar: bugun {s['slides_today']}, jami {s['slides_total']}\n"
+            f"🔥 Bugun faol: {s['active_today']} kishi\n"
+            f"🤝 Takliflar: {s['referrals']} ta\n"
+            f"💳 Foydalanuvchilardagi jami kredit: {s['credits']}",
+        )
+
+    @bot.message_handler(commands=["user", "info"])
+    def cmd_user(message):
+        if not is_admin_msg(message):
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2:
+            bot.reply_to(message, "Foydalanish: /user <id yoki @nom>")
+            return
+        row = find_user(parts[1])
+        if not row:
+            bot.reply_to(message, "Foydalanuvchi topilmadi.")
+            return
+        uid_, uname, credits, invited, created, blocked = row
+        cnt, last = user_slide_info(uid_)
+        bot.reply_to(
+            message,
+            f"👤 {('@' + uname) if uname else '—'} | id: {uid_}\n"
+            f"💳 Kredit: {credits}\n👥 Taklif qilgan: {invited}\n📄 Yasagan slaydlari: {cnt}\n"
+            f"📅 Qo'shilgan: {created}\n"
+            f"🚫 Bot'ni bloklagan: {'ha' if blocked else 'yoq'} | Ban: {'ha' if is_banned(uid_) else 'yoq'}\n"
+            + ("\nSo'nggi mavzular:\n" + "\n".join(f"• {t}" for t in last) if last else ""),
+        )
+
+    @bot.message_handler(commands=["addcredit", "kredit"])
+    def cmd_addcredit(message):
+        if not is_admin_msg(message):
+            return
+        parts = (message.text or "").split()
+        if len(parts) < 3 or not parts[2].lstrip("-").isdigit():
+            bot.reply_to(message, "Foydalanish: /addcredit <id yoki @nom> <son>\nMasalan: /addcredit @ali 5")
+            return
+        row = find_user(parts[1])
+        if not row:
+            bot.reply_to(message, "Foydalanuvchi topilmadi (u botga kamida bir marta /start yozgan bo'lishi kerak).")
+            return
+        n = int(parts[2])
+        if abs(n) > 1000:
+            bot.reply_to(message, "Bir martada 1000 tadan ko'p bo'lmasin.")
+            return
+        new_balance = add_credits(row[0], n)
+        notified = ""
+        if n > 0:
+            try:
+                bot.send_message(row[0], f"🎁 Sizga +{n} bepul slayd berildi!\n💳 Balans: {new_balance} ta")
+            except Exception:
+                notified = "\n(foydalanuvchiga xabar yetmadi)"
+        bot.reply_to(message, f"✅ {row[1] and '@' + row[1] or row[0]}: {n:+d}. Yangi balans: {new_balance}{notified}")
+
+    @bot.message_handler(commands=["giftall"])
+    def cmd_giftall(message):
+        if not is_admin_msg(message):
+            return
+        parts = (message.text or "").split(maxsplit=2)
+        if len(parts) < 2 or not parts[1].isdigit() or not (1 <= int(parts[1]) <= 100):
+            bot.reply_to(message, "Foydalanish: /giftall <son 1-100> [xabar matni]")
+            return
+        n = int(parts[1])
+        text = parts[2].strip() if len(parts) > 2 else f"🎁 Sizga +{n} bepul slayd sovg'a qilindi! Balans: /balans"
+        pending_actions[message.from_user.id] = {"type": "giftall", "n": n, "text": text, "ts": time.time()}
+        bot.reply_to(
+            message,
+            f"⚠️ Barcha {len(list_user_ids())} ta foydalanuvchiga +{n} slayd beriladi va quyidagi xabar yuboriladi:\n\n{text}\n\n"
+            "Tasdiqlash: /confirm   Bekor qilish: /cancel",
+        )
+
+    @bot.message_handler(commands=["broadcast", "xabar"])
+    def cmd_broadcast(message):
+        if not is_admin_msg(message):
+            return
+        count = len(list_user_ids())
+        if message.reply_to_message:
+            src = message.reply_to_message
+            pending_actions[message.from_user.id] = {
+                "type": "broadcast_copy", "chat_id": src.chat.id, "msg_id": src.message_id, "ts": time.time()}
+            bot.reply_to(message, f"⚠️ Shu xabar {count} ta foydalanuvchiga yuboriladi.\nTasdiqlash: /confirm   Bekor: /cancel")
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            bot.reply_to(message, "Foydalanish: /broadcast <matn>\nYoki rasm/video xabarga reply qilib /broadcast yozing.")
+            return
+        text = parts[1].strip()[:4000]
+        pending_actions[message.from_user.id] = {"type": "broadcast", "text": text, "ts": time.time()}
+        bot.reply_to(
+            message,
+            f"⚠️ Quyidagi xabar {count} ta foydalanuvchiga yuboriladi:\n\n{text}\n\nTasdiqlash: /confirm   Bekor: /cancel",
+        )
+
+    @bot.message_handler(commands=["confirm"])
+    def cmd_confirm(message):
+        if not is_admin_msg(message):
+            return
+        action = pending_actions.pop(message.from_user.id, None)
+        if not action or time.time() - action["ts"] > 600:
+            bot.reply_to(message, "Kutilayotgan amal yo'q (yoki 10 daqiqadan oshib ketdi).")
+            return
+        bot.reply_to(message, "🚀 Jo'natish boshlandi. Tugagach hisobot yuboraman.")
+        threading.Thread(target=run_broadcast, args=(message.chat.id, action), daemon=True).start()
+
+    @bot.message_handler(commands=["cancel"])
+    def cmd_cancel(message):
+        if not is_admin_msg(message):
+            return
+        pending_actions.pop(message.from_user.id, None)
+        bot.reply_to(message, "Bekor qilindi.")
+
+    @bot.message_handler(commands=["newpromo"])
+    def cmd_newpromo(message):
+        if not is_admin_msg(message):
+            return
+        parts = (message.text or "").split()
+        if len(parts) < 4 or not parts[2].isdigit() or not parts[3].isdigit():
+            bot.reply_to(message, "Foydalanish: /newpromo <KOD> <kredit> <necha_kishi ishlata oladi>\nMasalan: /newpromo BAHOR 3 100")
+            return
+        code = re.sub(r"[^A-Za-z0-9_-]", "", parts[1]).upper()[:30]
+        if not code:
+            bot.reply_to(message, "Kod faqat harf, raqam, _ va - dan iborat bo'lsin.")
+            return
+        if create_promo(code, int(parts[2]), int(parts[3])):
+            bot.reply_to(message, f"✅ Promokod yaratildi: {code}\n+{parts[2]} slayd, {parts[3]} kishi ishlata oladi.\nFoydalanuvchilar: /promo {code}")
+        else:
+            bot.reply_to(message, "Bunday kod allaqachon bor.")
+
+    @bot.message_handler(commands=["promos"])
+    def cmd_promos(message):
+        if not is_admin_msg(message):
+            return
+        rows = list_promos()
+        if not rows:
+            bot.reply_to(message, "Promokodlar yo'q.")
+            return
+        bot.reply_to(message, "🎟 Promokodlar:\n" + "\n".join(f"{c}: +{cr} slayd, {u}/{m} ishlatilgan" for c, cr, m, u in rows))
+
+    @bot.message_handler(commands=["ban", "unban"])
+    def cmd_ban(message):
+        if not is_admin_msg(message):
+            return
+        parts = (message.text or "").split()
+        if len(parts) < 2 or not parts[1].lstrip("-").isdigit():
+            bot.reply_to(message, "Foydalanish: /ban <id>  yoki  /unban <id>")
+            return
+        flag = parts[0].lstrip("/").split("@")[0].lower() == "ban"
+        if int(parts[1]) in ADMIN_IDS:
+            bot.reply_to(message, "Adminni bloklab bo'lmaydi.")
+            return
+        set_ban(int(parts[1]), flag)
+        bot.reply_to(message, f"{'🚫 Bloklandi' if flag else '✅ Blokdan chiqarildi'}: {parts[1]}")
+
     @bot.message_handler(content_types=["document", "photo", "video", "audio", "voice"])
     def handle_files(message):
         if not is_private(message):
@@ -1117,6 +1527,8 @@ if bot:
         uid = message.from_user.id
         register_user(uid, message.from_user.username)
         is_admin = uid in ADMIN_IDS
+        if is_banned(uid):
+            return
 
         file_id, file_name, size = None, "file", 0
         if message.document:
@@ -1185,9 +1597,11 @@ if bot:
         uid = message.from_user.id
         register_user(uid, message.from_user.username)
 
+        if is_banned(uid):
+            return
         text = (message.text or "").strip()
         if text.startswith("/"):
-            bot.reply_to(message, "Noma'lum buyruq. Mavjud buyruqlar: /start, /balans, /taklif, /zip, /clear")
+            bot.reply_to(message, "Noma'lum buyruq. Mavjud buyruqlar: /start, /balans, /taklif, /promo, /zip, /clear")
             return
         if len(text) < 3:
             bot.reply_to(message, "Mavzuni yozing, masalan: Menejment asoslari 10 ta slayd")
@@ -1211,6 +1625,7 @@ if bot:
             if data[0].get("source") == "Vikipediya":
                 caption += "\n📚 Ma'lumot manbasi: Vikipediya"
             caption += f"\n💳 Qolgan balans: {left}"
+            log_slide(uid, topic, len(data))
             with open(out_file, "rb") as f:
                 bot.send_document(message.chat.id, f, caption=caption)
             try:
