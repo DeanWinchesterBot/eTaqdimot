@@ -841,7 +841,15 @@ def build_pptx(slides_data: list, output_file: str):
 
 
 # ---------------------------------------------------------------- Telegram
-LOADING_GIF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "loading.gif")
+_base = os.path.dirname(os.path.abspath(__file__))
+LOADING_GIF = None
+for name in ("loading.gif", "loading.gif.png", "loading.png", "Loading.gif.png", "Loading.gif"):
+    path = os.path.join(_base, name)
+    if os.path.exists(path):
+        LOADING_GIF = path
+        break
+if LOADING_GIF is None:
+    LOADING_GIF = os.path.join(_base, "loading.gif")  # fallback
 _loading_file_id = None
 
 
