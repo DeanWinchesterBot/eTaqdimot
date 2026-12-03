@@ -852,31 +852,7 @@ if LOADING_GIF is None:
     LOADING_GIF = os.path.join(_base, "loading.gif")  # fallback
 _loading_file_id = None
 
-
-def send_wait(message, caption: str):
-    """Kutish xabari: logotip animatsiyasi (loading.gif). Bo'lmasa oddiy matn."""
-    global _loading_file_id
-    try:
-        if _loading_file_id:
-            return bot.send_animation(message.chat.id, _loading_file_id, caption=caption,
-                                      reply_to_message_id=message.message_id)
-        if not os.path.exists(LOADING_GIF) and not getattr(send_wait, "_warned", False):
-            send_wait._warned = True
-            folder = os.path.dirname(LOADING_GIF)
-            print(f"DIQQAT: loading.gif topilmadi: {LOADING_GIF}")
-            print("Papkadagi fayllar:", sorted(os.listdir(folder)))
-        if os.path.exists(LOADING_GIF):
-            with open(LOADING_GIF, "rb") as f:
-                m = bot.send_animation(message.chat.id, f, caption=caption,
-                                       reply_to_message_id=message.message_id)
-            media = getattr(m, "animation", None) or getattr(m, "document", None)
-            if media:
-                _loading_file_id = media.file_id
-            return m
-    except Exception as e:
-        print("Animatsiya yuborilmadi, matn ishlatiladi:", str(e)[:150])
-    return bot.reply_to(message, caption)
-
+wait_msg = send_wait(message, "⏳ Tayyorlanmoqda...")
 
 def invite_text(uid: int) -> str:
     link = invite_link(uid)
