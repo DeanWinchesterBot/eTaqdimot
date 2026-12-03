@@ -55,6 +55,34 @@ _db.execute(
 _db.commit()
 print(f"Ma'lumotlar bazasi: {DB_PATH}")
 
+# ---------------------------------------------------------------- fayl yig'ish (ZIP uchun)
+user_files = {}  # uid -> list of {"path": str, "name": str}
+file_lock = threading.Lock()
+
+
+def clear_user_files(uid: int):
+    with file_lock:
+        files = user_files.pop(uid, [])
+    for item in files:
+        if os.path.exists(item["path"]):
+            try:
+                os.remove(item["path"])
+            except Exception:
+                pass
+
+
+def add_user_file(uid: int, path: str, name: str):
+    with file_lock:
+        if uid not in user_files:
+            user_files[uid] = []
+        user_files[uid].append({"path": path, "name": name})
+        return len(user_files[uid])
+
+
+def get_user_files(uid: int):
+    with file_lock:
+        return list(user_files.get(uid, []))
+
 
 def register_user(uid: int, username: str, ref: int = None):
     """Foydalanuvchini ro'yxatga oladi. Yangi bo'lsa FREE_START beradi.
@@ -874,8 +902,10 @@ if bot:
         bot.reply_to(
             message,
             f"{greet} Men mavzu bo'yicha tayyor taqdimot (slayd) yasab beraman.{bonus}\n\n"
-            "Mavzu va slaydlar sonini yozing, masalan:\n"
-            "Menejment asoslari mavzusida 12 betlik slayd\n\n"
+            "📌 Taqdimot uchun: mavzu yozing\n"
+            "Masalan: Menejment asoslari 12 ta slayd\n\n"
+            "📦 Fayllarni ZIP qilish uchun:\n"
+            "Fayllarni yuboring → keyin /zip yozing\n\n"
             f"💳 Balans: {get_credits(uid)} ta slayd\n\n" + invite_text(uid),
         )
 
@@ -894,6 +924,89 @@ if bot:
         uid = message.from_user.id
         register_user(uid, message.from_user.username)
         bot.reply_to(message, invite_text(uid))
+
+
+    @bot.message_handler(commands=["zip"])
+    def cmd_zip(message):
+        uid = message.from_user.id
+        register_user(uid, message.from_user.username)
+        files = get_user_files(uid)
+        if not files:
+            bot.reply_to(message, "Hali hech qanday fayl yuborilmadi.\n\nFayllarni yuboring, keyin /zip yozing.")
+            return
+        if len(files) == 1:
+            # bitta fayl bo'lsa oddiy yuboramiz
+            item = files[0]
+            with open(item["path"], "rb") as f:
+                bot.send_document(message.chat.id, f, caption=f"📄 {item['name']}")
+            clear_user_files(uid)
+            return
+
+        wait = bot.reply_to(message, f"📦 {len(files)} ta fayl ZIP qilinmoqda...")
+        zip_name = f"files_{uid}_{int(time.time())}.zip"
+        try:
+            create_zip([(x["path"], x["name"]) for x in files], zip_name)
+            with open(zip_name, "rb") as f:
+                bot.send_document(message.chat.id, f, caption=f"✅ {len(files)} ta fayl ZIP qilindi")
+            bot.delete_message(message.chat.id, wait.message_id)
+        except Exception as e:
+            print("ZIP xato:", repr(e))
+            bot.reply_to(message, "❌ ZIP qilib bo'lmadi, qayta urinib ko'ring.")
+        finally:
+            clear_user_files(uid)
+            if os.path.exists(zip_name):
+                os.remove(zip_name)
+
+    @bot.message_handler(commands=["clear", "tozala"])
+    def cmd_clear(message):
+        uid = message.from_user.id
+        clear_user_files(uid)
+        bot.reply_to(message, "🗑 Yig'ilgan fayllar tozalandi.")
+
+    @bot.message_handler(content_types=["document", "photo", "video", "audio", "voice"])
+    def handle_files(message):
+        uid = message.from_user.id
+        register_user(uid, message.from_user.username)
+
+        file_id = None
+        file_name = "file"
+
+        if message.document:
+            file_id = message.document.file_id
+            file_name = message.document.file_name or f"document_{message.document.file_unique_id}"
+        elif message.photo:
+            file_id = message.photo[-1].file_id
+            file_name = f"photo_{message.photo[-1].file_unique_id}.jpg"
+        elif message.video:
+            file_id = message.video.file_id
+            file_name = message.video.file_name or f"video_{message.video.file_unique_id}.mp4"
+        elif message.audio:
+            file_id = message.audio.file_id
+            file_name = message.audio.file_name or f"audio_{message.audio.file_unique_id}.mp3"
+        elif message.voice:
+            file_id = message.voice.file_id
+            file_name = f"voice_{message.voice.file_unique_id}.ogg"
+
+        if not file_id:
+            return
+
+        try:
+            file_info = bot.get_file(file_id)
+            downloaded = bot.download_file(file_info.file_path)
+            save_path = f"tmp_{uid}_{int(time.time()*1000)}_{file_name}"
+            with open(save_path, "wb") as f:
+                f.write(downloaded)
+            count = add_user_file(uid, save_path, file_name)
+            bot.reply_to(
+                message,
+                f"✅ Fayl qo'shildi ({count} ta)\n\n"
+                "Yana fayl yuboring yoki /zip yozib ZIP oling.\n"
+                "/clear — tozalash",
+            )
+        except Exception as e:
+            print("Fayl yuklash xatosi:", repr(e))
+            bot.reply_to(message, "❌ Faylni yuklab bo'lmadi.")
+
 
     @bot.message_handler(content_types=["text"])
     def handle_text(message):
