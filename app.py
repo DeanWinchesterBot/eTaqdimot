@@ -993,6 +993,32 @@ if bot:
             bot.reply_to(message, "❌ Faylni yuklab bo'lmadi.")
 
 
+
+    @bot.message_handler(commands=["users", "foydalanuvchilar", "userlar"])
+    def cmd_users(message):
+        uid = message.from_user.id
+        if uid not in ADMIN_IDS:
+            return  # oddiy foydalanuvchiga javob bermaydi
+        with db_lock:
+            rows = _db.execute(
+                "SELECT id, username, credits, invited_count, created_at FROM users ORDER BY created_at DESC"
+            ).fetchall()
+        if not rows:
+            bot.reply_to(message, "Hali foydalanuvchi yo\'q.")
+            return
+        total = len(rows)
+        lines = [f"👥 Jami foydalanuvchilar: {total}\n"]
+        for i, (uid_, uname, credits, invited, created) in enumerate(rows[:50], 1):
+            name = f"@{uname}" if uname else "—"
+            created_str = created or "—"
+            lines.append(f"{i}. {name} | id: {uid_} | 💳 {credits} | 👥 {invited} | {created_str}")
+        if total > 50:
+            lines.append(f"\n... va yana {total - 50} ta")
+        text_out = "\n".join(lines)
+        if len(text_out) > 4000:
+            text_out = text_out[:4000] + "\n..."
+        bot.reply_to(message, text_out)
+
     @bot.message_handler(content_types=["text"])
     def handle_text(message):
         uid = message.from_user.id
