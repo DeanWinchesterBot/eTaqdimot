@@ -3,10 +3,10 @@ import sys
 import re
 import json
 import math
+import glob
 import random
 import time
 import threading
-import urllib.parse
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
@@ -32,6 +32,13 @@ PEXELS_API_KEY = (os.environ.get("PEXELS_API_KEY") or "").strip()
 PIXABAY_API_KEY = (os.environ.get("PIXABAY_API_KEY") or "").strip()
 IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexels"
 
+# ZIP funksiyasi limitlari (admin uchun cheklov yo'q)
+FILE_DAILY_LIMIT = int(os.environ.get("FILE_DAILY_LIMIT", "15"))   # bir kunda yuklash mumkin bo'lgan fayllar
+FILE_TTL_MIN = int(os.environ.get("FILE_TTL_MIN", "30"))           # fayllar necha daqiqadan keyin o'chadi
+FILE_MAX_MB = int(os.environ.get("FILE_MAX_MB", "20"))             # bitta fayl (Telegram bot yuklab olish chegarasi)
+FILE_TOTAL_MB = int(os.environ.get("FILE_TOTAL_MB", "200"))        # bir vaqtda saqlanadigan jami hajm
+ZIP_PART_MB = int(os.environ.get("ZIP_PART_MB", "45"))             # bitta ZIP qismi (Telegram: 50 MB gacha)
+
 NAVY = RGBColor(18, 38, 82)
 ACCENT = RGBColor(37, 99, 235)
 TEXT = RGBColor(35, 38, 45)
@@ -43,6 +50,14 @@ client = (
     if GEMINI_API_KEY else None
 )
 
+
+def safe_err(e, n=200):
+    """Xato matnini loglarga yozishdan oldin API kalitlarini yashiradi."""
+    msg = str(e)
+    msg = re.sub(r"(key=)[^&\s'\"]+", r"\1***", msg)
+    return msg[:n]
+
+
 import sqlite3
 
 db_lock = threading.Lock()
@@ -52,38 +67,15 @@ _db.execute(
     "id INTEGER PRIMARY KEY, username TEXT, credits INTEGER NOT NULL DEFAULT 0, "
     "invited_by INTEGER, invited_count INTEGER NOT NULL DEFAULT 0, created_at TEXT)"
 )
+_db.execute(
+    "CREATE TABLE IF NOT EXISTS file_quota ("
+    "uid INTEGER NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (uid, day))"
+)
 _db.commit()
 print(f"Ma'lumotlar bazasi: {DB_PATH}")
 
-# ---------------------------------------------------------------- fayl yig'ish (ZIP uchun)
-user_files = {}  # uid -> list of {"path": str, "name": str}
-file_lock = threading.Lock()
 
-
-def clear_user_files(uid: int):
-    with file_lock:
-        files = user_files.pop(uid, [])
-    for item in files:
-        if os.path.exists(item["path"]):
-            try:
-                os.remove(item["path"])
-            except Exception:
-                pass
-
-
-def add_user_file(uid: int, path: str, name: str):
-    with file_lock:
-        if uid not in user_files:
-            user_files[uid] = []
-        user_files[uid].append({"path": path, "name": name})
-        return len(user_files[uid])
-
-
-def get_user_files(uid: int):
-    with file_lock:
-        return list(user_files.get(uid, []))
-
-
+# ---------------------------------------------------------------- foydalanuvchilar va balans
 def register_user(uid: int, username: str, ref: int = None):
     """Foydalanuvchini ro'yxatga oladi. Yangi bo'lsa FREE_START beradi.
     Qaytaradi: (yangi_mi, taklif_qilgan_id yoki None)."""
@@ -142,20 +134,120 @@ _bot_username = None
 
 def invite_link(uid: int) -> str:
     global _bot_username
-    if _bot_username is None:
+    if not _bot_username:
         try:
-            _bot_username = bot.get_me().username
+            _bot_username = bot.get_me().username or ""
         except Exception:
-            _bot_username = ""
+            _bot_username = ""   # xato bo'lsa keshlanmaydi, keyingi safar yana urinadi
     return f"https://t.me/{_bot_username}?start=ref_{uid}" if _bot_username else ""
 
 
+# ---------------------------------------------------------------- ZIP uchun fayllar (limit + 30 daqiqada o'chirish)
+user_files = {}  # uid -> [{"path", "name", "size", "ts"}]
+file_lock = threading.Lock()
+
+
+def today_str() -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime())
+
+
+def uploads_today(uid: int) -> int:
+    with db_lock:
+        row = _db.execute("SELECT n FROM file_quota WHERE uid=? AND day=?", (uid, today_str())).fetchone()
+        return row[0] if row else 0
+
+
+def add_upload_count(uid: int) -> int:
+    with db_lock:
+        _db.execute(
+            "INSERT INTO file_quota (uid, day, n) VALUES (?,?,1) "
+            "ON CONFLICT(uid, day) DO UPDATE SET n = n + 1",
+            (uid, today_str()),
+        )
+        _db.execute("DELETE FROM file_quota WHERE day < date('now', '-7 day')")
+        _db.commit()
+    return uploads_today(uid)
+
+
+def safe_filename(name: str) -> str:
+    base = os.path.basename((name or "").replace("\\", "/"))
+    base = re.sub(r"[^\w.\- ()]", "_", base).strip(" .")[:100]
+    return base or "file"
+
+
+def add_user_file(uid: int, path: str, name: str, size: int) -> int:
+    with file_lock:
+        user_files.setdefault(uid, []).append({"path": path, "name": name, "size": size, "ts": time.time()})
+        return len(user_files[uid])
+
+
+def get_user_files(uid: int):
+    with file_lock:
+        return list(user_files.get(uid, []))
+
+
+def total_user_size(uid: int) -> int:
+    with file_lock:
+        return sum(x["size"] for x in user_files.get(uid, []))
+
+
+def _remove(path: str):
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+    except Exception:
+        pass
+
+
+def clear_user_files(uid: int):
+    with file_lock:
+        files = user_files.pop(uid, [])
+    for item in files:
+        _remove(item["path"])
+
+
+def cleanup_expired():
+    """FILE_TTL_MIN daqiqadan eski fayllarni xotiradan va diskdan o'chiradi."""
+    limit = time.time() - FILE_TTL_MIN * 60
+    expired = []
+    with file_lock:
+        for uid in list(user_files.keys()):
+            keep = []
+            for item in user_files[uid]:
+                (expired if item["ts"] < limit else keep).append(item)
+            if keep:
+                user_files[uid] = keep
+            else:
+                del user_files[uid]
+    for item in expired:
+        _remove(item["path"])
+    if expired:
+        print(f"Muddati o'tgan {len(expired)} ta fayl o'chirildi")
+
+
+def cleanup_loop():
+    while True:
+        time.sleep(60)
+        try:
+            cleanup_expired()
+        except Exception as e:
+            print("Tozalash xatosi:", repr(e))
+
+
+def cleanup_leftovers():
+    """Bot qayta ishga tushganda qolib ketgan vaqtinchalik fayllarni o'chiradi."""
+    n = 0
+    for pattern in ("tmp_*", "img_*", "slayd_*", "files_*.zip"):
+        for p in glob.glob(pattern):
+            _remove(p)
+            n += 1
+    if n:
+        print(f"Eski vaqtinchalik fayllar o'chirildi: {n}")
+
+
 def create_zip(file_paths: list, zip_name: str) -> str:
-    """
-    Ko'p fayllarni bitta ZIP ga yig'adi.
-    file_paths: [('path/to/file1.pptx', 'ichida_nomi.pptx'), ...] yoki oddiy path stringlari
-    Qaytaradi: yaratilgan zip fayl yo'li
-    """
+    """file_paths: [(path, zip_ichidagi_nom), ...] yoki oddiy path stringlari."""
+    used = set()
     with zipfile.ZipFile(zip_name, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for item in file_paths:
             if isinstance(item, (list, tuple)) and len(item) == 2:
@@ -163,9 +255,30 @@ def create_zip(file_paths: list, zip_name: str) -> str:
             else:
                 path = item
                 arcname = os.path.basename(path)
-            if os.path.isfile(path):
-                zf.write(path, arcname)
+            if not os.path.isfile(path):
+                continue
+            base, ext = os.path.splitext(arcname)
+            candidate, k = arcname, 2
+            while candidate in used:        # bir xil nomli fayllar bir-birini bosib ketmasin
+                candidate = f"{base} ({k}){ext}"
+                k += 1
+            used.add(candidate)
+            zf.write(path, candidate)
     return zip_name
+
+
+def split_parts(files: list, limit_bytes: int):
+    """Fayllarni har biri limit_bytes dan oshmaydigan guruhlarga bo'ladi."""
+    parts, cur, cur_size = [], [], 0
+    for f in files:
+        if cur and cur_size + f["size"] > limit_bytes:
+            parts.append(cur)
+            cur, cur_size = [], 0
+        cur.append(f)
+        cur_size += f["size"]
+    if cur:
+        parts.append(cur)
+    return parts
 
 
 # ---------------------------------------------------------------- matnni tahlil
@@ -364,12 +477,12 @@ def fallback_slides(prompt: str, count: int):
             print(f"Zaxira AI ishladi: {name} ({model})")
             return slides
         except Exception as e:
-            print(f"Zaxira AI ({name}) xatosi: {str(e)[:200]}")
+            print(f"Zaxira AI ({name}) xatosi: {safe_err(e)}")
     return None
 
 
 def generate_slide_data(topic: str, count: int):
-    if not client:
+    if not client and not fallback_providers():
         raise RuntimeError("GEMINI_API_KEY sozlanmagan.")
 
     source_name = ""
@@ -413,23 +526,24 @@ Javobni FAQAT JSON massiv ko'rinishida qaytar:
     if fallback:
         models.append(fallback)
 
-    last = None
-    for attempt in range(5):
-        model = models[attempt % len(models)]
-        try:
-            resp = client.models.generate_content(
-                model=model,
-                contents=prompt,
-                config=types.GenerateContentConfig(response_mime_type="application/json", max_output_tokens=16384),
-            )
-            result = proofread_slides(clean_slides(json.loads(resp.text), count))
-            if source_name:
-                result[0]["source"] = source_name
-            return result
-        except Exception as e:
-            last = e
-            print(f"Gemini urinish {attempt + 1}/5 ({model}) xato: {e}")
-            time.sleep(3 * (attempt + 1))
+    last = RuntimeError("Gemini ishlamadi")
+    if client:
+        for attempt in range(5):
+            model = models[attempt % len(models)]
+            try:
+                resp = client.models.generate_content(
+                    model=model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(response_mime_type="application/json", max_output_tokens=16384),
+                )
+                result = proofread_slides(clean_slides(json.loads(resp.text), count))
+                if source_name:
+                    result[0]["source"] = source_name
+                return result
+            except Exception as e:
+                last = e
+                print(f"Gemini urinish {attempt + 1}/5 ({model}) xato: {safe_err(e)}")
+                time.sleep(3 * (attempt + 1))
     fb = fallback_slides(prompt, count)
     if fb:
         if source_name:
@@ -515,15 +629,18 @@ def download_single_image(task):
     if os.environ.get("ALLOW_COMMONS", "0") == "1":
         attempts.append(("commons", lambda: image_from_commons(query)))
     for name, fn in attempts:
-        try:
-            data = fn()
-            if data and len(data) > 1000:
-                with open(filename, "wb") as f:
-                    f.write(data)
-                print(f"Rasm {idx}: {name} orqali olindi ({query})")
-                return idx, filename
-        except Exception as e:
-            print(f"Rasm {idx} ({name}) xatosi: {str(e)[:200]}")
+        for attempt in range(2):
+            try:
+                data = fn()
+                if data and len(data) > 1000:
+                    with open(filename, "wb") as f:
+                        f.write(data)
+                    print(f"Rasm {idx}: {name} orqali olindi ({query})")
+                    return idx, filename
+                break  # javob bo'sh: qayta urinishdan foyda yo'q, keyingi manbaga o'tamiz
+            except Exception as e:
+                print(f"Rasm {idx} ({name}) xatosi: {safe_err(e)}")
+                time.sleep(2)
     return idx, None
 
 
@@ -841,18 +958,13 @@ def build_pptx(slides_data: list, output_file: str):
 
 
 # ---------------------------------------------------------------- Telegram
-_base = os.path.dirname(os.path.abspath(__file__))
-LOADING_GIF = None
-for name in ("loading.gif", "loading.gif.png", "loading.png", "Loading.gif.png", "Loading.gif"):
-    path = os.path.join(_base, name)
-    if os.path.exists(path):
-        LOADING_GIF = path
-        break
-if LOADING_GIF is None:
-    LOADING_GIF = os.path.join(_base, "loading.gif")  # fallback
 def send_wait(message, caption: str):
     """Oddiy kutish xabari (matn)."""
     return bot.reply_to(message, caption)
+
+
+def is_private(message) -> bool:
+    return getattr(message.chat, "type", "private") == "private"
 
 
 def invite_text(uid: int) -> str:
@@ -861,6 +973,12 @@ def invite_text(uid: int) -> str:
         f"👥 Do'stingizni taklif qiling: har bir qo'shilgan do'st uchun +{REFERRAL_BONUS} bepul slayd.\n"
         f"Sizning havolangiz:\n{link}"
     )
+
+
+def file_limit_text(uid: int) -> str:
+    if uid in ADMIN_IDS:
+        return "cheksiz"
+    return f"bugun {uploads_today(uid)}/{FILE_DAILY_LIMIT}"
 
 
 if bot:
@@ -890,7 +1008,8 @@ if bot:
             "📌 Taqdimot uchun: mavzu yozing\n"
             "Masalan: Menejment asoslari 12 ta slayd\n\n"
             "📦 Fayllarni ZIP qilish uchun:\n"
-            "Fayllarni yuboring → keyin /zip yozing\n\n"
+            f"Fayllarni yuboring (kuniga {FILE_DAILY_LIMIT} tagacha, {FILE_TTL_MIN} daqiqa saqlanadi), "
+            "keyin /zip yozing\n\n"
             f"💳 Balans: {get_credits(uid)} ta slayd\n\n" + invite_text(uid),
         )
 
@@ -901,7 +1020,8 @@ if bot:
         bot.reply_to(
             message,
             f"💳 Balans: {get_credits(uid)} ta slayd\n"
-            f"👥 Taklif qilgan do'stlaringiz: {get_invited_count(uid)} ta\n\n" + invite_text(uid),
+            f"👥 Taklif qilgan do'stlaringiz: {get_invited_count(uid)} ta\n"
+            f"📦 Fayl yuklash: {file_limit_text(uid)}\n\n" + invite_text(uid),
         )
 
     @bot.message_handler(commands=["taklif", "invite", "help"])
@@ -909,7 +1029,6 @@ if bot:
         uid = message.from_user.id
         register_user(uid, message.from_user.username)
         bot.reply_to(message, invite_text(uid))
-
 
     @bot.message_handler(commands=["zip"])
     def cmd_zip(message):
@@ -920,79 +1039,51 @@ if bot:
             bot.reply_to(message, "Hali hech qanday fayl yuborilmadi.\n\nFayllarni yuboring, keyin /zip yozing.")
             return
         if len(files) == 1:
-            # bitta fayl bo'lsa oddiy yuboramiz
+            # bitta fayl bo'lsa ZIP qilmasdan yuboramiz
             item = files[0]
-            with open(item["path"], "rb") as f:
-                bot.send_document(message.chat.id, f, caption=f"📄 {item['name']}")
+            try:
+                with open(item["path"], "rb") as f:
+                    bot.send_document(message.chat.id, f, caption=f"📄 {item['name']}", visible_file_name=item["name"])
+            except Exception as e:
+                print("Faylni yuborishda xato:", safe_err(e))
+                bot.reply_to(message, "❌ Faylni yuborib bo'lmadi, qayta urinib ko'ring.")
+                return
             clear_user_files(uid)
             return
 
+        parts = split_parts(files, ZIP_PART_MB * 1024 * 1024)
         wait = bot.reply_to(message, f"📦 {len(files)} ta fayl ZIP qilinmoqda...")
-        zip_name = f"files_{uid}_{int(time.time())}.zip"
+        stamp = int(time.time())
+        created = []
         try:
-            create_zip([(x["path"], x["name"]) for x in files], zip_name)
-            with open(zip_name, "rb") as f:
-                bot.send_document(message.chat.id, f, caption=f"✅ {len(files)} ta fayl ZIP qilindi")
-            bot.delete_message(message.chat.id, wait.message_id)
+            for i, part in enumerate(parts, 1):
+                zip_name = f"files_{uid}_{stamp}_{i}.zip"
+                created.append(zip_name)
+                create_zip([(x["path"], x["name"]) for x in part], zip_name)
+                if len(parts) == 1:
+                    caption = f"✅ {len(part)} ta fayl ZIP qilindi"
+                else:
+                    caption = f"✅ ZIP {i}/{len(parts)}: {len(part)} ta fayl (hajm katta bo'lgani uchun qismlarga bo'lindi)"
+                with open(zip_name, "rb") as f:
+                    bot.send_document(message.chat.id, f, caption=caption)
+                _remove(zip_name)
+            try:
+                bot.delete_message(message.chat.id, wait.message_id)
+            except Exception:
+                pass
+            clear_user_files(uid)
         except Exception as e:
-            print("ZIP xato:", repr(e))
+            print("ZIP xato:", safe_err(e))
             bot.reply_to(message, "❌ ZIP qilib bo'lmadi, qayta urinib ko'ring.")
         finally:
-            clear_user_files(uid)
-            if os.path.exists(zip_name):
-                os.remove(zip_name)
+            for z in created:
+                _remove(z)
 
     @bot.message_handler(commands=["clear", "tozala"])
     def cmd_clear(message):
         uid = message.from_user.id
         clear_user_files(uid)
         bot.reply_to(message, "🗑 Yig'ilgan fayllar tozalandi.")
-
-    @bot.message_handler(content_types=["document", "photo", "video", "audio", "voice"])
-    def handle_files(message):
-        uid = message.from_user.id
-        register_user(uid, message.from_user.username)
-
-        file_id = None
-        file_name = "file"
-
-        if message.document:
-            file_id = message.document.file_id
-            file_name = message.document.file_name or f"document_{message.document.file_unique_id}"
-        elif message.photo:
-            file_id = message.photo[-1].file_id
-            file_name = f"photo_{message.photo[-1].file_unique_id}.jpg"
-        elif message.video:
-            file_id = message.video.file_id
-            file_name = message.video.file_name or f"video_{message.video.file_unique_id}.mp4"
-        elif message.audio:
-            file_id = message.audio.file_id
-            file_name = message.audio.file_name or f"audio_{message.audio.file_unique_id}.mp3"
-        elif message.voice:
-            file_id = message.voice.file_id
-            file_name = f"voice_{message.voice.file_unique_id}.ogg"
-
-        if not file_id:
-            return
-
-        try:
-            file_info = bot.get_file(file_id)
-            downloaded = bot.download_file(file_info.file_path)
-            save_path = f"tmp_{uid}_{int(time.time()*1000)}_{file_name}"
-            with open(save_path, "wb") as f:
-                f.write(downloaded)
-            count = add_user_file(uid, save_path, file_name)
-            bot.reply_to(
-                message,
-                f"✅ Fayl qo'shildi ({count} ta)\n\n"
-                "Yana fayl yuboring yoki /zip yozib ZIP oling.\n"
-                "/clear — tozalash",
-            )
-        except Exception as e:
-            print("Fayl yuklash xatosi:", repr(e))
-            bot.reply_to(message, "❌ Faylni yuklab bo'lmadi.")
-
-
 
     @bot.message_handler(commands=["users", "foydalanuvchilar", "userlar"])
     def cmd_users(message):
@@ -1004,7 +1095,7 @@ if bot:
                 "SELECT id, username, credits, invited_count, created_at FROM users ORDER BY created_at DESC"
             ).fetchall()
         if not rows:
-            bot.reply_to(message, "Hali foydalanuvchi yo\'q.")
+            bot.reply_to(message, "Hali foydalanuvchi yo'q.")
             return
         total = len(rows)
         lines = [f"👥 Jami foydalanuvchilar: {total}\n"]
@@ -1019,12 +1110,85 @@ if bot:
             text_out = text_out[:4000] + "\n..."
         bot.reply_to(message, text_out)
 
+    @bot.message_handler(content_types=["document", "photo", "video", "audio", "voice"])
+    def handle_files(message):
+        if not is_private(message):
+            return
+        uid = message.from_user.id
+        register_user(uid, message.from_user.username)
+        is_admin = uid in ADMIN_IDS
+
+        file_id, file_name, size = None, "file", 0
+        if message.document:
+            d = message.document
+            file_id, size = d.file_id, d.file_size or 0
+            file_name = d.file_name or f"document_{d.file_unique_id}"
+        elif message.photo:
+            p = message.photo[-1]
+            file_id, size = p.file_id, p.file_size or 0
+            file_name = f"photo_{p.file_unique_id}.jpg"
+        elif message.video:
+            v = message.video
+            file_id, size = v.file_id, v.file_size or 0
+            file_name = v.file_name or f"video_{v.file_unique_id}.mp4"
+        elif message.audio:
+            a = message.audio
+            file_id, size = a.file_id, a.file_size or 0
+            file_name = a.file_name or f"audio_{a.file_unique_id}.mp3"
+        elif message.voice:
+            v = message.voice
+            file_id, size = v.file_id, v.file_size or 0
+            file_name = f"voice_{v.file_unique_id}.ogg"
+        if not file_id:
+            return
+
+        if size > FILE_MAX_MB * 1024 * 1024:
+            bot.reply_to(message, f"❌ Fayl juda katta. Bitta fayl {FILE_MAX_MB} MB dan oshmasligi kerak.")
+            return
+        if not is_admin:
+            used = uploads_today(uid)
+            if used >= FILE_DAILY_LIMIT:
+                bot.reply_to(
+                    message,
+                    f"😔 Bugungi fayl limiti tugadi ({FILE_DAILY_LIMIT} ta). Ertaga qayta urinib ko'ring.\n"
+                    "Yig'ilgan fayllarni /zip bilan olishingiz mumkin.",
+                )
+                return
+            if total_user_size(uid) + size > FILE_TOTAL_MB * 1024 * 1024:
+                bot.reply_to(message, "📦 Yig'ilgan fayllar hajmi katta bo'ldi. Avval /zip yozib ularni oling yoki /clear qiling.")
+                return
+
+        try:
+            file_info = bot.get_file(file_id)
+            downloaded = bot.download_file(file_info.file_path)
+            clean_name = safe_filename(file_name)
+            save_path = f"tmp_{uid}_{int(time.time() * 1000)}_{clean_name}"
+            with open(save_path, "wb") as f:
+                f.write(downloaded)
+            count = add_user_file(uid, save_path, clean_name, len(downloaded))
+            if not is_admin:
+                add_upload_count(uid)
+            bot.reply_to(
+                message,
+                f"✅ Fayl qo'shildi ({count} ta). Limit: {file_limit_text(uid)}\n\n"
+                f"Yana fayl yuboring yoki /zip yozib oling.\n"
+                f"⏱ Fayllar {FILE_TTL_MIN} daqiqadan keyin o'chiriladi. /clear — tozalash",
+            )
+        except Exception as e:
+            print("Fayl yuklash xatosi:", safe_err(e))
+            bot.reply_to(message, "❌ Faylni yuklab bo'lmadi.")
+
     @bot.message_handler(content_types=["text"])
     def handle_text(message):
+        if not is_private(message):
+            return
         uid = message.from_user.id
         register_user(uid, message.from_user.username)
 
         text = (message.text or "").strip()
+        if text.startswith("/"):
+            bot.reply_to(message, "Noma'lum buyruq. Mavjud buyruqlar: /start, /balans, /taklif, /zip, /clear")
+            return
         if len(text) < 3:
             bot.reply_to(message, "Mavzuni yozing, masalan: Menejment asoslari 10 ta slayd")
             return
@@ -1047,21 +1211,14 @@ if bot:
             if data[0].get("source") == "Vikipediya":
                 caption += "\n📚 Ma'lumot manbasi: Vikipediya"
             caption += f"\n💳 Qolgan balans: {left}"
-            # Ko'p fayl bo'lsa zip qiladi, bitta bo'lsa oddiy yuboradi
-            files_to_send = [out_file]   # keyin boshqa fayllarni ham qo'shish mumkin
-            zip_path = None
-            if len(files_to_send) > 1:
-                zip_path = f"taqdimot_{message.chat.id}_{int(time.time())}.zip"
-                create_zip(files_to_send, zip_path)
-                send_path = zip_path
-            else:
-                send_path = out_file
-
-            with open(send_path, "rb") as f:
+            with open(out_file, "rb") as f:
                 bot.send_document(message.chat.id, f, caption=caption)
-            bot.delete_message(message.chat.id, wait_msg.message_id)
+            try:
+                bot.delete_message(message.chat.id, wait_msg.message_id)
+            except Exception:
+                pass
         except Exception as e:
-            print("Xato:", repr(e))
+            print("Xato:", safe_err(e, 300))
             refund(uid)  # xato bo'lsa balans qaytariladi
             try:
                 bot.delete_message(message.chat.id, wait_msg.message_id)
@@ -1072,10 +1229,7 @@ if bot:
                 "❌ Slayd tayyorlab bo'lmadi. Balansingiz qaytarildi, birozdan keyin qayta urinib ko'ring.",
             )
         finally:
-            if os.path.exists(out_file):
-                os.remove(out_file)
-            if zip_path and os.path.exists(zip_path):
-                os.remove(zip_path)
+            _remove(out_file)
 
 
 def run_bot():
@@ -1089,8 +1243,9 @@ def run_bot():
         print("Webhook o'chirishda xato:", e)
     if not (PEXELS_API_KEY or PIXABAY_API_KEY):
         print("Eslatma: PIXABAY_API_KEY topilmadi, taqdimotlar rasmsiz chiqadi")
-    _folder = os.path.dirname(os.path.abspath(__file__))
-    print("loading.gif:", "bor" if os.path.exists(LOADING_GIF) else "YO'Q", "| papkadagi fayllar:", sorted(os.listdir(_folder)))
+    cleanup_leftovers()
+    threading.Thread(target=cleanup_loop, daemon=True).start()
+    print(f"Fayl limitlari: kuniga {FILE_DAILY_LIMIT} ta, {FILE_TTL_MIN} daqiqa saqlanadi, ZIP qismi {ZIP_PART_MB} MB")
     print("Telegram bot polling boshlandi...")
     while True:
         try:
