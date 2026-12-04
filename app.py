@@ -41,6 +41,7 @@ FILE_TOTAL_MB = int(os.environ.get("FILE_TOTAL_MB", "200"))        # bir vaqtda 
 ZIP_PART_MB = int(os.environ.get("ZIP_PART_MB", "45"))             # bitta ZIP qismi (Telegram: 50 MB gacha)
 
 # Yuklama sozlamalari
+AI_PRIMARY = os.environ.get("AI_PRIMARY", "gemini").strip().lower()  # gemini | groq | mix (yarmi-yarmi taqsimlaydi)
 BOT_THREADS = int(os.environ.get("BOT_THREADS", "20"))             # xabarlarni qabul qiluvchi oqimlar (tez buyruqlar uchun)
 SLIDE_WORKERS = int(os.environ.get("SLIDE_WORKERS", "4"))          # bir vaqtda yasaladigan slaydlar soni
 SLIDE_QUEUE_MAX = int(os.environ.get("SLIDE_QUEUE_MAX", "60"))     # navbatda kutishi mumkin bo'lgan so'rovlar
@@ -606,8 +607,19 @@ def research_topic(topic: str) -> str:
     return ""
 
 
+def _topic_matches(topic: str, title: str, text: str) -> bool:
+    """Vikipediya maqolasi mavzuga haqiqatan mosligini taxminiy tekshiradi (so'z boshlanishlari bo'yicha)."""
+    haystack = (title + " " + text[:600]).lower()
+    tokens = [w for w in re.findall(r"\w+", topic.lower()) if len(w) >= 4]
+    if not tokens:
+        return True
+    return any(w[:5] in haystack for w in tokens)
+
+
 def wiki_research(topic: str) -> str:
     """Zaxira: Vikipediyadan (uz, keyin en) mavzu bo'yicha maqola matnini olish. Kalit kerak emas."""
+    if os.environ.get("USE_WIKI", "1") != "1":
+        return ""
     headers = {"User-Agent": "eTaqdimotBot/1.0 (telegram slide bot)"}
     parts = []
     for lang in ("uz", "en"):
@@ -627,7 +639,10 @@ def wiki_research(topic: str) -> str:
             pages = (r2.json().get("query") or {}).get("pages") or {}
             text = (next(iter(pages.values()), {}).get("extract") or "").strip()
             if len(text) > 500:
-                parts.append(f"[{lang}.wikipedia.org: {title}]\n{text[:7000]}")
+                if not _topic_matches(topic, title, text):
+                    print(f"Vikipediya ({lang}): '{title}' mavzuga mos emas, o'tkazib yuborildi")
+                    continue
+                parts.append(f"[{lang}.wikipedia.org: {title}]\n{text[:4500]}")
                 print(f"Vikipediya ({lang}): {title}, {len(text)} belgi")
         except Exception as e:
             print(f"Vikipediya ({lang}) xatosi: {str(e)[:150]}")
@@ -675,7 +690,9 @@ Faqat JSON massivni qaytar.
             print("Matn tekshiruvdan o'tdi")
             return out
         except Exception as e:
-            print(f"Tekshiruv urinish {attempt + 1} xatosi:", str(e)[:150])
+            print(f"Tekshiruv urinish {attempt + 1} xatosi:", safe_err(e, 150))
+            if "RESOURCE_EXHAUSTED" in str(e):
+                break   # kvota tugagan: takror urinishdan foyda yo'q
             time.sleep(3 * (attempt + 1))
     print("Tekshiruv bosqichi o'tkazib yuborildi (asl matn ishlatiladi)")
     return slides
@@ -741,16 +758,17 @@ def generate_slide_data(topic: str, count: int):
     def make_prompt(res: str) -> str:
         if res:
             source = (
-                f"Quyida \"{topic}\" mavzusi bo'yicha internetdan olingan ma'lumot berilgan (u to'liq bo'lmasligi yoki "
-                f"mavzuga qisman mos kelishi mumkin: mos qismidan foydalan, yetishmaganini o'z bilimingdan to'ldir):\n\n"
+                f"Quyida \"{topic}\" mavzusi bo'yicha manba matn berilgan. U FAQAT faktlar (sana, ism, joy, voqea) uchun "
+                f"yordamchi material. Undan jumlalarni so'zma-so'z ko'chirma, uslubini ham olma. Manba to'liq bo'lmasligi yoki "
+                f"mavzuga qisman mos kelishi mumkin: mos faktlarni ol, yetishmaganini o'z bilimingdan to'ldir:\n\n"
                 f"{res}\n\n"
             )
-            task = "Shu ma'lumot va o'z bilimingdan foydalanib"
+            task = "Shu faktlar va o'z bilimingdan foydalanib, hammasini O'Z SO'ZLARING BILAN, sodda va tushunarli tilda yozib"
         else:
             source, task = "", f"\"{topic}\" mavzusida o'z bilimingdan foydalanib"
         return f"""
 {source}{task} {count} ta slayddan iborat taqdimot tuz.
-Ma'lumotdagi sanalar, ismlar, joy nomlari, raqamlar va voqealarni slaydlarga to'liq kirit, mazmunni boyit.
+Manbadagi muhim sanalar, ismlar, joy nomlari va voqealarni slaydlarga kirit, lekin matnni o'zing yoz: har bir punkt tayyor, tushunarli, ravon o'zbek tilida va o'z so'zlaring bilan bo'lsin (Vikipediya jumlalarini ko'chirma).
 
 Tuzilma: 1-slayd titul, 2-slayd kirish, keyingi slaydlar mantiqiy ketma-ketlikda, oxirgi slayd xulosa.
 Slaydlar bir-biriga o'xshamasin: har birida har xil yo'nalish bo'lsin (ta'rif, voqealar xronologiyasi, bosqichlar,
@@ -776,7 +794,11 @@ Javobni FAQAT JSON massiv ko'rinishida qaytar:
         models.append(fallback)
 
     last = RuntimeError("Gemini ishlamadi")
-    if client:
+
+    def run_gemini():
+        nonlocal last
+        if not client:
+            return None
         max_attempts = 3 if has_fallback else 5
         for attempt in range(max_attempts):
             model = models[attempt % len(models)]
@@ -789,19 +811,36 @@ Javobni FAQAT JSON massiv ko'rinishida qaytar:
                 result = proofread_slides(clean_slides(json.loads(resp.text), count))
                 if source_name:
                     result[0]["source"] = source_name
+                print("Slaydlar Gemini orqali tuzildi")
                 return result
             except Exception as e:
                 last = e
                 print(f"Gemini urinish {attempt + 1}/{max_attempts} ({model}) xato: {safe_err(e)}")
                 if has_fallback and "RESOURCE_EXHAUSTED" in str(e):
-                    break   # kvota tugagan: kutib o'tirmasdan zaxira AI'ga o'tamiz
+                    break   # kvota tugagan: kutib o'tirmasdan boshqa AI'ga o'tamiz
                 time.sleep(3 * (attempt + 1))
-    # zaxira AI: token limiti kichikroq bo'lgani uchun ma'lumot matni qisqartiriladi
-    fb = fallback_slides(make_prompt(research[:6000]), count) if has_fallback else None
-    if fb:
+        return None
+
+    def run_fallback():
+        if not has_fallback:
+            return None
+        # token limiti kichikroq bo'lgani uchun ma'lumot matni qisqartiriladi
+        fb = fallback_slides(make_prompt(research[:6000]), count)
+        if not fb:
+            return None
+        fb = proofread_slides(fb)   # imlo tekshiruvi (Gemini ishlasa); ishlamasa matn o'zgarmaydi
         if source_name:
             fb[0]["source"] = source_name
         return fb
+
+    first = AI_PRIMARY
+    if first == "mix":
+        first = random.choice(["gemini", "groq"])
+    order = [run_fallback, run_gemini] if first in ("groq", "fallback") else [run_gemini, run_fallback]
+    for fn in order:
+        result = fn()
+        if result:
+            return result
     raise last
 
 
@@ -1842,6 +1881,7 @@ def run_bot():
         print("Eslatma: PIXABAY_API_KEY topilmadi, taqdimotlar rasmsiz chiqadi")
     cleanup_leftovers()
     threading.Thread(target=cleanup_loop, daemon=True).start()
+    print(f"AI tartibi: AI_PRIMARY={AI_PRIMARY} (gemini | groq | mix)")
     print("Zaxira AI:", [f"{n} ({m})" for n, _b, _k, m in fallback_providers()] or "yo'q (GROQ_API_KEY kiritilmagan)")
     print(f"Yuklama: {BOT_THREADS} ta qabul oqimi, {SLIDE_WORKERS} ta slayd ishchisi, navbat {SLIDE_QUEUE_MAX} gacha")
     print(f"Fayl limitlari: kuniga {FILE_DAILY_LIMIT} ta, {FILE_TTL_MIN} daqiqa saqlanadi, ZIP qismi {ZIP_PART_MB} MB")
