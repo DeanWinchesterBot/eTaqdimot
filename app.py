@@ -8,6 +8,7 @@ import random
 import time
 import threading
 import zipfile
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
@@ -39,17 +40,16 @@ FILE_MAX_MB = int(os.environ.get("FILE_MAX_MB", "20"))             # bitta fayl 
 FILE_TOTAL_MB = int(os.environ.get("FILE_TOTAL_MB", "200"))        # bir vaqtda saqlanadigan jami hajm
 ZIP_PART_MB = int(os.environ.get("ZIP_PART_MB", "45"))             # bitta ZIP qismi (Telegram: 50 MB gacha)
 
+# Yuklama sozlamalari
+BOT_THREADS = int(os.environ.get("BOT_THREADS", "20"))             # xabarlarni qabul qiluvchi oqimlar (tez buyruqlar uchun)
+SLIDE_WORKERS = int(os.environ.get("SLIDE_WORKERS", "4"))          # bir vaqtda yasaladigan slaydlar soni
+SLIDE_QUEUE_MAX = int(os.environ.get("SLIDE_QUEUE_MAX", "60"))     # navbatda kutishi mumkin bo'lgan so'rovlar
+FLOOD_MAX = int(os.environ.get("FLOOD_MAX", "8"))                  # 10 soniyada bitta foydalanuvchidan maksimal xabar
+
 NAVY = RGBColor(18, 38, 82)
 ACCENT = RGBColor(37, 99, 235)
 TEXT = RGBColor(35, 38, 45)
 BG = RGBColor(246, 248, 252)
-
-bot = telebot.TeleBot(BOT_TOKEN, threaded=True) if BOT_TOKEN else None
-client = (
-    genai.Client(api_key=GEMINI_API_KEY, http_options=types.HttpOptions(timeout=90000))
-    if GEMINI_API_KEY else None
-)
-
 
 def safe_err(e, n=200):
     """Xato matnini loglarga yozishdan oldin API kalitlarini yashiradi."""
@@ -58,10 +58,37 @@ def safe_err(e, n=200):
     return msg[:n]
 
 
+_SafeBase = getattr(telebot, "ExceptionHandler", object)
+
+
+class SafeExceptionHandler(_SafeBase):
+    """Handler ichidagi xato butun pollingni qayta ishga tushirib yubormasligi uchun."""
+
+    def handle(self, exception):
+        print("Handler xatosi (bot davom etadi):", safe_err(repr(exception), 300))
+        return True
+
+
+bot = (
+    telebot.TeleBot(BOT_TOKEN, threaded=True, num_threads=BOT_THREADS, exception_handler=SafeExceptionHandler())
+    if BOT_TOKEN else None
+)
+client = (
+    genai.Client(api_key=GEMINI_API_KEY, http_options=types.HttpOptions(timeout=90000))
+    if GEMINI_API_KEY else None
+)
+
+
 import sqlite3
 
 db_lock = threading.Lock()
 _db = sqlite3.connect(DB_PATH, check_same_thread=False)
+try:
+    _db.execute("PRAGMA journal_mode=WAL")
+    _db.execute("PRAGMA synchronous=NORMAL")
+    _db.execute("PRAGMA busy_timeout=5000")
+except Exception as _e:
+    print("PRAGMA sozlanmadi:", _e)
 _db.execute(
     "CREATE TABLE IF NOT EXISTS users ("
     "id INTEGER PRIMARY KEY, username TEXT, credits INTEGER NOT NULL DEFAULT 0, "
@@ -711,16 +738,17 @@ def generate_slide_data(topic: str, count: int):
         research = wiki_research(topic)
         if research:
             source_name = "Vikipediya"
-    if research:
-        source = (
-            f"Quyida \"{topic}\" mavzusi bo'yicha internetdan olingan ma'lumot berilgan (u to'liq bo'lmasligi yoki "
-            f"mavzuga qisman mos kelishi mumkin: mos qismidan foydalan, yetishmaganini o'z bilimingdan to'ldir):\n\n"
-            f"{research}\n\n"
-        )
-        task = "Shu ma'lumot va o'z bilimingdan foydalanib"
-    else:
-        source, task = "", f"\"{topic}\" mavzusida o'z bilimingdan foydalanib"
-    prompt = f"""
+    def make_prompt(res: str) -> str:
+        if res:
+            source = (
+                f"Quyida \"{topic}\" mavzusi bo'yicha internetdan olingan ma'lumot berilgan (u to'liq bo'lmasligi yoki "
+                f"mavzuga qisman mos kelishi mumkin: mos qismidan foydalan, yetishmaganini o'z bilimingdan to'ldir):\n\n"
+                f"{res}\n\n"
+            )
+            task = "Shu ma'lumot va o'z bilimingdan foydalanib"
+        else:
+            source, task = "", f"\"{topic}\" mavzusida o'z bilimingdan foydalanib"
+        return f"""
 {source}{task} {count} ta slayddan iborat taqdimot tuz.
 Ma'lumotdagi sanalar, ismlar, joy nomlari, raqamlar va voqealarni slaydlarga to'liq kirit, mazmunni boyit.
 
@@ -739,6 +767,9 @@ Joylashuv uchun texnik talablar:
 Javobni FAQAT JSON massiv ko'rinishida qaytar:
 [{{"title": "...", "points": ["...", "..."], "highlight": "...", "image_query": "..."}}]
 """
+
+    prompt = make_prompt(research)
+    has_fallback = bool(fallback_providers())
     models = [os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")]
     fallback = os.environ.get("GEMINI_FALLBACK_MODEL")
     if fallback:
@@ -746,7 +777,8 @@ Javobni FAQAT JSON massiv ko'rinishida qaytar:
 
     last = RuntimeError("Gemini ishlamadi")
     if client:
-        for attempt in range(5):
+        max_attempts = 3 if has_fallback else 5
+        for attempt in range(max_attempts):
             model = models[attempt % len(models)]
             try:
                 resp = client.models.generate_content(
@@ -760,9 +792,12 @@ Javobni FAQAT JSON massiv ko'rinishida qaytar:
                 return result
             except Exception as e:
                 last = e
-                print(f"Gemini urinish {attempt + 1}/5 ({model}) xato: {safe_err(e)}")
+                print(f"Gemini urinish {attempt + 1}/{max_attempts} ({model}) xato: {safe_err(e)}")
+                if has_fallback and "RESOURCE_EXHAUSTED" in str(e):
+                    break   # kvota tugagan: kutib o'tirmasdan zaxira AI'ga o'tamiz
                 time.sleep(3 * (attempt + 1))
-    fb = fallback_slides(prompt, count)
+    # zaxira AI: token limiti kichikroq bo'lgani uchun ma'lumot matni qisqartiriladi
+    fb = fallback_slides(make_prompt(research[:6000]), count) if has_fallback else None
     if fb:
         if source_name:
             fb[0]["source"] = source_name
@@ -1193,6 +1228,157 @@ def invite_text(uid: int) -> str:
     )
 
 
+# ---------------------------------------------------------------- slayd navbati va spamdan himoya
+slide_pool = ThreadPoolExecutor(max_workers=SLIDE_WORKERS, thread_name_prefix="slide")
+job_lock = threading.Lock()
+jobs_waiting = 0
+jobs_running = 0
+active_users = set()
+
+_flood = {}
+flood_lock = threading.Lock()
+
+
+def flood_ok(uid: int) -> bool:
+    """10 soniyada FLOOD_MAX tadan ko'p xabar yuborgan oddiy foydalanuvchini jim o'tkazib yuboradi."""
+    if uid in ADMIN_IDS:
+        return True
+    now = time.time()
+    with flood_lock:
+        dq = _flood.setdefault(uid, deque())
+        while dq and now - dq[0] > 10:
+            dq.popleft()
+        if len(dq) >= FLOOD_MAX:
+            return False
+        dq.append(now)
+        if len(_flood) > 5000:   # xotira to'lib ketmasligi uchun eskilarini tozalash
+            for k in [k for k, v in _flood.items() if not v or now - v[-1] > 60]:
+                _flood.pop(k, None)
+        return True
+
+
+def process_slide_job(message, uid: int, topic: str, count: int, wait_msg, queued: bool):
+    """Fon oqimida slayd yasaydi (navbatdan chiqqanda ishga tushadi)."""
+    global jobs_waiting, jobs_running
+    with job_lock:
+        jobs_waiting -= 1
+        jobs_running += 1
+    out_file = f"slayd_{message.chat.id}_{int(time.time() * 1000)}.pptx"
+    try:
+        if queued:
+            try:
+                bot.edit_message_text("⚙️ Tayyorlanmoqda...", message.chat.id, wait_msg.message_id)
+            except Exception:
+                pass
+        data = generate_slide_data(topic, count)
+        build_pptx(data, out_file)
+        left = "cheksiz" if uid in ADMIN_IDS else f"{get_credits(uid)} ta"
+        caption = f"✅ Tayyor!\n📌 Mavzu: {topic}\n📄 Slaydlar: {len(data)} bet"
+        if data[0].get("source") == "Vikipediya":
+            caption += "\n📚 Ma'lumot manbasi: Vikipediya"
+        caption += f"\n💳 Qolgan balans: {left}"
+        log_slide(uid, topic, len(data))
+        with open(out_file, "rb") as f:
+            bot.send_document(message.chat.id, f, caption=caption)
+        try:
+            bot.delete_message(message.chat.id, wait_msg.message_id)
+        except Exception:
+            pass
+    except Exception as e:
+        print("Xato:", safe_err(e, 300))
+        refund(uid)  # xato bo'lsa balans qaytariladi
+        try:
+            bot.delete_message(message.chat.id, wait_msg.message_id)
+        except Exception:
+            pass
+        try:
+            bot.reply_to(
+                message,
+                "❌ Slayd tayyorlab bo'lmadi. Balansingiz qaytarildi, birozdan keyin qayta urinib ko'ring.",
+            )
+        except Exception:
+            pass
+    finally:
+        _remove(out_file)
+        with job_lock:
+            jobs_running -= 1
+            active_users.discard(uid)
+
+
+# ---------------------------------------------------------------- fayl yuklash: bir nechta fayl uchun bitta umumiy xabar
+upload_batches = {}   # uid -> {"added": n, "rej": {sabab: n}, "msg": birinchi xabar, "timer": Timer}
+batch_lock = threading.Lock()
+BATCH_DELAY = 2.0     # oxirgi fayldan keyin shuncha soniya kutib, bitta xabar yuboramiz
+
+REJECT_TEXT = {
+    "big": "❌ {n} ta fayl juda katta (bitta fayl {mb} MB dan oshmasligi kerak)",
+    "limit": "😔 {n} ta fayl qabul qilinmadi: bugungi limit ({lim} ta) tugadi. Ertaga qayta urinib ko'ring.",
+    "total": "📦 {n} ta fayl qabul qilinmadi: yig'ilgan hajm katta bo'ldi. Avval /zip yozib oling yoki /clear qiling.",
+    "fail": "❌ {n} ta faylni yuklab bo'lmadi",
+}
+
+
+def note_upload(uid: int, message, kind: str):
+    """kind: 'added' yoki rad etish sababi. Ketma-ket kelgan fayllar uchun bitta xabar yuboriladi."""
+    with batch_lock:
+        b = upload_batches.get(uid)
+        if b is None:
+            b = {"added": 0, "rej": {}, "msg": message, "timer": None}
+            upload_batches[uid] = b
+        if kind == "added":
+            b["added"] += 1
+        else:
+            b["rej"][kind] = b["rej"].get(kind, 0) + 1
+        if b["timer"]:
+            b["timer"].cancel()
+        timer = threading.Timer(BATCH_DELAY, flush_upload_batch, args=(uid,))
+        timer.daemon = True
+        b["timer"] = timer
+        timer.start()
+
+
+def flush_upload_batch(uid: int):
+    with batch_lock:
+        b = upload_batches.pop(uid, None)
+    if not b:
+        return
+    lines = []
+    if b["added"]:
+        lines.append(f"✅ {b['added']} ta fayl qo'shildi. Jami: {len(get_user_files(uid))} ta.")
+        lines.append(f"📊 Limit: {file_limit_text(uid)}")
+    for kind, n in b["rej"].items():
+        lines.append(REJECT_TEXT[kind].format(n=n, mb=FILE_MAX_MB, lim=FILE_DAILY_LIMIT))
+    if b["added"]:
+        lines.append("")
+        lines.append("Yana fayl yuboring yoki /zip yozib oling.")
+        lines.append(f"⏱ Fayllar {FILE_TTL_MIN} daqiqadan keyin o'chiriladi. /clear — tozalash")
+    try:
+        bot.reply_to(b["msg"], "\n".join(lines))
+    except Exception as e:
+        print("Fayl xabarini yuborib bo'lmadi:", safe_err(e))
+
+
+def try_reserve_upload(uid: int) -> bool:
+    """Kunlik limitdan bitta joyni atomik band qiladi (parallel yuborilgan fayllarda limit buzilmasligi uchun)."""
+    today = today_str()
+    with db_lock:
+        row = _db.execute("SELECT n FROM file_quota WHERE uid=? AND day=?", (uid, today)).fetchone()
+        if (row[0] if row else 0) >= FILE_DAILY_LIMIT:
+            return False
+        _db.execute(
+            "INSERT INTO file_quota (uid, day, n) VALUES (?,?,1) ON CONFLICT(uid, day) DO UPDATE SET n = n + 1",
+            (uid, today),
+        )
+        _db.commit()
+        return True
+
+
+def release_upload(uid: int):
+    with db_lock:
+        _db.execute("UPDATE file_quota SET n = MAX(0, n - 1) WHERE uid=? AND day=?", (uid, today_str()))
+        _db.commit()
+
+
 def file_limit_text(uid: int) -> str:
     if uid in ADMIN_IDS:
         return "cheksiz"
@@ -1527,7 +1713,7 @@ if bot:
         uid = message.from_user.id
         register_user(uid, message.from_user.username)
         is_admin = uid in ADMIN_IDS
-        if is_banned(uid):
+        if is_banned(uid) or not flood_ok(uid):
             return
 
         file_id, file_name, size = None, "file", 0
@@ -1555,20 +1741,17 @@ if bot:
             return
 
         if size > FILE_MAX_MB * 1024 * 1024:
-            bot.reply_to(message, f"❌ Fayl juda katta. Bitta fayl {FILE_MAX_MB} MB dan oshmasligi kerak.")
+            note_upload(uid, message, "big")
             return
+        reserved = False
         if not is_admin:
-            used = uploads_today(uid)
-            if used >= FILE_DAILY_LIMIT:
-                bot.reply_to(
-                    message,
-                    f"😔 Bugungi fayl limiti tugadi ({FILE_DAILY_LIMIT} ta). Ertaga qayta urinib ko'ring.\n"
-                    "Yig'ilgan fayllarni /zip bilan olishingiz mumkin.",
-                )
-                return
             if total_user_size(uid) + size > FILE_TOTAL_MB * 1024 * 1024:
-                bot.reply_to(message, "📦 Yig'ilgan fayllar hajmi katta bo'ldi. Avval /zip yozib ularni oling yoki /clear qiling.")
+                note_upload(uid, message, "total")
                 return
+            if not try_reserve_upload(uid):
+                note_upload(uid, message, "limit")
+                return
+            reserved = True
 
         try:
             file_info = bot.get_file(file_id)
@@ -1577,18 +1760,13 @@ if bot:
             save_path = f"tmp_{uid}_{int(time.time() * 1000)}_{clean_name}"
             with open(save_path, "wb") as f:
                 f.write(downloaded)
-            count = add_user_file(uid, save_path, clean_name, len(downloaded))
-            if not is_admin:
-                add_upload_count(uid)
-            bot.reply_to(
-                message,
-                f"✅ Fayl qo'shildi ({count} ta). Limit: {file_limit_text(uid)}\n\n"
-                f"Yana fayl yuboring yoki /zip yozib oling.\n"
-                f"⏱ Fayllar {FILE_TTL_MIN} daqiqadan keyin o'chiriladi. /clear — tozalash",
-            )
+            add_user_file(uid, save_path, clean_name, len(downloaded))
+            note_upload(uid, message, "added")
         except Exception as e:
             print("Fayl yuklash xatosi:", safe_err(e))
-            bot.reply_to(message, "❌ Faylni yuklab bo'lmadi.")
+            if reserved:
+                release_upload(uid)   # yuklanmagan fayl limitdan hisoblanmasin
+            note_upload(uid, message, "fail")
 
     @bot.message_handler(content_types=["text"])
     def handle_text(message):
@@ -1606,45 +1784,49 @@ if bot:
         if len(text) < 3:
             bot.reply_to(message, "Mavzuni yozing, masalan: Menejment asoslari 10 ta slayd")
             return
+        if not flood_ok(uid):
+            return
+        topic, count = parse_request(text)
+        global jobs_waiting
+        reason = None
+        with job_lock:
+            if uid not in ADMIN_IDS and uid in active_users:
+                reason = "busy_user"
+            elif jobs_waiting >= SLIDE_QUEUE_MAX:
+                reason = "queue_full"
+            else:
+                jobs_waiting += 1          # joyni band qilamiz
+                active_users.add(uid)
+                position = jobs_waiting + jobs_running
+        if reason == "busy_user":
+            bot.reply_to(message, "⏳ Oldingi so'rovingiz hali tayyorlanmoqda. Tayyor bo'lgach yangisini yuboring.")
+            return
+        if reason == "queue_full":
+            bot.reply_to(message, "😔 Hozir so'rovlar juda ko'p. Bir necha daqiqadan keyin qayta urinib ko'ring. (Balansingizdan yechilmadi.)")
+            return
         if not try_consume(uid):
-            bot.reply_to(
-                message,
-                "😔 Bepul slaydlaringiz tugadi.\n\n" + invite_text(uid),
-            )
+            with job_lock:                 # band qilingan joyni qaytaramiz
+                jobs_waiting -= 1
+                active_users.discard(uid)
+            bot.reply_to(message, "😔 Bepul slaydlaringiz tugadi.\n\n" + invite_text(uid))
             return
 
-        topic, count = parse_request(text)
-        wait_msg = send_wait(message, "⏳ Tayyorlanmoqda...")
-        out_file = f"slayd_{message.chat.id}_{int(time.time())}.pptx"
-
+        queued = position > SLIDE_WORKERS
+        if queued:
+            eta = max(1, math.ceil((position - SLIDE_WORKERS) / SLIDE_WORKERS) * 2)
+            wait_text = f"⏳ Navbatdasiz: {position}-o'rin. Taxminan {eta}-{eta + 2} daqiqa kuting, o'zim yuboraman."
+        else:
+            wait_text = "⏳ Tayyorlanmoqda..."
         try:
-            data = generate_slide_data(topic, count)
-            build_pptx(data, out_file)
-            left = "cheksiz" if uid in ADMIN_IDS else f"{get_credits(uid)} ta"
-            caption = f"✅ Tayyor!\n📌 Mavzu: {topic}\n📄 Slaydlar: {len(data)} bet"
-            if data[0].get("source") == "Vikipediya":
-                caption += "\n📚 Ma'lumot manbasi: Vikipediya"
-            caption += f"\n💳 Qolgan balans: {left}"
-            log_slide(uid, topic, len(data))
-            with open(out_file, "rb") as f:
-                bot.send_document(message.chat.id, f, caption=caption)
-            try:
-                bot.delete_message(message.chat.id, wait_msg.message_id)
-            except Exception:
-                pass
+            wait_msg = send_wait(message, wait_text)
+            slide_pool.submit(process_slide_job, message, uid, topic, count, wait_msg, queued)
         except Exception as e:
-            print("Xato:", safe_err(e, 300))
-            refund(uid)  # xato bo'lsa balans qaytariladi
-            try:
-                bot.delete_message(message.chat.id, wait_msg.message_id)
-            except Exception:
-                pass
-            bot.reply_to(
-                message,
-                "❌ Slayd tayyorlab bo'lmadi. Balansingiz qaytarildi, birozdan keyin qayta urinib ko'ring.",
-            )
-        finally:
-            _remove(out_file)
+            print("Navbatga qo'yib bo'lmadi:", safe_err(e))
+            refund(uid)
+            with job_lock:
+                jobs_waiting -= 1
+                active_users.discard(uid)
+            bot.reply_to(message, "❌ Xatolik chiqdi, qayta urinib ko'ring. Balansingiz qaytarildi.")
 
 
 def run_bot():
@@ -1660,6 +1842,8 @@ def run_bot():
         print("Eslatma: PIXABAY_API_KEY topilmadi, taqdimotlar rasmsiz chiqadi")
     cleanup_leftovers()
     threading.Thread(target=cleanup_loop, daemon=True).start()
+    print("Zaxira AI:", [f"{n} ({m})" for n, _b, _k, m in fallback_providers()] or "yo'q (GROQ_API_KEY kiritilmagan)")
+    print(f"Yuklama: {BOT_THREADS} ta qabul oqimi, {SLIDE_WORKERS} ta slayd ishchisi, navbat {SLIDE_QUEUE_MAX} gacha")
     print(f"Fayl limitlari: kuniga {FILE_DAILY_LIMIT} ta, {FILE_TTL_MIN} daqiqa saqlanadi, ZIP qismi {ZIP_PART_MB} MB")
     print("Telegram bot polling boshlandi...")
     while True:
