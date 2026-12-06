@@ -111,6 +111,7 @@ _db.execute(
     "CREATE TABLE IF NOT EXISTS promo_redeem (code TEXT NOT NULL, uid INTEGER NOT NULL, PRIMARY KEY (code, uid))"
 )
 _db.execute("CREATE TABLE IF NOT EXISTS banned (uid INTEGER PRIMARY KEY)")
+_db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
 try:
     _db.execute("ALTER TABLE users ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
 except sqlite3.OperationalError:
@@ -300,6 +301,26 @@ def redeem_promo(uid: int, code: str):
         return True, credits
 
 
+def get_setting(key: str, default: str = "") -> str:
+    with db_lock:
+        row = _db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return row[0] if row and row[0] is not None else default
+
+
+def set_setting(key: str, value: str):
+    with db_lock:
+        _db.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value),
+        )
+        _db.commit()
+
+
+def news_block() -> str:
+    news = get_setting("news").strip()
+    return f"📢 Yangilik:\n{news}\n\n" if news else ""
+
+
 def is_banned(uid: int) -> bool:
     if uid in ADMIN_IDS:
         return False
@@ -327,6 +348,8 @@ ADMIN_HELP = (
     "/newpromo <KOD> <kredit> <necha_kishi> — promokod yaratish\n"
     "/promos — promokodlar ro'yxati\n"
     "/ban <id>, /unban <id> — bloklash\n"
+    "/setnews <matn> — yangilikni saqlash (yangi foydalanuvchilarga /start da ko'rsatiladi)\n"
+    "/clearnews — yangilikni o'chirish\n"
     "/users — oxirgi 50 ta foydalanuvchi"
 )
 
@@ -1448,6 +1471,7 @@ if bot:
         bot.reply_to(
             message,
             f"{greet} Men mavzu bo'yicha tayyor taqdimot (slayd) yasab beraman.{bonus}\n\n"
+            + news_block() +
             "📌 Taqdimot uchun: mavzu yozing\n"
             "Masalan: Menejment asoslari 12 ta slayd\n\n"
             "📦 Fayllarni ZIP qilish uchun:\n"
@@ -1573,6 +1597,12 @@ if bot:
         else:
             bot.reply_to(message, f"❌ {res}")
 
+    @bot.message_handler(commands=["yangilik", "news"])
+    def cmd_news(message):
+        register_user(message.from_user.id, message.from_user.username)
+        block = news_block()
+        bot.reply_to(message, block.strip() if block else "Hozircha yangilik yo'q.")
+
     # ------------------------------------------------ admin buyruqlari
     def is_admin_msg(message) -> bool:
         return message.from_user.id in ADMIN_IDS
@@ -1684,6 +1714,24 @@ if bot:
             message,
             f"⚠️ Quyidagi xabar {count} ta foydalanuvchiga yuboriladi:\n\n{text}\n\nTasdiqlash: /confirm   Bekor: /cancel",
         )
+
+    @bot.message_handler(commands=["setnews"])
+    def cmd_setnews(message):
+        if not is_admin_msg(message):
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            bot.reply_to(message, "Foydalanish: /setnews <yangilik matni>\nMatn yangi foydalanuvchilarga /start da va /yangilik da ko'rsatiladi.")
+            return
+        set_setting("news", parts[1].strip()[:3000])
+        bot.reply_to(message, "✅ Yangilik saqlandi. Endi /start bosgan har bir kishi buni ko'radi.\n\n" + news_block())
+
+    @bot.message_handler(commands=["clearnews"])
+    def cmd_clearnews(message):
+        if not is_admin_msg(message):
+            return
+        set_setting("news", "")
+        bot.reply_to(message, "🗑 Yangilik o'chirildi.")
 
     @bot.message_handler(commands=["confirm"])
     def cmd_confirm(message):
