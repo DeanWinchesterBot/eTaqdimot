@@ -8,6 +8,7 @@ import random
 import time
 import threading
 import zipfile
+import functools
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
@@ -116,6 +117,10 @@ try:
     _db.execute("ALTER TABLE users ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
 except sqlite3.OperationalError:
     pass  # ustun allaqachon bor
+try:
+    _db.execute("ALTER TABLE users ADD COLUMN template INTEGER NOT NULL DEFAULT 0")
+except sqlite3.OperationalError:
+    pass
 _db.commit()
 print(f"Ma'lumotlar bazasi: {DB_PATH}")
 
@@ -158,6 +163,18 @@ def get_credits(uid: int) -> int:
     with db_lock:
         row = _db.execute("SELECT credits FROM users WHERE id=?", (uid,)).fetchone()
         return row[0] if row else 0
+
+
+def get_template(uid: int) -> int:
+    with db_lock:
+        row = _db.execute("SELECT template FROM users WHERE id=?", (uid,)).fetchone()
+        return row[0] if row and row[0] else 0
+
+
+def set_template(uid: int, n: int):
+    with db_lock:
+        _db.execute("UPDATE users SET template=? WHERE id=?", (n, uid))
+        _db.commit()
 
 
 def get_invited_count(uid: int) -> int:
@@ -316,9 +333,78 @@ def set_setting(key: str, value: str):
         _db.commit()
 
 
+def is_closed() -> bool:
+    """Bot yopiq rejimdami (faqat adminlar ishlata oladi)."""
+    return get_setting("closed", "0") == "1"
+
+
+def apply_start_closed():
+    """START_CLOSED=1 bo'lsa, birinchi ishga tushishda bot yopiq holatda boshlanadi (keyingi deploylarda holat saqlanadi)."""
+    if os.environ.get("START_CLOSED", "0") == "1" and get_setting("closed", "") == "":
+        set_setting("closed", "1")
+        print("START_CLOSED: bot yopiq rejimda ishga tushdi. Ochish uchun adminda /open yozing.")
+
+
+START_MODE = os.environ.get("START_MODE", "live").strip().lower()   # "test" bo'lsa, faqat adminlar ishlata oladi
+_mode_cache = {"v": None, "t": 0.0}
+_notice_at = {}
+
+
+def get_mode() -> str:
+    """'test' (faqat admin) yoki 'live' (hamma uchun). Bazada saqlanadi, bo'lmasa START_MODE olinadi."""
+    now = time.time()
+    if _mode_cache["v"] is not None and now - _mode_cache["t"] < 3:
+        return _mode_cache["v"]
+    val = get_setting("mode", "") or START_MODE
+    val = "test" if val == "test" else "live"
+    _mode_cache.update(v=val, t=now)
+    return val
+
+
+def set_mode(val: str):
+    set_setting("mode", val)
+    _mode_cache.update(v=val, t=time.time())
+
+
+def gated(fn):
+    """Test rejimida oddiy foydalanuvchilarni to'xtatadi (adminlar ishlayveradi)."""
+    @functools.wraps(fn)
+    def inner(obj):
+        uid = obj.from_user.id
+        if uid not in ADMIN_IDS and get_mode() == "test":
+            now = time.time()
+            if now - _notice_at.get(uid, 0) > 300:   # 5 daqiqada bir marta xabar beramiz
+                _notice_at[uid] = now
+                try:
+                    if hasattr(obj, "data"):   # tugma bosilgan
+                        bot.answer_callback_query(obj.id, "Bot hozir yangilanmoqda, birozdan keyin urinib ko'ring")
+                    else:
+                        bot.reply_to(obj, "🛠 Bot hozir yangilanmoqda. Birozdan keyin qayta urinib ko'ring!")
+                except Exception:
+                    pass
+            return
+        return fn(obj)
+    return inner
+
+
 def news_block() -> str:
     news = get_setting("news").strip()
     return f"📢 Yangilik:\n{news}\n\n" if news else ""
+
+
+def stats_text() -> str:
+    s = stats_summary()
+    return (
+        "📊 Statistika\n\n"
+        f"👥 Foydalanuvchilar: {s['total']} (bugun yangi: {s['new_today']})\n"
+        f"🚫 Botni bloklaganlar: {s['blocked']}\n"
+        f"📄 Slaydlar: bugun {s['slides_today']}, jami {s['slides_total']}\n"
+        f"🔥 Bugun faol: {s['active_today']} kishi\n"
+        f"🤝 Takliflar: {s['referrals']} ta\n"
+        f"💳 Foydalanuvchilardagi jami kredit: {s['credits']}\n"
+        f"⏱ Yangilangan: {time.strftime('%H:%M:%S', time.gmtime())} (UTC)"
+        + ("\n\n🛠 Hozir TEST rejimi: faqat adminlar foydalana oladi" if get_mode() == "test" else "")
+    )
 
 
 def is_banned(uid: int) -> bool:
@@ -348,6 +434,8 @@ ADMIN_HELP = (
     "/newpromo <KOD> <kredit> <necha_kishi> — promokod yaratish\n"
     "/promos — promokodlar ro'yxati\n"
     "/ban <id>, /unban <id> — bloklash\n"
+    "/close — botni yopish (faqat siz sinaysiz), /open — hamma uchun ochish\n"
+    "/mode test|live — test rejimi (faqat adminlar) yoki hamma uchun ochiq\n"
     "/setnews <matn> — yangilikni saqlash (yangi foydalanuvchilarga /start da ko'rsatiladi)\n"
     "/clearnews — yangilikni o'chirish\n"
     "/users — oxirgi 50 ta foydalanuvchi"
@@ -972,18 +1060,64 @@ def lighter(c, k):
     return tuple(int(v + (255 - v) * k) for v in c)
 
 
-THEMES = [
-    {"name": "ocean",    "dark": (18, 38, 82),  "accent": (37, 99, 235),  "bg": (246, 248, 252), "text": (35, 38, 45), "border": (214, 222, 238)},
-    {"name": "emerald",  "dark": (6, 62, 54),   "accent": (16, 160, 120), "bg": (244, 251, 248), "text": (30, 44, 40), "border": (205, 230, 220)},
-    {"name": "sunset",   "dark": (74, 30, 62),  "accent": (240, 110, 60), "bg": (253, 247, 244), "text": (50, 36, 40), "border": (238, 220, 214)},
-    {"name": "graphite", "dark": (30, 34, 44),  "accent": (240, 160, 30), "bg": (247, 247, 248), "text": (35, 38, 45), "border": (222, 224, 230)},
-    {"name": "violet",   "dark": (40, 28, 92),  "accent": (124, 58, 237), "bg": (248, 246, 254), "text": (38, 34, 55), "border": (224, 218, 244)},
+_ctx = threading.local()   # joriy taqdimotning shrifti va kengligi (parallel ishlarga xalaqit bermasligi uchun)
+
+_TPL_DEFAULTS = {
+    "card": (255, 255, 255), "header": "bar", "title": "dark", "cardstyle": "white",
+    "badge": "oval", "font": "Calibri", "ff": 1.0,
+}
+
+
+def _tpl(n, name, emoji, dark, accent, bg, text, border, **kw):
+    t = dict(_TPL_DEFAULTS)
+    t.update({"id": n, "name": name, "emoji": emoji, "dark": dark, "accent": accent, "bg": bg,
+              "text": text, "border": border})
+    t.setdefault("head", dark)
+    t.setdefault("hl", dark)
+    t.update(kw)
+    t["head"] = kw.get("head", dark)
+    t["hl"] = kw.get("hl", dark)
+    return t
+
+
+TEMPLATES = [
+    _tpl(1, "Okean", "🌊", (18, 38, 82), (37, 99, 235), (246, 248, 252), (35, 38, 45), (214, 222, 238)),
+    _tpl(2, "Zumrad", "🌿", (6, 62, 54), (16, 160, 120), (244, 251, 248), (30, 44, 40), (205, 230, 220),
+         header="band"),
+    _tpl(3, "Quyosh botishi", "🌅", (74, 30, 62), (240, 110, 60), (253, 247, 244), (50, 36, 40), (238, 220, 214),
+         header="pill", title="split"),
+    _tpl(4, "Grafit", "⚫", (30, 34, 44), (240, 160, 30), (247, 247, 248), (35, 38, 45), (222, 224, 230),
+         cardstyle="outline", badge="square"),
+    _tpl(5, "Binafsha", "🔮", (40, 28, 92), (124, 58, 237), (248, 246, 254), (38, 34, 55), (224, 218, 244),
+         header="side", title="light", cardstyle="tint"),
+    _tpl(6, "Marjon", "🧡", (22, 78, 99), (255, 107, 107), (255, 249, 245), (40, 50, 56), (250, 223, 214),
+         header="minimal", title="light"),
+    _tpl(7, "Tong", "🌸", (136, 19, 55), (244, 63, 94), (255, 246, 248), (60, 30, 40), (252, 215, 224),
+         header="side", title="split", cardstyle="tint", badge="square"),
+    _tpl(8, "Osmon", "☁️", (12, 74, 110), (14, 165, 233), (240, 249, 255), (30, 50, 65), (200, 230, 246),
+         header="minimal", title="light", cardstyle="outline"),
+    _tpl(9, "Tabiat", "🍃", (38, 70, 40), (101, 163, 13), (250, 248, 238), (40, 48, 35), (221, 226, 200),
+         header="band", title="split", font="Georgia", ff=1.10),
+    _tpl(10, "Oltin", "🏆", (20, 20, 24), (202, 138, 4), (250, 248, 242), (30, 30, 34), (232, 224, 200),
+         header="pill", cardstyle="outline", badge="square", font="Georgia", ff=1.10),
+    _tpl(11, "Klassik", "🎓", (22, 43, 86), (153, 27, 27), (255, 255, 255), (30, 30, 40), (210, 214, 224),
+         header="band", title="light", font="Cambria", ff=1.04),
+    _tpl(12, "Zamonaviy", "💠", (17, 24, 39), (13, 148, 136), (249, 250, 251), (31, 41, 55), (209, 213, 219),
+         header="minimal", title="split", cardstyle="tint", font="Arial", ff=1.12),
+    _tpl(13, "Qahva", "☕", (68, 45, 34), (180, 110, 60), (252, 247, 240), (54, 40, 32), (234, 220, 205),
+         header="side", font="Georgia", ff=1.10),
+    _tpl(14, "Neon", "🌌", (10, 12, 28), (0, 150, 180), (18, 20, 38), (226, 232, 240), (50, 56, 96),
+         card=(30, 34, 62), head=(255, 255, 255), hl=(60, 40, 140)),
+    _tpl(15, "Minimal", "⬜", (24, 24, 27), (220, 38, 38), (255, 255, 255), (39, 39, 42), (228, 228, 231),
+         header="side", title="light", badge="square", font="Arial", ff=1.12),
 ]
+TEMPLATE_BY_ID = {t["id"]: t for t in TEMPLATES}
+THEMES = TEMPLATES   # eski nom
 
 
 # ---- matn o'lchamini hisoblash (sig'maslik va ustma-ust tushishning oldini oladi)
 def count_lines(text, pt, width_in, bold=False):
-    factor = 0.56 if bold else 0.52
+    factor = (0.56 if bold else 0.52) * getattr(_ctx, "ff", 1.0)
     per_line = max(1, int(width_in * 72 / (factor * pt)))
     lines, cur = 1, 0
     for word in text.split():
@@ -1043,7 +1177,7 @@ def add_text(slide, x, y, w, h, paras, anchor=MSO_ANCHOR.MIDDLE, align=PP_ALIGN.
         p.alignment = align
         run = p.add_run()
         run.text = text
-        run.font.name = FONT
+        run.font.name = getattr(_ctx, "font", FONT)
         run.font.size = Pt(pt)
         run.font.bold = bold
         run.font.color.rgb = rgb(color)
@@ -1052,7 +1186,11 @@ def add_text(slide, x, y, w, h, paras, anchor=MSO_ANCHOR.MIDDLE, align=PP_ALIGN.
 
 
 def badge(slide, t, x, y, d, text, pt=18):
-    c = add_shape(slide, MSO_SHAPE.OVAL, x, y, d, d, t["accent"])
+    if t.get("badge") == "square":
+        c = add_shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x, y, d, d, t["accent"])
+        c.adjustments[0] = 0.22
+    else:
+        c = add_shape(slide, MSO_SHAPE.OVAL, x, y, d, d, t["accent"])
     tf = c.text_frame
     tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
     tf.vertical_anchor = MSO_ANCHOR.MIDDLE
@@ -1060,7 +1198,7 @@ def badge(slide, t, x, y, d, text, pt=18):
     p.alignment = PP_ALIGN.CENTER
     r = p.add_run()
     r.text = str(text)
-    r.font.name = FONT
+    r.font.name = getattr(_ctx, "font", FONT)
     r.font.size = Pt(pt)
     r.font.bold = True
     r.font.color.rgb = WHITE
@@ -1106,19 +1244,46 @@ def slide_base(prs, t):
 
 
 def draw_header(slide, t, title, number):
-    add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 0, 13.333, 1.3, t["dark"])
-    add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 1.3, 13.333, 0.07, t["accent"])
-    pt = fit_single(title, 10.9, 1.0, 32, 20)
-    add_text(slide, 0.65, 0.15, 10.9, 1.0, [(title, pt, True, WHITE, 0)])
-    badge(slide, t, 12.0, 0.3, 0.7, number)
+    style = t.get("header", "bar")
+    if style in ("bar", "band"):
+        add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 0, 13.333, 1.3, t["dark"])
+        add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 1.3, 13.333, 0.07 if style == "bar" else 0.16, t["accent"])
+        tx, ty, tw, th, color = 0.65, 0.15, 10.9, 1.0, (255, 255, 255)
+    elif style == "pill":
+        pill = add_shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, 0.5, 0.3, 12.33, 0.95, t["dark"])
+        pill.adjustments[0] = 0.5
+        tx, ty, tw, th, color = 0.95, 0.3, 10.4, 0.95, (255, 255, 255)
+    elif style == "side":
+        add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 0, 0.28, 7.5, t["accent"])
+        add_shape(slide, MSO_SHAPE.RECTANGLE, 0.28, 1.25, 13.05, 0.03, t["border"])
+        tx, ty, tw, th, color = 0.8, 0.15, 10.9, 1.0, t["head"]
+    else:  # minimal
+        add_shape(slide, MSO_SHAPE.RECTANGLE, 0.7, 1.12, 1.4, 0.07, t["accent"])
+        tx, ty, tw, th, color = 0.65, 0.15, 10.9, 0.95, t["head"]
+    pt = fit_single(title, tw, th, 32, 20)
+    add_text(slide, tx, ty, tw, th, [(title, pt, True, color, 0)])
+    badge(slide, t, 12.0, 0.3 if style != "pill" else 0.42, 0.7 if style != "pill" else 0.7, number)
 
 
 def draw_highlight(slide, t, text):
-    box = add_shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, 0.7, 6.4, 11.95, 0.78, t["dark"])
+    box = add_shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, 0.7, 6.4, 11.95, 0.78, t["hl"])
     box.adjustments[0] = 0.2
     add_shape(slide, MSO_SHAPE.RECTANGLE, 0.7, 6.4, 0.12, 0.78, t["accent"])
     pt = fit_single(text, 11.3, 0.74, 18, 12)
-    add_text(slide, 1.05, 6.4, 11.4, 0.78, [(text, pt, True, WHITE, 0)])
+    add_text(slide, 1.05, 6.4, 11.4, 0.78, [(text, pt, True, (255, 255, 255), 0)])
+
+
+def draw_card(slide, t, x, y, w, h, radius):
+    st = t.get("cardstyle", "white")
+    if st == "tint":
+        fill, line = lighter(t["accent"], 0.9), None
+    elif st == "outline":
+        fill, line = t["card"], t["accent"]
+    else:
+        fill, line = t["card"], t["border"]
+    shp = add_shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x, y, w, h, fill, line)
+    shp.adjustments[0] = radius
+    return shp
 
 
 def layout_list(slide, t, points, top, bottom, img):
@@ -1135,12 +1300,11 @@ def layout_list(slide, t, points, top, bottom, img):
     for i, p in enumerate(points):
         y = top + i * (ch + gap)
         head, body = split_point(p)
-        card = add_shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, 0.7, y, cw, ch, (255, 255, 255), t["border"])
-        card.adjustments[0] = 0.12
+        draw_card(slide, t, 0.7, y, cw, ch, 0.12)
         badge(slide, t, 0.95, y + ch / 2 - 0.3, 0.6, i + 1)
         paras = []
         if head:
-            paras.append((head, pt + 4, True, t["dark"], 2))
+            paras.append((head, pt + 4, True, t["head"], 2))
         paras.append((body, pt, False, t["text"], 0))
         add_text(slide, 1.75, y + 0.05, tw, ch - 0.1, paras)
     if img:
@@ -1160,7 +1324,7 @@ def layout_split(slide, t, points, top, bottom, img):
         add_text(slide, x0, y, 0.8, ih, [(str(i + 1), 34, True, t["accent"], 0)], align=PP_ALIGN.CENTER)
         paras = []
         if head:
-            paras.append((head, pt + 4, True, t["dark"], 2))
+            paras.append((head, pt + 4, True, t["head"], 2))
         paras.append((body, pt, False, t["text"], 0))
         add_text(slide, x0 + 0.9, y + 0.03, tw, ih - 0.06, paras)
         if i < n - 1:
@@ -1189,32 +1353,52 @@ def layout_grid(slide, t, points, top, bottom, img=None):
         y = top + r * (ch + gap)
         w = spans[i]
         head, body = split_point(p)
-        card = add_shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x, y, w, ch, (255, 255, 255), t["border"])
-        card.adjustments[0] = 0.08
+        draw_card(slide, t, x, y, w, ch, 0.08)
         add_shape(slide, MSO_SHAPE.RECTANGLE, x + 0.02, y + 0.25, 0.08, ch - 0.5, t["accent"])
         badge(slide, t, x + 0.3, y + 0.2, 0.55, i + 1, 16)
         paras = []
         if head:
-            paras.append((head, pt + 4, True, t["dark"], 2))
+            paras.append((head, pt + 4, True, t["head"], 2))
         paras.append((body, pt, False, t["text"], 0))
         add_text(slide, x + 1.0, y + 0.12, w - 1.2, ch - 0.24, paras)
 
 
 def build_title_slide(prs, t, item):
+    style = t.get("title", "dark")
     slide = slide_base(prs, t)
-    slide.background.fill.fore_color.rgb = rgb(t["dark"])
-    add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 0, 0.45, 7.5, t["accent"])
-    add_shape(slide, MSO_SHAPE.OVAL, 9.6, -1.6, 6.2, 6.2, lighter(t["dark"], 0.08))
-    add_shape(slide, MSO_SHAPE.OVAL, 11.0, 4.6, 3.6, 3.6, lighter(t["dark"], 0.14))
     title = item["title"]
     sub = split_point(item["points"][0])[1] if item["points"] else ""
-    tpt = fit_single(title, 9.6, 2.4, 50, 28)
-    paras = [(title, tpt, True, WHITE, 18)]
+    if style == "split":
+        add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 0, 9.4, 7.5, t["dark"])
+        add_shape(slide, MSO_SHAPE.RECTANGLE, 9.4, 0, 3.933, 7.5, t["accent"])
+        add_shape(slide, MSO_SHAPE.OVAL, 10.2, 1.0, 4.2, 4.2, lighter(t["accent"], 0.14))
+        add_shape(slide, MSO_SHAPE.OVAL, 11.5, 4.9, 2.6, 2.6, lighter(t["accent"], 0.28))
+        x, w = 0.9, 7.9
+        title_color, sub_color, tag_color = (255, 255, 255), lighter(t["accent"], 0.6), lighter(t["dark"], 0.6)
+        tag_y = 6.5
+    elif style == "light":
+        add_shape(slide, MSO_SHAPE.OVAL, 10.2, -1.4, 4.6, 4.6, lighter(t["accent"], 0.8))
+        add_shape(slide, MSO_SHAPE.OVAL, 11.7, 1.6, 2.2, 2.2, lighter(t["accent"], 0.6))
+        add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 6.0, 13.333, 1.5, t["dark"])
+        add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 5.88, 13.333, 0.12, t["accent"])
+        x, w = 1.0, 9.5
+        title_color, sub_color, tag_color = t["head"], t["accent"], lighter(t["dark"], 0.7)
+        tag_y = 6.5
+    else:  # dark
+        slide.background.fill.fore_color.rgb = rgb(t["dark"])
+        add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 0, 0.45, 7.5, t["accent"])
+        add_shape(slide, MSO_SHAPE.OVAL, 9.6, -1.6, 6.2, 6.2, lighter(t["dark"], 0.08))
+        add_shape(slide, MSO_SHAPE.OVAL, 11.0, 4.6, 3.6, 3.6, lighter(t["dark"], 0.14))
+        x, w = 1.2, 9.6
+        title_color, sub_color, tag_color = (255, 255, 255), lighter(t["accent"], 0.6), lighter(t["dark"], 0.6)
+        tag_y = 6.5
+    tpt = fit_single(title, w, 2.4, 50, 28)
+    paras = [(title, tpt, True, title_color, 18)]
     if sub:
-        spt = fit_single(sub, 9.6, 1.2, 24, 14, bold=False)
-        paras.append((sub, spt, False, lighter(t["accent"], 0.6), 0))
-    add_text(slide, 1.2, 1.9, 9.8, 3.6, paras)
-    add_text(slide, 1.2, 6.5, 6, 0.5, [("eTaqdimot", 14, False, lighter(t["dark"], 0.6), 0)])
+        spt = fit_single(sub, w, 1.2, 24, 14, bold=False)
+        paras.append((sub, spt, False, sub_color, 0))
+    add_text(slide, x, 1.7 if style == "light" else 1.9, w + 0.2, 3.6 if style != "light" else 3.8, paras)
+    add_text(slide, x, tag_y, 6, 0.5, [("eTaqdimot", 14, False, tag_color, 0)])
 
 
 def build_content_slide(prs, t, item, number, layout, img=None):
@@ -1233,11 +1417,14 @@ def build_content_slide(prs, t, item, number, layout, img=None):
         draw_highlight(slide, t, item["highlight"])
 
 
-def build_pptx(slides_data: list, output_file: str):
+def build_pptx(slides_data: list, output_file: str, template: int = 0) -> str:
+    """Taqdimotni yasaydi. template: shablon raqami (1-15), 0 yoki noma'lum bo'lsa tasodifiy. Shablon nomini qaytaradi."""
     prs = Presentation()
     prs.slide_width = Inches(13.333)
     prs.slide_height = Inches(7.5)
-    t = random.choice(THEMES)
+    t = TEMPLATE_BY_ID.get(int(template or 0)) or random.choice(TEMPLATES)
+    _ctx.font = t.get("font", FONT)
+    _ctx.ff = t.get("ff", 1.0)
     last = len(slides_data) - 1
 
     cycle = ["list", "split", "grid"]
@@ -1270,6 +1457,7 @@ def build_pptx(slides_data: list, output_file: str):
         for path in image_paths.values():
             if os.path.exists(path):
                 os.remove(path)
+    return t["name"]
 
 
 # ---------------------------------------------------------------- Telegram
@@ -1287,6 +1475,135 @@ def invite_text(uid: int) -> str:
     return (
         f"👥 Do'stingizni taklif qiling: har bir qo'shilgan do'st uchun +{REFERRAL_BONUS} bepul slayd.\n"
         f"Sizning havolangiz:\n{link}"
+    )
+
+
+# ---------------------------------------------------------------- shablonlarni oldindan ko'rsatish (Pillow bilan chiziladi)
+_sheet_lock = threading.Lock()
+_sheet_bytes = None
+_sheet_file_id = None
+
+
+def _font_for_preview(size):
+    from PIL import ImageFont
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _thumb(t, kind, w):
+    """Slaydning kichik nusxasi: kind='content' yoki 'title'."""
+    from PIL import Image, ImageDraw
+    h = int(w * 7.5 / 13.333)
+    k = w / 13.333
+    img = Image.new("RGB", (w, h), t["bg"])
+    d = ImageDraw.Draw(img)
+
+    def box(x, y, ww, hh, fill, line=None, r=0):
+        pts = (int(x * k), int(y * k), int((x + ww) * k), int((y + hh) * k))
+        if r:
+            d.rounded_rectangle(pts, radius=max(1, int(r * k)), fill=fill, outline=line)
+        else:
+            d.rectangle(pts, fill=fill, outline=line)
+
+    def circle(x, y, dd, fill):
+        d.ellipse((int(x * k), int(y * k), int((x + dd) * k), int((y + dd) * k)), fill=fill)
+
+    def bar(x, y, ww, color, hh=0.16):
+        box(x, y, ww, hh, color, r=0.06)
+
+    white = (255, 255, 255)
+    if kind == "title":
+        st = t.get("title", "dark")
+        if st == "split":
+            box(0, 0, 9.4, 7.5, t["dark"]); box(9.4, 0, 3.933, 7.5, t["accent"])
+            circle(10.2, 1.0, 4.2, lighter(t["accent"], 0.14)); circle(11.5, 4.9, 2.6, lighter(t["accent"], 0.28))
+            bar(0.9, 2.6, 6.8, white, 0.55); bar(0.9, 3.5, 5.0, lighter(t["accent"], 0.6), 0.3)
+        elif st == "light":
+            circle(10.2, -1.4, 4.6, lighter(t["accent"], 0.8)); circle(11.7, 1.6, 2.2, lighter(t["accent"], 0.6))
+            box(0, 6.0, 13.333, 1.5, t["dark"]); box(0, 5.88, 13.333, 0.12, t["accent"])
+            bar(1.0, 2.4, 7.5, t["head"], 0.55); bar(1.0, 3.3, 5.0, t["accent"], 0.3)
+        else:
+            box(0, 0, 13.333, 7.5, t["dark"]); box(0, 0, 0.45, 7.5, t["accent"])
+            circle(9.6, -1.6, 6.2, lighter(t["dark"], 0.08)); circle(11.0, 4.6, 3.6, lighter(t["dark"], 0.14))
+            bar(1.2, 2.6, 7.5, white, 0.55); bar(1.2, 3.5, 5.0, lighter(t["accent"], 0.6), 0.3)
+        return img
+
+    st = t.get("header", "bar")
+    if st in ("bar", "band"):
+        box(0, 0, 13.333, 1.3, t["dark"]); box(0, 1.3, 13.333, 0.07 if st == "bar" else 0.16, t["accent"])
+        tc, tx = white, 0.65
+    elif st == "pill":
+        box(0.5, 0.3, 12.33, 0.95, t["dark"], r=0.47); tc, tx = white, 0.95
+    elif st == "side":
+        box(0, 0, 0.28, 7.5, t["accent"]); box(0.28, 1.25, 13.05, 0.03, t["border"]); tc, tx = t["head"], 0.8
+    else:
+        box(0.7, 1.12, 1.4, 0.07, t["accent"]); tc, tx = t["head"], 0.7
+    bar(tx, 0.45, 5.0, tc, 0.35)
+
+    def badge_at(x, y, dd):
+        if t.get("badge") == "square":
+            box(x, y, dd, dd, t["accent"], r=0.12)
+        else:
+            circle(x, y, dd, t["accent"])
+
+    badge_at(12.0, 0.3 if st != "pill" else 0.42, 0.7)
+    cs = t.get("cardstyle", "white")
+    fill, line = ((lighter(t["accent"], 0.9), None) if cs == "tint"
+                  else (t["card"], t["accent"]) if cs == "outline" else (t["card"], t["border"]))
+    for i in range(3):
+        y = 1.75 + i * 1.5
+        box(0.7, y, 11.95, 1.3, fill, line, r=0.15)
+        badge_at(0.95, y + 0.35, 0.6)
+        bar(1.9, y + 0.3, 3.2, t["head"], 0.2)
+        bar(1.9, y + 0.7, 8.4, lighter(t["text"], 0.45), 0.14)
+    box(0.7, 6.4, 11.95, 0.78, t["hl"], r=0.15); box(0.7, 6.4, 0.12, 0.78, t["accent"])
+    bar(1.2, 6.7, 6.0, white, 0.16)
+    return img
+
+
+def build_template_sheet() -> bytes:
+    """15 shablonning umumiy ko'rinishi: har biri uchun (kontent slayd + titul slayd)."""
+    import io
+    from PIL import Image, ImageDraw
+    cols, cw = 3, 330
+    ch = int(cw * 7.5 / 13.333)
+    pad, label_h = 10, 34
+    rows = (len(TEMPLATES) + cols - 1) // cols
+    cell_w = cw * 2 + 6
+    W = cols * cell_w + (cols + 1) * pad
+    H = rows * (ch + label_h) + (rows + 1) * pad
+    sheet = Image.new("RGB", (W, H), (240, 242, 246))
+    d = ImageDraw.Draw(sheet)
+    font = _font_for_preview(22)
+    for i, t in enumerate(TEMPLATES):
+        r, c = divmod(i, cols)
+        x = pad + c * (cell_w + pad)
+        y = pad + r * (ch + label_h + pad)
+        sheet.paste(_thumb(t, "content", cw), (x, y + label_h))
+        sheet.paste(_thumb(t, "title", cw), (x + cw + 6, y + label_h))
+        d.text((x, y + 4), f"{t['id']}. {t['name']}", fill=(20, 24, 40), font=font)
+    buf = io.BytesIO()
+    sheet.save(buf, "JPEG", quality=85)
+    return buf.getvalue()
+
+
+def template_keyboard():
+    kb = telebot.types.InlineKeyboardMarkup(row_width=5)
+    kb.add(*[telebot.types.InlineKeyboardButton(f"{t['emoji']}{t['id']}", callback_data=f"tpl:{t['id']}")
+             for t in TEMPLATES])
+    kb.add(telebot.types.InlineKeyboardButton("🎲 Tasodifiy (har safar boshqa)", callback_data="tpl:0"))
+    return kb
+
+
+def template_caption(uid: int) -> str:
+    cur = get_template(uid)
+    current = TEMPLATE_BY_ID[cur]["name"] if cur in TEMPLATE_BY_ID else "tasodifiy"
+    return (
+        "🎨 Slayd shablonini tanlang. Rasmda har biri: chapda oddiy slayd, o'ngda titul.\n\n"
+        f"Hozirgi tanlov: {current}\n\n"
+        "Pastdagi raqamni bosing 👇"
     )
 
 
@@ -1333,11 +1650,12 @@ def process_slide_job(message, uid: int, topic: str, count: int, wait_msg, queue
             except Exception:
                 pass
         data = generate_slide_data(topic, count)
-        build_pptx(data, out_file)
+        tpl_name = build_pptx(data, out_file, get_template(uid))
         left = "cheksiz" if uid in ADMIN_IDS else f"{get_credits(uid)} ta"
         caption = f"✅ Tayyor!\n📌 Mavzu: {topic}\n📄 Slaydlar: {len(data)} bet"
         if data[0].get("source") == "Vikipediya":
             caption += "\n📚 Ma'lumot manbasi: Vikipediya"
+        caption += f"\n🎨 Shablon: {tpl_name} (o'zgartirish: /shablon)"
         caption += f"\n💳 Qolgan balans: {left}"
         log_slide(uid, topic, len(data))
         with open(out_file, "rb") as f:
@@ -1447,8 +1765,28 @@ def file_limit_text(uid: int) -> str:
     return f"bugun {uploads_today(uid)}/{FILE_DAILY_LIMIT}"
 
 
+CLOSED_TEXT = "🛠 Bot hozir yangilanmoqda va sinovdan o'tmoqda. Tez orada qaytamiz, keyinroq /start yozing."
+
 if bot:
+    @bot.message_handler(
+        func=lambda m: m.from_user.id not in ADMIN_IDS and is_closed(),
+        content_types=["text", "photo", "video", "document", "audio", "voice", "sticker",
+                       "video_note", "animation", "contact", "location"],
+    )
+    def closed_gate(message):
+        if getattr(message.chat, "type", "private") == "private" and flood_ok(message.from_user.id):
+            bot.reply_to(message, CLOSED_TEXT)
+
+    @bot.callback_query_handler(func=lambda c: c.from_user.id not in ADMIN_IDS and is_closed())
+    @gated
+    def closed_gate_cb(call):
+        try:
+            bot.answer_callback_query(call.id, "Bot hozir yangilanmoqda, keyinroq urinib ko'ring", show_alert=True)
+        except Exception:
+            pass
+
     @bot.message_handler(commands=["start"])
+    @gated
     def cmd_start(message):
         uid = message.from_user.id
         ref = None
@@ -1473,7 +1811,8 @@ if bot:
             f"{greet} Men mavzu bo'yicha tayyor taqdimot (slayd) yasab beraman.{bonus}\n\n"
             + news_block() +
             "📌 Taqdimot uchun: mavzu yozing\n"
-            "Masalan: Menejment asoslari 12 ta slayd\n\n"
+            "Masalan: Menejment asoslari 12 ta slayd\n"
+            "🎨 Dizayn tanlash: /shablon\n\n"
             "📦 Fayllarni ZIP qilish uchun:\n"
             f"Fayllarni yuboring (kuniga {FILE_DAILY_LIMIT} tagacha, {FILE_TTL_MIN} daqiqa saqlanadi), "
             "keyin /zip yozing\n\n"
@@ -1482,6 +1821,7 @@ if bot:
         )
 
     @bot.message_handler(commands=["balans", "balance", "hisob"])
+    @gated
     def cmd_balance(message):
         uid = message.from_user.id
         register_user(uid, message.from_user.username)
@@ -1493,12 +1833,66 @@ if bot:
         )
 
     @bot.message_handler(commands=["taklif", "invite", "help"])
+    @gated
     def cmd_invite(message):
         uid = message.from_user.id
         register_user(uid, message.from_user.username)
         bot.reply_to(message, invite_text(uid))
 
+    @bot.message_handler(commands=["shablon", "template", "dizayn"])
+    @gated
+    def cmd_template(message):
+        global _sheet_bytes, _sheet_file_id
+        uid = message.from_user.id
+        register_user(uid, message.from_user.username)
+        if is_banned(uid) or not flood_ok(uid):
+            return
+        kb = template_keyboard()
+        caption = template_caption(uid)
+        try:
+            if _sheet_file_id:
+                bot.send_photo(message.chat.id, _sheet_file_id, caption=caption, reply_markup=kb)
+                return
+            with _sheet_lock:
+                if _sheet_bytes is None:
+                    _sheet_bytes = build_template_sheet()
+            import io
+            sent = bot.send_photo(message.chat.id, io.BytesIO(_sheet_bytes), caption=caption, reply_markup=kb)
+            if getattr(sent, "photo", None):
+                _sheet_file_id = sent.photo[-1].file_id
+        except Exception as e:
+            print("Shablon rasmi yuborilmadi:", safe_err(e))
+            names = " · ".join(f"{t['id']} {t['name']}" for t in TEMPLATES)
+            bot.send_message(message.chat.id, caption + "\n\n" + names, reply_markup=kb)
+
+    @bot.callback_query_handler(func=lambda c: bool(c.data) and c.data.startswith("tpl:"))
+    @gated
+    def cb_template(call):
+        uid = call.from_user.id
+        try:
+            n = int(call.data.split(":", 1)[1])
+        except ValueError:
+            return
+        if n != 0 and n not in TEMPLATE_BY_ID:
+            return
+        register_user(uid, call.from_user.username)
+        set_template(uid, n)
+        label = TEMPLATE_BY_ID[n]["name"] if n else "Tasodifiy"
+        try:
+            bot.answer_callback_query(call.id, f"✅ Tanlandi: {label}")
+        except Exception:
+            pass
+        try:
+            text = template_caption(uid)
+            if getattr(call.message, "photo", None):
+                bot.edit_message_caption(text, call.message.chat.id, call.message.message_id, reply_markup=template_keyboard())
+            else:
+                bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=template_keyboard())
+        except Exception as e:
+            print("Shablon xabarini yangilab bo'lmadi:", safe_err(e, 100))
+
     @bot.message_handler(commands=["zip"])
+    @gated
     def cmd_zip(message):
         uid = message.from_user.id
         register_user(uid, message.from_user.username)
@@ -1550,12 +1944,14 @@ if bot:
                 _remove(z)
 
     @bot.message_handler(commands=["clear", "tozala"])
+    @gated
     def cmd_clear(message):
         uid = message.from_user.id
         clear_user_files(uid)
         bot.reply_to(message, "🗑 Yig'ilgan fayllar tozalandi.")
 
     @bot.message_handler(commands=["users", "foydalanuvchilar", "userlar"])
+    @gated
     def cmd_users(message):
         uid = message.from_user.id
         if uid not in ADMIN_IDS:
@@ -1582,6 +1978,7 @@ if bot:
 
     # ------------------------------------------------ promokod (hamma uchun)
     @bot.message_handler(commands=["promo", "kod"])
+    @gated
     def cmd_promo(message):
         uid = message.from_user.id
         register_user(uid, message.from_user.username)
@@ -1598,6 +1995,7 @@ if bot:
             bot.reply_to(message, f"❌ {res}")
 
     @bot.message_handler(commands=["yangilik", "news"])
+    @gated
     def cmd_news(message):
         register_user(message.from_user.id, message.from_user.username)
         block = news_block()
@@ -1608,27 +2006,51 @@ if bot:
         return message.from_user.id in ADMIN_IDS
 
     @bot.message_handler(commands=["admin"])
+    @gated
     def cmd_admin(message):
         if is_admin_msg(message):
             bot.reply_to(message, ADMIN_HELP)
+
+    def stats_keyboard():
+        kb = telebot.types.InlineKeyboardMarkup()
+        kb.add(telebot.types.InlineKeyboardButton("🔄 Yangilash", callback_data="stats:refresh"))
+        return kb
 
     @bot.message_handler(commands=["stats", "statistika"])
     def cmd_stats(message):
         if not is_admin_msg(message):
             return
-        s = stats_summary()
-        bot.reply_to(
-            message,
-            "📊 Statistika\n\n"
-            f"👥 Foydalanuvchilar: {s['total']} (bugun yangi: {s['new_today']})\n"
-            f"🚫 Botni bloklaganlar: {s['blocked']}\n"
-            f"📄 Slaydlar: bugun {s['slides_today']}, jami {s['slides_total']}\n"
-            f"🔥 Bugun faol: {s['active_today']} kishi\n"
-            f"🤝 Takliflar: {s['referrals']} ta\n"
-            f"💳 Foydalanuvchilardagi jami kredit: {s['credits']}",
-        )
+        chat = message.chat.id
+        key = f"laststats:{chat}"
+        old = get_setting(key)
+        if old.isdigit():                      # oldingi statistika xabarini o'chiramiz
+            try:
+                bot.delete_message(chat, int(old))
+            except Exception:
+                pass
+        try:                                   # buyruq xabarini ham o'chiramiz (chat toza tursin)
+            bot.delete_message(chat, message.message_id)
+        except Exception:
+            pass
+        sent = bot.send_message(chat, stats_text(), reply_markup=stats_keyboard())
+        set_setting(key, str(sent.message_id))
+
+    @bot.callback_query_handler(func=lambda c: bool(c.data) and c.data == "stats:refresh")
+    def cb_stats_refresh(call):
+        if call.from_user.id not in ADMIN_IDS:
+            return
+        try:
+            bot.answer_callback_query(call.id, "Yangilandi")
+        except Exception:
+            pass
+        try:
+            bot.edit_message_text(stats_text(), call.message.chat.id, call.message.message_id,
+                                  reply_markup=stats_keyboard())
+        except Exception as e:
+            print("Statistikani yangilab bo'lmadi:", safe_err(e, 100))
 
     @bot.message_handler(commands=["user", "info"])
+    @gated
     def cmd_user(message):
         if not is_admin_msg(message):
             return
@@ -1652,6 +2074,7 @@ if bot:
         )
 
     @bot.message_handler(commands=["addcredit", "kredit"])
+    @gated
     def cmd_addcredit(message):
         if not is_admin_msg(message):
             return
@@ -1677,6 +2100,7 @@ if bot:
         bot.reply_to(message, f"✅ {row[1] and '@' + row[1] or row[0]}: {n:+d}. Yangi balans: {new_balance}{notified}")
 
     @bot.message_handler(commands=["giftall"])
+    @gated
     def cmd_giftall(message):
         if not is_admin_msg(message):
             return
@@ -1694,6 +2118,7 @@ if bot:
         )
 
     @bot.message_handler(commands=["broadcast", "xabar"])
+    @gated
     def cmd_broadcast(message):
         if not is_admin_msg(message):
             return
@@ -1715,7 +2140,38 @@ if bot:
             f"⚠️ Quyidagi xabar {count} ta foydalanuvchiga yuboriladi:\n\n{text}\n\nTasdiqlash: /confirm   Bekor: /cancel",
         )
 
+    @bot.message_handler(commands=["close", "yopish"])
+    @gated
+    def cmd_close(message):
+        if not is_admin_msg(message):
+            return
+        set_setting("closed", "1")
+        bot.reply_to(message, "🔒 Bot yopildi: faqat siz (admin) ishlata olasiz. Boshqalarga \"yangilanmoqda\" xabari chiqadi.\nOchish: /open")
+
+    @bot.message_handler(commands=["open", "ochish"])
+    @gated
+    def cmd_open(message):
+        if not is_admin_msg(message):
+            return
+        set_setting("closed", "0")
+        bot.reply_to(message, "🔓 Bot hamma uchun ochildi.\nYopish: /close")
+
+    @bot.message_handler(commands=["mode", "rejim"])
+    @gated
+    def cmd_mode(message):
+        if not is_admin_msg(message):
+            return
+        parts = (message.text or "").split()
+        if len(parts) >= 2 and parts[1].lower() in ("test", "live"):
+            set_mode(parts[1].lower())
+        mode = get_mode()
+        if mode == "test":
+            bot.reply_to(message, "🛠 Hozir TEST rejimi: faqat adminlar ishlata oladi, boshqalarga \"bot yangilanmoqda\" deyiladi.\n\nHammaga ochish: /mode live")
+        else:
+            bot.reply_to(message, "✅ Hozir LIVE rejimi: bot hamma uchun ochiq.\n\nYopib qo'yish: /mode test")
+
     @bot.message_handler(commands=["setnews"])
+    @gated
     def cmd_setnews(message):
         if not is_admin_msg(message):
             return
@@ -1727,6 +2183,7 @@ if bot:
         bot.reply_to(message, "✅ Yangilik saqlandi. Endi /start bosgan har bir kishi buni ko'radi.\n\n" + news_block())
 
     @bot.message_handler(commands=["clearnews"])
+    @gated
     def cmd_clearnews(message):
         if not is_admin_msg(message):
             return
@@ -1734,6 +2191,7 @@ if bot:
         bot.reply_to(message, "🗑 Yangilik o'chirildi.")
 
     @bot.message_handler(commands=["confirm"])
+    @gated
     def cmd_confirm(message):
         if not is_admin_msg(message):
             return
@@ -1745,6 +2203,7 @@ if bot:
         threading.Thread(target=run_broadcast, args=(message.chat.id, action), daemon=True).start()
 
     @bot.message_handler(commands=["cancel"])
+    @gated
     def cmd_cancel(message):
         if not is_admin_msg(message):
             return
@@ -1752,6 +2211,7 @@ if bot:
         bot.reply_to(message, "Bekor qilindi.")
 
     @bot.message_handler(commands=["newpromo"])
+    @gated
     def cmd_newpromo(message):
         if not is_admin_msg(message):
             return
@@ -1769,6 +2229,7 @@ if bot:
             bot.reply_to(message, "Bunday kod allaqachon bor.")
 
     @bot.message_handler(commands=["promos"])
+    @gated
     def cmd_promos(message):
         if not is_admin_msg(message):
             return
@@ -1779,6 +2240,7 @@ if bot:
         bot.reply_to(message, "🎟 Promokodlar:\n" + "\n".join(f"{c}: +{cr} slayd, {u}/{m} ishlatilgan" for c, cr, m, u in rows))
 
     @bot.message_handler(commands=["ban", "unban"])
+    @gated
     def cmd_ban(message):
         if not is_admin_msg(message):
             return
@@ -1794,6 +2256,7 @@ if bot:
         bot.reply_to(message, f"{'🚫 Bloklandi' if flag else '✅ Blokdan chiqarildi'}: {parts[1]}")
 
     @bot.message_handler(content_types=["document", "photo", "video", "audio", "voice"])
+    @gated
     def handle_files(message):
         if not is_private(message):
             return
@@ -1856,6 +2319,7 @@ if bot:
             note_upload(uid, message, "fail")
 
     @bot.message_handler(content_types=["text"])
+    @gated
     def handle_text(message):
         if not is_private(message):
             return
@@ -1866,7 +2330,7 @@ if bot:
             return
         text = (message.text or "").strip()
         if text.startswith("/"):
-            bot.reply_to(message, "Noma'lum buyruq. Mavjud buyruqlar: /start, /balans, /taklif, /promo, /zip, /clear")
+            bot.reply_to(message, "Noma'lum buyruq. Mavjud buyruqlar: /start, /balans, /taklif, /shablon, /promo, /zip, /clear")
             return
         if len(text) < 3:
             bot.reply_to(message, "Mavzuni yozing, masalan: Menejment asoslari 10 ta slayd")
@@ -1927,8 +2391,10 @@ def run_bot():
         print("Webhook o'chirishda xato:", e)
     if not (PEXELS_API_KEY or PIXABAY_API_KEY):
         print("Eslatma: PIXABAY_API_KEY topilmadi, taqdimotlar rasmsiz chiqadi")
+    apply_start_closed()
     cleanup_leftovers()
     threading.Thread(target=cleanup_loop, daemon=True).start()
+    print(f"Rejim: {get_mode().upper()} (START_MODE={START_MODE})")
     print(f"AI tartibi: AI_PRIMARY={AI_PRIMARY} (gemini | groq | mix)")
     print("Zaxira AI:", [f"{n} ({m})" for n, _b, _k, m in fallback_providers()] or "yo'q (GROQ_API_KEY kiritilmagan)")
     print(f"Yuklama: {BOT_THREADS} ta qabul oqimi, {SLIDE_WORKERS} ta slayd ishchisi, navbat {SLIDE_QUEUE_MAX} gacha")
