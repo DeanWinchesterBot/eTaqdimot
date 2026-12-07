@@ -2697,35 +2697,19 @@ if bot:
 
     @bot.message_handler(content_types=["text"])
     @gated
-            def handle_text(message):
-            if not is_private(message):
-                return
-            uid = message.from_user.id
-            register_user(uid, message.from_user.username)
-            if is_banned(uid):
-                return
-            text = (message.text or "").strip()
-            if text.startswith("/"):
-                bot.reply_to(message, "Noma'lum buyruq. Pastdagi tugmalardan foydalaning 👇", reply_markup=main_menu_keyboard(uid))
-                return
-            if not flood_ok(uid):
-                return
-
-            # --- MANA SHU QISMGA QO'YILADI ---
-            d = get_draft(uid)
-            if d and d.get("step") in ("author", "extra") and "topic" in d:
-                step = d["step"]
-                if step == "author":
-                    d["author"] = text[:80]
-                else:
-                    d["extra"] = text[:400]
-                d["step"] = None
-                _safe_delete(message.chat.id, d.get("prompt_msg_id"))
-                _safe_delete(message.chat.id, message.message_id)
-                d["prompt_msg_id"] = None
-                set_draft(uid, d)
-                render_draft_panel(message.chat.id, uid, d)
-                return
+    def handle_text(message):
+        if not is_private(message):
+            return
+        uid = message.from_user.id
+        register_user(uid, message.from_user.username)
+        if is_banned(uid):
+            return
+        text = (message.text or "").strip()
+        if text.startswith("/"):
+            bot.reply_to(message, "Noma'lum buyruq. Pastdagi tugmalardan foydalaning 👇", reply_markup=main_menu_keyboard(uid))
+            return
+        if not flood_ok(uid):
+            return
 
         # Foydalanuvchi biror ma'lumot kiritish bosqichida bo'lsa (ism familiya / qo'shimcha ma'lumot / promokod)
         d = get_draft(uid)
