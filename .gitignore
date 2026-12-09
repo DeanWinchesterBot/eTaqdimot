@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local database and generated files
+etaqdimot.db
+*.db
+*.db-shm
+*.db-wal
+slayd_*.pptx
+img_*.png
+files_*.zip
+tmp_*
+
+# Environment secrets
+.env
+*.env
