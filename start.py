@@ -1,8 +1,9 @@
 import os
 import runpy
+import time
 
 
-def env_int(name: str, default: int, minimum: int | None = None, maximum: int | None = None) -> None:
+def env_int(name, default, minimum=None, maximum=None):
     raw = os.environ.get(name, str(default)).strip()
     try:
         value = int(raw)
@@ -16,7 +17,7 @@ def env_int(name: str, default: int, minimum: int | None = None, maximum: int | 
     os.environ[name] = str(value)
 
 
-def env_bool(name: str, default: str = "0") -> None:
+def env_bool(name, default="0"):
     value = os.environ.get(name, default).strip().lower()
     os.environ[name] = "1" if value in {"1", "true", "yes", "on"} else "0"
 
@@ -56,10 +57,8 @@ for item in os.environ.get("ADMIN_IDS", "").replace(";", ",").split(","):
 if admin_ids:
     os.environ["ADMIN_IDS"] = ",".join(admin_ids)
 
-app_globals = runpy.run_path(
-    os.path.join(os.path.dirname(__file__), "app.py"),
-    run_name="etaqdimot_app",
-)
+app_globals = runpy.run_path(os.path.join(os.path.dirname(__file__), "app.py"), run_name="etaqdimot_app")
+bot = app_globals["bot"]
 
 _original_generate_slide_data = app_globals["generate_slide_data"]
 _original_build_pptx = app_globals["build_pptx"]
@@ -68,19 +67,20 @@ _original_build_pptx = app_globals["build_pptx"]
 def generate_slide_data(topic: str, count: int, extra_info: str = ""):
     topic = " ".join((topic or "").split()).strip()[:200]
     extra_info = " ".join((extra_info or "").split()).strip()[:400]
-    if extra_info:
-        extra_info = (
-            "MUHIM CHEGARALAR:\n"
-            "- Quyidagi matn faqat qo'shimcha ko'rsatma va urg'u berish uchun.\n"
-            "- Bu matndan mavzu almashmasin: ASOSIY MAVZU o'zgarmasdan qolishi shart.\n"
-            "- Guruh raqami, fan nomi yoki shunga o'xshash ma'lumotlarni mavzu deb hisoblamang.\n"
-            f"- Qo'shimcha ma'lumot: {extra_info}\n"
-        )
-    return _original_generate_slide_data(topic, count, extra_info=extra_info)
+    result = _original_generate_slide_data(topic, count, extra_info=extra_info)
+
+    if extra_info and result:
+        extra_text = f"Qo'shimcha ma'lumot: {extra_info}"
+        points = result[0].get("points") or []
+        if extra_text not in points:
+            result[0]["points"] = ([extra_text] + points)[:5]
+    return result
 
 
-def build_pptx(slides_data: list, output_file: str, template: int = 0, author: str = "") -> str:
+def build_pptx(slides_data: list, output_file: str, template: int = 0, author: str = ""):
+    author = " ".join((author or "").split()).strip()[:50]
     template_name = _original_build_pptx(slides_data, output_file, template=template, author="")
+
     if author:
         try:
             from pptx import Presentation
@@ -89,16 +89,14 @@ def build_pptx(slides_data: list, output_file: str, template: int = 0, author: s
 
             prs = Presentation(output_file)
             slide = prs.slides[0]
-            remove_shapes = []
-            for shape in slide.shapes:
-                if not getattr(shape, "has_text_frame", False):
-                    continue
-                old = (shape.text or "").strip()
-                if old == "eTaqdimot" or old.startswith("Tayyorladi:"):
-                    remove_shapes.append(shape)
-            for shape in remove_shapes:
-                slide.shapes._spTree.remove(shape._element)
+            for shape in list(slide.shapes):
+                if getattr(shape, "has_text_frame", False):
+                    old = (shape.text or "").strip()
+                    if old == "eTaqdimot" or old.startswith("Tayyorladi:"):
+                        slide.shapes._spTree.remove(shape._element)
 
+            label = f"Tayyorladi: {author}"
+            font_size = 16 if len(label) <= 32 else 13 if len(label) <= 42 else 11
             box = slide.shapes.add_textbox(Inches(1.2), Inches(6.55), Inches(8.5), Inches(0.55))
             frame = box.text_frame
             frame.margin_left = frame.margin_right = 0
@@ -106,22 +104,64 @@ def build_pptx(slides_data: list, output_file: str, template: int = 0, author: s
             paragraph = frame.paragraphs[0]
             paragraph.alignment = PP_ALIGN.LEFT
             run = paragraph.add_run()
-            run.text = f"Tayyorladi: {author[:80]}"
-            run.font.size = Pt(16)
+            run.text = label
+            run.font.size = Pt(font_size)
             run.font.bold = True
             prs.save(output_file)
         except Exception as exc:
             print("Muallifni titul slaydiga yozishda xato:", exc)
+
     return template_name
 
 
 app_globals["generate_slide_data"] = generate_slide_data
 app_globals["build_pptx"] = build_pptx
 
-bot = app_globals["bot"]
+_original_set_draft = app_globals["set_draft"]
+_original_get_draft = app_globals["get_draft"]
+_original_clear_draft = app_globals["clear_draft"]
 
-# --- Tartibli va ixcham asosiy menyu ---
-import telebot as _telebot
+
+def set_draft(uid, data):
+    data = dict(data)
+    data["_updated_at"] = time.time()
+    _original_set_draft(uid, data)
+
+
+def get_draft(uid):
+    d = _original_get_draft(uid)
+    if d and time.time() - d.get("_updated_at", 0) > 600:
+        _original_clear_draft(uid)
+        return None
+    return d
+
+
+app_globals["set_draft"] = set_draft
+app_globals["get_draft"] = get_draft
+
+_original_set_setting = app_globals["set_setting"]
+
+
+def unified_set_setting(key, value):
+    if key == "closed":
+        _original_set_setting("closed", value)
+        _original_set_setting("mode", "test" if value == "1" else "live")
+        app_globals["_mode_cache"] = {"v": "test" if value == "1" else "live", "t": time.time()}
+    else:
+        _original_set_setting(key, value)
+
+
+def unified_set_mode(value):
+    value = "test" if value == "test" else "live"
+    _original_set_setting("closed", "1" if value == "test" else "0")
+    _original_set_setting("mode", value)
+    app_globals["_mode_cache"] = {"v": value, "t": time.time()}
+
+
+app_globals["set_setting"] = unified_set_setting
+app_globals["set_mode"] = unified_set_mode
+
+import telebot
 
 BTN_CREATE = "📊 Taqdimot yaratish"
 BTN_TEMPLATES = "🎨 Shablonlar"
@@ -130,8 +170,8 @@ BTN_MORE = "⋯ Boshqa"
 BTN_ADMIN = "🛠 Admin panel"
 
 
-def compact_main_menu(uid: int):
-    kb = _telebot.types.ReplyKeyboardMarkup(resize_keyboard=True, is_persistent=True)
+def compact_main_menu(uid):
+    kb = telebot.types.ReplyKeyboardMarkup(resize_keyboard=True, is_persistent=True)
     kb.row(BTN_CREATE, BTN_TEMPLATES)
     kb.row(BTN_BALANCE, BTN_MORE)
     if uid in app_globals["ADMIN_IDS"]:
@@ -143,49 +183,44 @@ app_globals["main_menu_keyboard"] = compact_main_menu
 
 
 def more_menu_keyboard():
-    kb = _telebot.types.InlineKeyboardMarkup(row_width=2)
+    kb = telebot.types.InlineKeyboardMarkup(row_width=2)
     kb.add(
-        _telebot.types.InlineKeyboardButton("🎟 Promokod", callback_data="more:promo"),
-        _telebot.types.InlineKeyboardButton("👥 Taklif qilish", callback_data="more:invite"),
-        _telebot.types.InlineKeyboardButton("📦 ZIP", callback_data="more:zip"),
-        _telebot.types.InlineKeyboardButton("📰 Yangiliklar", callback_data="more:news"),
-        _telebot.types.InlineKeyboardButton("❓ Yordam", callback_data="more:help"),
+        telebot.types.InlineKeyboardButton("🎟 Promokod", callback_data="more:promo"),
+        telebot.types.InlineKeyboardButton("👥 Taklif qilish", callback_data="more:invite"),
+        telebot.types.InlineKeyboardButton("📦 ZIP", callback_data="more:zip"),
+        telebot.types.InlineKeyboardButton("📰 Yangiliklar", callback_data="more:news"),
+        telebot.types.InlineKeyboardButton("❓ Yordam", callback_data="more:help"),
     )
     return kb
 
 
-# --- Xabarlar menyusidagi /buyruqlarni tartiblash ---
 try:
     original_set_my_commands = bot.set_my_commands
 
     def ordered_set_my_commands(commands, scope=None, language_code=None):
-        user_commands = [
-            _telebot.types.BotCommand("start", "Bosh menyu"),
-            _telebot.types.BotCommand("taqdimot", "Taqdimot yaratish"),
-            _telebot.types.BotCommand("shablon", "Shablonlarni ko'rish"),
-            _telebot.types.BotCommand("balans", "Balans va imkoniyatlar"),
-            _telebot.types.BotCommand("yordam", "Yordam va buyruqlar"),
-        ]
         if scope is not None:
             return original_set_my_commands(commands, scope=scope, language_code=language_code)
-
+        user_commands = [
+            telebot.types.BotCommand("start", "Bosh menyu"),
+            telebot.types.BotCommand("taqdimot", "Taqdimot yaratish"),
+            telebot.types.BotCommand("shablon", "Shablonlar"),
+            telebot.types.BotCommand("balans", "Balans"),
+            telebot.types.BotCommand("yordam", "Yordam"),
+        ]
         result = original_set_my_commands(user_commands)
         admin_commands = [
-            _telebot.types.BotCommand("admin", "Admin panel"),
-            _telebot.types.BotCommand("stats", "Umumiy statistika"),
-            _telebot.types.BotCommand("users", "Foydalanuvchilar"),
-            _telebot.types.BotCommand("newpromo", "Promokod yaratish"),
-            _telebot.types.BotCommand("broadcast", "Hammaga xabar"),
-            _telebot.types.BotCommand("giftall", "Hammaga kredit"),
-            _telebot.types.BotCommand("mode", "Test/live rejimi"),
-            _telebot.types.BotCommand("ban", "Foydalanuvchini bloklash"),
+            telebot.types.BotCommand("admin", "Admin panel"),
+            telebot.types.BotCommand("stats", "Statistika"),
+            telebot.types.BotCommand("users", "Foydalanuvchilar"),
+            telebot.types.BotCommand("newpromo", "Promokod yaratish"),
+            telebot.types.BotCommand("broadcast", "Hammaga xabar"),
+            telebot.types.BotCommand("giftall", "Hammaga kredit"),
+            telebot.types.BotCommand("mode", "Test/live rejimi"),
+            telebot.types.BotCommand("ban", "Foydalanuvchini bloklash"),
         ]
         for admin_id in app_globals["ADMIN_IDS"]:
             try:
-                original_set_my_commands(
-                    admin_commands,
-                    scope=_telebot.types.BotCommandScopeChat(admin_id),
-                )
+                original_set_my_commands(admin_commands, scope=telebot.types.BotCommandScopeChat(admin_id))
             except Exception as exc:
                 print("Admin buyruqlarini sozlashda xato:", exc)
         return result
@@ -195,23 +230,21 @@ except Exception as exc:
     print("Buyruqlar menyusini tartiblashda xato:", exc)
 
 
-# --- "Boshqa" tugmasi va inline menyusi ---
-_original_cb_draft = None
 _original_handle_text = None
+_original_cb_draft = None
+
+for item in getattr(bot, "message_handlers", []):
+    if getattr(item.get("function"), "__name__", "") == "handle_text":
+        _original_handle_text = item.get("function")
+        break
 
 for item in getattr(bot, "callback_query_handlers", []):
     if getattr(item.get("function"), "__name__", "") == "cb_draft":
         _original_cb_draft = item.get("function")
         break
 
-for item in getattr(bot, "message_handlers", []):
-    func = item.get("function")
-    if getattr(func, "__name__", "") == "handle_text":
-        _original_handle_text = func
-        break
 
-
-def clean_draft_message(chat_id: int, message_id: int, text: str, keyboard=None):
+def clean_draft_message(chat_id, message_id, text, keyboard=None):
     try:
         if keyboard is None:
             bot.edit_message_text(text, chat_id, message_id)
@@ -247,16 +280,17 @@ def cb_draft_clean(call):
         d["panel_chat_id"] = chat_id
         d["panel_msg_id"] = panel_id
         app_globals["set_draft"](uid, d)
-        prompt = (
-            "👤 Muallifning <b>Ism familiyasini</b> yozib yuboring:"
-            if action == "author"
-            else "📝 <b>Qo'shimcha ma'lumotlarni</b> yozib yuboring:\n(mavzuni, guruh yoki fan ma'lumoti kabi ko'rsatmalarni bu yerga kiriting)"
-        )
+        prompt = "👤 Muallifning <b>Ism familiyasini</b> yozing:" if action == "author" else "📝 <b>Qo‘shimcha ma'lumotlarni</b> yozing:\nGuruh, o'qituvchi, universitet yoki ustun ma'lumotlar."
         clean_draft_message(chat_id, panel_id, prompt)
         return
 
-    if action == "skip" and _original_cb_draft:
-        _original_cb_draft(call)
+    if action == "skip":
+        if uid not in app_globals["ADMIN_IDS"] and app_globals["get_credits"](uid) <= 0:
+            app_globals["clear_draft"](uid)
+            clean_draft_message(chat_id, panel_id, "😔 Slaydlaringiz tugadi. Balansni to'ldiring yoki do'st taklif qiling.", compact_main_menu(uid))
+            return
+        if _original_cb_draft:
+            _original_cb_draft(call)
         return
 
     if action == "cancel":
@@ -269,10 +303,26 @@ def handle_text_clean(message):
     text = (message.text or "").strip()
 
     d = app_globals["get_draft"](uid)
+
+    if text in (BTN_BALANCE, BTN_MORE, BTN_TEMPLATES, BTN_ADMIN):
+        app_globals["clear_draft"](uid)
+
+        if text == BTN_BALANCE:
+            bal = "cheksiz (Admin)" if uid in app_globals["ADMIN_IDS"] else f"{app_globals['get_credits'](uid)} ta slayd"
+            bot.reply_to(message, f"💳 Balans: {bal}", reply_markup=compact_main_menu(uid))
+        elif text == BTN_MORE:
+            bot.reply_to(message, "✨ Nima qilishni xohlaysiz?", reply_markup=more_menu_keyboard())
+        elif text == BTN_TEMPLATES:
+            bot.reply_to(message, "🎨 Shablonlar bo'limiga o'tish uchun «Shablonlar» tugmasini bosing.", reply_markup=compact_main_menu(uid))
+        elif text == BTN_ADMIN:
+            if uid in app_globals["ADMIN_IDS"]:
+                bot.reply_to(message, "🛠 Admin panel: /admin", reply_markup=compact_main_menu(uid))
+        return
+
     if d and d.get("step") in ("author", "extra") and "topic" in d:
         step = d["step"]
         if step == "author":
-            d["author"] = text[:80]
+            d["author"] = text[:50]
         else:
             d["extra"] = text[:400]
         d["step"] = None
@@ -288,21 +338,25 @@ def handle_text_clean(message):
             bot.send_message(chat_id, summary, reply_markup=keyboard)
         return
 
-    if text == BTN_MORE:
-        bot.reply_to(message, "✨ Nima qilishni xohlaysiz?", reply_markup=more_menu_keyboard())
-        return
-
-    if text == "📊 Taqdimot yaratish" or text == "/taqdimot":
-        app_globals["clear_draft"](uid)
-        bot.reply_to(
-            message,
-            "✍️ Taqdimot mavzusini yozing:\nMasalan: <i>O‘zbekiston tarixi 10 ta slayd</i>",
-            parse_mode="HTML",
-        )
-        return
+    if not d and len(text) >= 3 and not text.startswith("/"):
+        if uid not in app_globals["ADMIN_IDS"] and app_globals["get_credits"](uid) <= 0:
+            bot.reply_to(message, "😔 Slaydlaringiz tugadi. Balansni to'ldiring yoki do'st taklif qiling.", reply_markup=compact_main_menu(uid))
+            return
 
     if _original_handle_text:
         _original_handle_text(message)
+
+
+@bot.message_handler(commands=["help", "yordam"])
+def cmd_help_clean(message):
+    bot.reply_to(
+        message,
+        "❓ Yordam\n\n"
+        "1. Mavzuni yozing.\n"
+        "2. Kerak bo'lsa ism, guruh, o'qituvchi yoki universitetni kiriting.\n"
+        "3. “Tayyorlashni boshlash” tugmasini bosing.",
+        reply_markup=compact_main_menu(message.from_user.id),
+    )
 
 
 @bot.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith("more:"))
@@ -310,7 +364,6 @@ def cb_more_menu(call):
     uid = call.from_user.id
     action = call.data.split(":", 1)[1]
     chat_id = call.message.chat.id
-
     try:
         bot.answer_callback_query(call.id)
     except Exception:
@@ -318,22 +371,16 @@ def cb_more_menu(call):
 
     if action == "promo":
         app_globals["set_draft"](uid, {"step": "promo"})
-        bot.send_message(chat_id, "🎟 Promokod yoki aksiyani kiriting:")
+        bot.send_message(chat_id, "🎟 Promokodni kiriting:")
     elif action == "invite":
         bot.send_message(chat_id, app_globals["invite_text"](uid))
     elif action == "zip":
-        bot.send_message(chat_id, "📦 ZIP qilish uchun avval fayllarni yuboring, keyin /zip buyrug'ini bosing.")
+        bot.send_message(chat_id, "📦 Avval fayllarni yuboring, keyin /zip buyrug'ini tanlang.")
     elif action == "news":
         block = app_globals["news_block"]()
         bot.send_message(chat_id, block.strip() if block else "Hozircha yangilik yo'q.")
     elif action == "help":
-        bot.send_message(
-            chat_id,
-            "❓ Qanday yordam kerak?\n\n"
-            "• Mavzu yozing — taqdimot ma'lumotlarini tanlash oynasi ochiladi.\n"
-            "• 🎨 Shablonlar — dizayn tanlang.\n"
-            "• 💳 Balans — qoldiq va taklif imkoniyati.",
-        )
+        cmd_help_clean(call.message)
 
 
 if bot:
