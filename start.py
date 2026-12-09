@@ -1,14 +1,15 @@
+import inspect
 import os
 import runpy
 import time
 
 
-def env_int(name: str, default: int, minimum: int | None = None, maximum: int | None = None) -> None:
+def env_int(name, default, minimum=None, maximum=None):
     raw = os.environ.get(name, str(default)).strip()
     try:
         value = int(raw)
     except (TypeError, ValueError):
-        print(f"{name}: noto'g'ri son '{raw}', default {default} ishlatiladi")
+        print(f"{name}: invalid value {raw!r}; using {default}")
         value = default
     if minimum is not None:
         value = max(minimum, value)
@@ -17,157 +18,223 @@ def env_int(name: str, default: int, minimum: int | None = None, maximum: int | 
     os.environ[name] = str(value)
 
 
-def env_bool(name: str, default: str = "0") -> None:
+def env_bool(name, default="0"):
     value = os.environ.get(name, default).strip().lower()
     os.environ[name] = "1" if value in {"1", "true", "yes", "on"} else "0"
 
 
-env_int("FREE_START", 1, 0, 100)
-env_int("REFERRAL_BONUS", 1, 0, 100)
-env_int("MAX_IMAGES", 6, 0, 20)
-env_int("FILE_DAILY_LIMIT", 15, 1, 1000)
-env_int("FILE_TTL_MIN", 30, 1, 10080)
-env_int("FILE_MAX_MB", 20, 1, 45)
-env_int("FILE_TOTAL_MB", 200, 1, 2048)
-env_int("ZIP_PART_MB", 45, 1, 45)
-env_int("BOT_THREADS", 20, 1, 100)
-env_int("SLIDE_WORKERS", 4, 1, 32)
-env_int("SLIDE_QUEUE_MAX", 60, 1, 500)
-env_int("FLOOD_MAX", 8, 1, 100)
-env_bool("USE_IMAGES", "1")
-env_bool("USE_WIKI", "1")
-env_bool("RESEARCH", "1")
-env_bool("PROOFREAD", "1")
+for name, default, low, high in (
+    ("FREE_START", 1, 0, 100), ("REFERRAL_BONUS", 1, 0, 100),
+    ("MAX_IMAGES", 6, 0, 20), ("FILE_DAILY_LIMIT", 15, 1, 1000),
+    ("FILE_TTL_MIN", 30, 1, 10080), ("FILE_MAX_MB", 20, 1, 45),
+    ("FILE_TOTAL_MB", 200, 1, 2048), ("ZIP_PART_MB", 45, 1, 45),
+    ("BOT_THREADS", 20, 1, 100), ("SLIDE_WORKERS", 4, 1, 32),
+    ("SLIDE_QUEUE_MAX", 60, 1, 500), ("FLOOD_MAX", 8, 1, 100),
+    ("CB_FLOOD_MAX", 25, 1, 500), ("DRAFT_TTL_MIN", 20, 1, 1440),
+):
+    env_int(name, default, low, high)
+for name in ("USE_IMAGES", "USE_WIKI", "RESEARCH", "PROOFREAD"):
+    env_bool(name, "1")
 os.environ.setdefault("GEMINI_MODEL", "gemini-2.5-flash")
 
-ai_primary = os.environ.get("AI_PRIMARY", "gemini").strip().lower()
-os.environ["AI_PRIMARY"] = ai_primary if ai_primary in {"gemini", "groq", "mix", "fallback"} else "gemini"
-image_source = os.environ.get("IMAGE_SOURCE", "pixabay").strip().lower()
-os.environ["IMAGE_SOURCE"] = image_source if image_source in {"pixabay", "pexels"} else "pixabay"
-start_mode = os.environ.get("START_MODE", "live").strip().lower()
-os.environ["START_MODE"] = start_mode if start_mode in {"test", "live"} else "live"
+for name, allowed, default in (
+    ("AI_PRIMARY", {"gemini", "groq", "mix", "fallback"}, "gemini"),
+    ("IMAGE_SOURCE", {"pixabay", "pexels"}, "pixabay"),
+    ("START_MODE", {"test", "live"}, "live"),
+):
+    value = os.environ.get(name, default).strip().lower()
+    os.environ[name] = value if value in allowed else default
 
 admin_ids = []
-for item in os.environ.get("ADMIN_IDS", "").replace(";", ",").split(","):
-    item = item.strip()
-    if item.lstrip("-").isdigit():
-        admin_ids.append(str(int(item)))
+for value in os.environ.get("ADMIN_IDS", "").replace(";", ",").split(","):
+    value = value.strip()
+    if value.lstrip("-").isdigit():
+        admin_ids.append(str(int(value)))
 if admin_ids:
     os.environ["ADMIN_IDS"] = ",".join(admin_ids)
 
-# Load handlers without starting polling yet, so we can patch the existing
-# registered callbacks rather than adding duplicate handlers.
+# app.py registers its Telegram handlers while loading. Patch the registered
+# handlers before run_bot starts polling, and do not wrap/duplicate them later.
 app = runpy.run_path(os.path.join(os.path.dirname(__file__), "app.py"), run_name="etaqdimot_app")
-bot = app["bot"]
+bot = app.get("bot")
+if bot is None:
+    app["run_bot"]()
+    raise SystemExit(0)
+
+import telebot
 
 
-def safe_delete(chat_id: int, message_id: int) -> None:
+def quiet_delete(chat_id, message_id):
+    if not chat_id or not message_id:
+        return
     try:
         bot.delete_message(chat_id, message_id)
     except Exception:
         pass
 
 
-def replace_message(chat_id: int, message_id: int, text: str, keyboard=None) -> None:
+def edit_or_replace(chat_id, message_id, text, keyboard=None, html=False):
+    kwargs = {"reply_markup": keyboard}
+    if html:
+        kwargs["parse_mode"] = "HTML"
     try:
-        bot.edit_message_text(text, chat_id, message_id, reply_markup=keyboard)
-    except Exception:
-        # If Telegram cannot edit the prompt, remove it before sending a replacement.
-        safe_delete(chat_id, message_id)
-        bot.send_message(chat_id, text, reply_markup=keyboard)
+        bot.edit_message_text(text, chat_id, message_id, **kwargs)
+        return message_id
+    except Exception as exc:
+        if "message is not modified" in str(exc).lower():
+            return message_id
+        quiet_delete(chat_id, message_id)
+        sent = bot.send_message(chat_id, text, **kwargs)
+        return sent.message_id
 
 
-def make_draft_callback(original):
-    def patched(call):
+def summary_for(draft, uid):
+    summary = app["draft_summary_text"]
+    try:
+        return summary(draft, uid)
+    except TypeError:
+        return summary(draft)
+
+
+def patch_draft_callback(original):
+    def wrapped(call):
         uid = call.from_user.id
         action = (call.data or "").split(":", 1)[-1]
         draft = app["get_draft"](uid)
-        try:
-            bot.answer_callback_query(call.id)
-        except Exception:
-            pass
         if not draft or "topic" not in draft:
-            replace_message(call.message.chat.id, call.message.message_id,
-                            "⚠️ So'rov muddati tugagan. Qaytadan mavzu yozing.")
+            try:
+                bot.answer_callback_query(call.id, "Bu oyna eskirgan. Mavzuni qaytadan yuboring.", show_alert=True)
+            except Exception:
+                pass
+            quiet_delete(call.message.chat.id, call.message.message_id)
             return
 
         chat_id, panel_id = call.message.chat.id, call.message.message_id
         if action in ("author", "extra"):
             draft["step"] = action
+            draft["chat_id"] = chat_id
             draft["panel_chat_id"] = chat_id
             draft["panel_msg_id"] = panel_id
             app["set_draft"](uid, draft)
-            prompt = ("👤 Muallifning ism-familiyasini yuboring:"
+            prompt = ("👤 Ism-familiyangizni yuboring (50 belgigacha):"
                       if action == "author" else
                       "📝 Qo'shimcha ma'lumotni yuboring (guruh, o'qituvchi, universitet va hokazo):")
-            replace_message(chat_id, panel_id, prompt)
+            edit_or_replace(chat_id, panel_id, prompt)
+            try:
+                bot.answer_callback_query(call.id)
+            except Exception:
+                pass
             return
 
-        if action == "skip" and uid not in app["ADMIN_IDS"] and app["get_credits"](uid) <= 0:
-            app["clear_draft"](uid)
-            replace_message(chat_id, panel_id,
-                            "😔 Slayd kreditlaringiz tugagan. Balansni to'ldiring yoki do'st taklif qiling.")
+        if action == "back":
+            draft["step"] = None
+            draft.pop("prompt_msg_id", None)
+            app["set_draft"](uid, draft)
+            new_id = edit_or_replace(chat_id, panel_id, summary_for(draft, uid),
+                                     app["draft_keyboard"](draft), html=True)
+            draft["panel_msg_id"] = new_id
+            app["set_draft"](uid, draft)
+            try:
+                bot.answer_callback_query(call.id)
+            except Exception:
+                pass
             return
+
         return original(call)
-    return patched
+    return wrapped
 
 
-def make_text_handler(original):
-    def patched(message):
+def patch_text_handler(original):
+    def wrapped(message):
         uid = message.from_user.id
         draft = app["get_draft"](uid)
         text = (message.text or "").strip()
-
-        # Any menu action cancels the pending author/extra input, so it cannot
-        # accidentally consume the user's next topic as a name.
-        menu_actions = {
-            "💳 Balans", "⋯ Boshqa", "🎨 Shablonlar", "🛠 Admin panel",
-            "📊 Taqdimot yaratish",
-        }
-        if draft and draft.get("step") in ("author", "extra") and text in menu_actions:
-            app["clear_draft"](uid)
-            safe_delete(message.chat.id, message.message_id)
-            return original(message)
-
         if draft and draft.get("step") in ("author", "extra") and "topic" in draft:
             step = draft["step"]
-            draft["author" if step == "author" else "extra"] = text[:50 if step == "author" else 400]
+            draft["author" if step == "author" else "extra"] = " ".join(text.split())[:50 if step == "author" else 400]
             draft["step"] = None
+            draft.pop("prompt_msg_id", None)
+            chat_id = draft.get("chat_id", message.chat.id)
+            panel_id = draft.get("panel_msg_id") or draft.get("panel_msg_id")
             app["set_draft"](uid, draft)
-
-            # Remove the user's reply and update the original panel in place.
-            safe_delete(message.chat.id, message.message_id)
-            chat_id = draft.get("panel_chat_id", message.chat.id)
-            panel_id = draft.get("panel_msg_id")
-            summary = app["draft_summary_text"](draft)
-            keyboard = app["draft_keyboard"](draft)
+            # Keep one bot panel: the old prompt becomes the updated summary.
+            quiet_delete(message.chat.id, message.message_id)
             if panel_id:
-                replace_message(chat_id, panel_id, summary, keyboard)
+                panel_id = edit_or_replace(chat_id, panel_id, summary_for(draft, uid),
+                                           app["draft_keyboard"](draft), html=True)
             else:
-                bot.send_message(chat_id, summary, reply_markup=keyboard)
-            return
-
-        # Refuse before creating a topic/draft form if no slide credits remain.
-        if (not draft and text and not text.startswith("/")
-                and uid not in app["ADMIN_IDS"] and app["get_credits"](uid) <= 0):
-            bot.reply_to(message,
-                         "😔 Slayd kreditlaringiz tugagan. Balansni to'ldiring yoki do'st taklif qiling.",
-                         reply_markup=app["main_menu_keyboard"](uid))
+                sent = bot.send_message(chat_id, summary_for(draft, uid), parse_mode="HTML",
+                                        reply_markup=app["draft_keyboard"](draft))
+                panel_id = sent.message_id
+            draft["panel_msg_id"] = panel_id
+            app["set_draft"](uid, draft)
             return
         return original(message)
-    return patched
+    return wrapped
 
 
-# pyTelegramBotAPI dispatches functions stored directly in these registries.
-for registry_name in ("callback_query_handlers", "message_handlers"):
-    registry = getattr(bot, registry_name, [])
-    for handler in registry:
-        func = handler.get("function") if isinstance(handler, dict) else None
-        if func is None:
-            continue
-        if registry_name == "callback_query_handlers" and getattr(func, "__name__", "") == "cb_draft":
-            handler["function"] = make_draft_callback(func)
-        elif registry_name == "message_handlers" and getattr(func, "__name__", "") == "handle_text":
-            handler["function"] = make_text_handler(func)
+for handler in getattr(bot, "callback_query_handlers", []):
+    fn = handler.get("function") if isinstance(handler, dict) else None
+    if getattr(fn, "__name__", "") == "cb_draft":
+        handler["function"] = patch_draft_callback(fn)
+        break
+
+for handler in getattr(bot, "message_handlers", []):
+    fn = handler.get("function") if isinstance(handler, dict) else None
+    if getattr(fn, "__name__", "") == "handle_text":
+        handler["function"] = patch_text_handler(fn)
+        break
+
+# Main users list intentionally omits accounts that blocked the bot. Telegram
+# 403/400 send failures mark users.blocked=1; show those accounts separately.
+def active_users_text():
+    with app["db_lock"]:
+        rows = app["_db"].execute(
+            "SELECT id, username, credits, invited_count, created_at "
+            "FROM users WHERE blocked=0 ORDER BY created_at DESC"
+        ).fetchall()
+    if not rows:
+        return "Hali faol foydalanuvchi yo'q."
+    lines = [f"👥 Faol foydalanuvchilar: {len(rows)}\n"]
+    for index, (uid, username, credits, invited, created) in enumerate(rows[:50], 1):
+        label = f"@{username}" if username else "—"
+        lines.append(f"{index}. {label} | ID: {uid} | 💳 {credits} | 👥 {invited} | {created or '—'}")
+    if len(rows) > 50:
+        lines.append(f"\n... va yana {len(rows) - 50} ta")
+    return "\n".join(lines)[:4000]
+
+
+def blocked_users_text():
+    with app["db_lock"]:
+        rows = app["_db"].execute(
+            "SELECT id, username, credits, created_at FROM users "
+            "WHERE blocked=1 ORDER BY created_at DESC"
+        ).fetchall()
+    if not rows:
+        return "🚫 Botni bloklagan foydalanuvchilar aniqlanmagan."
+    lines = [f"🚫 Botni bloklagan foydalanuvchilar: {len(rows)}\n"]
+    for index, (uid, username, credits, created) in enumerate(rows[:100], 1):
+        label = f"@{username}" if username else "(username yo'q)"
+        lines.append(f"{index}. {label} | ID: {uid} | 💳 {credits} | Qo'shilgan: {created or '—'}")
+    if len(rows) > 100:
+        lines.append(f"\n... va yana {len(rows) - 100} ta")
+    return "\n".join(lines)[:4000]
+
+
+app["users_list_text"] = active_users_text
+
+
+def show_blocked_users(message):
+    if message.from_user.id not in app["ADMIN_IDS"]:
+        return
+    bot.reply_to(message, blocked_users_text())
+
+
+bot.message_handler(commands=["blocked", "bloklaganlar"])(show_blocked_users)
+# Ensure /blocked is checked before the generic catch-all text handler.
+for index, handler in enumerate(bot.message_handlers):
+    if handler.get("function") is show_blocked_users:
+        bot.message_handlers.insert(0, bot.message_handlers.pop(index))
+        break
 
 app["run_bot"]()
