@@ -120,15 +120,88 @@ app_globals["build_pptx"] = build_pptx
 
 bot = app_globals["bot"]
 
-# app.py ichidagi asl draft handlerlarini almashtiramiz.
-# Ma'lumot kiritish oynalari endi yangi xabar chiqarmaydi, mavjud panel ichida yangilanadi.
+# --- Tartibli va ixcham asosiy menyu ---
+import telebot as _telebot
+
+BTN_CREATE = "📊 Taqdimot yaratish"
+BTN_TEMPLATES = "🎨 Shablonlar"
+BTN_BALANCE = "💳 Balans"
+BTN_MORE = "⋯ Boshqa"
+BTN_ADMIN = "🛠 Admin panel"
+
+
+def compact_main_menu(uid: int):
+    kb = _telebot.types.ReplyKeyboardMarkup(resize_keyboard=True, is_persistent=True)
+    kb.row(BTN_CREATE, BTN_TEMPLATES)
+    kb.row(BTN_BALANCE, BTN_MORE)
+    if uid in app_globals["ADMIN_IDS"]:
+        kb.row(BTN_ADMIN)
+    return kb
+
+
+app_globals["main_menu_keyboard"] = compact_main_menu
+
+
+def more_menu_keyboard():
+    kb = _telebot.types.InlineKeyboardMarkup(row_width=2)
+    kb.add(
+        _telebot.types.InlineKeyboardButton("🎟 Promokod", callback_data="more:promo"),
+        _telebot.types.InlineKeyboardButton("👥 Taklif qilish", callback_data="more:invite"),
+        _telebot.types.InlineKeyboardButton("📦 ZIP", callback_data="more:zip"),
+        _telebot.types.InlineKeyboardButton("📰 Yangiliklar", callback_data="more:news"),
+        _telebot.types.InlineKeyboardButton("❓ Yordam", callback_data="more:help"),
+    )
+    return kb
+
+
+# --- Xabarlar menyusidagi /buyruqlarni tartiblash ---
+try:
+    original_set_my_commands = bot.set_my_commands
+
+    def ordered_set_my_commands(commands, scope=None, language_code=None):
+        user_commands = [
+            _telebot.types.BotCommand("start", "Bosh menyu"),
+            _telebot.types.BotCommand("taqdimot", "Taqdimot yaratish"),
+            _telebot.types.BotCommand("shablon", "Shablonlarni ko'rish"),
+            _telebot.types.BotCommand("balans", "Balans va imkoniyatlar"),
+            _telebot.types.BotCommand("yordam", "Yordam va buyruqlar"),
+        ]
+        if scope is not None:
+            return original_set_my_commands(commands, scope=scope, language_code=language_code)
+
+        result = original_set_my_commands(user_commands)
+        admin_commands = [
+            _telebot.types.BotCommand("admin", "Admin panel"),
+            _telebot.types.BotCommand("stats", "Umumiy statistika"),
+            _telebot.types.BotCommand("users", "Foydalanuvchilar"),
+            _telebot.types.BotCommand("newpromo", "Promokod yaratish"),
+            _telebot.types.BotCommand("broadcast", "Hammaga xabar"),
+            _telebot.types.BotCommand("giftall", "Hammaga kredit"),
+            _telebot.types.BotCommand("mode", "Test/live rejimi"),
+            _telebot.types.BotCommand("ban", "Foydalanuvchini bloklash"),
+        ]
+        for admin_id in app_globals["ADMIN_IDS"]:
+            try:
+                original_set_my_commands(
+                    admin_commands,
+                    scope=_telebot.types.BotCommandScopeChat(admin_id),
+                )
+            except Exception as exc:
+                print("Admin buyruqlarini sozlashda xato:", exc)
+        return result
+
+    bot.set_my_commands = ordered_set_my_commands
+except Exception as exc:
+    print("Buyruqlar menyusini tartiblashda xato:", exc)
+
+
+# --- "Boshqa" tugmasi va inline menyusi ---
 _original_cb_draft = None
 _original_handle_text = None
 
 for item in getattr(bot, "callback_query_handlers", []):
-    func = item.get("function")
-    if getattr(func, "__name__", "") == "cb_draft":
-        _original_cb_draft = func
+    if getattr(item.get("function"), "__name__", "") == "cb_draft":
+        _original_cb_draft = item.get("function")
         break
 
 for item in getattr(bot, "message_handlers", []):
@@ -193,10 +266,10 @@ def cb_draft_clean(call):
 
 def handle_text_clean(message):
     uid = message.from_user.id
-    d = app_globals["get_draft"](uid)
+    text = (message.text or "").strip()
 
+    d = app_globals["get_draft"](uid)
     if d and d.get("step") in ("author", "extra") and "topic" in d:
-        text = (message.text or "").strip()
         step = d["step"]
         if step == "author":
             d["author"] = text[:80]
@@ -209,17 +282,58 @@ def handle_text_clean(message):
         panel_id = d.get("panel_msg_id")
         summary = app_globals["draft_summary_text"](d)
         keyboard = app_globals["draft_keyboard"](d)
-
         if panel_id:
             clean_draft_message(chat_id, panel_id, summary, keyboard)
         else:
             bot.send_message(chat_id, summary, reply_markup=keyboard)
+        return
 
-        # Foydalanuvchi yuborgan vaqtinchalik matnni chat tartibsizligi uchun o'chirmaydi.
+    if text == BTN_MORE:
+        bot.reply_to(message, "✨ Nima qilishni xohlaysiz?", reply_markup=more_menu_keyboard())
+        return
+
+    if text == "📊 Taqdimot yaratish" or text == "/taqdimot":
+        app_globals["clear_draft"](uid)
+        bot.reply_to(
+            message,
+            "✍️ Taqdimot mavzusini yozing:\nMasalan: <i>O‘zbekiston tarixi 10 ta slayd</i>",
+            parse_mode="HTML",
+        )
         return
 
     if _original_handle_text:
         _original_handle_text(message)
+
+
+@bot.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith("more:"))
+def cb_more_menu(call):
+    uid = call.from_user.id
+    action = call.data.split(":", 1)[1]
+    chat_id = call.message.chat.id
+
+    try:
+        bot.answer_callback_query(call.id)
+    except Exception:
+        pass
+
+    if action == "promo":
+        app_globals["set_draft"](uid, {"step": "promo"})
+        bot.send_message(chat_id, "🎟 Promokod yoki aksiyani kiriting:")
+    elif action == "invite":
+        bot.send_message(chat_id, app_globals["invite_text"](uid))
+    elif action == "zip":
+        bot.send_message(chat_id, "📦 ZIP qilish uchun avval fayllarni yuboring, keyin /zip buyrug'ini bosing.")
+    elif action == "news":
+        block = app_globals["news_block"]()
+        bot.send_message(chat_id, block.strip() if block else "Hozircha yangilik yo'q.")
+    elif action == "help":
+        bot.send_message(
+            chat_id,
+            "❓ Qanday yordam kerak?\n\n"
+            "• Mavzu yozing — taqdimot ma'lumotlarini tanlash oynasi ochiladi.\n"
+            "• 🎨 Shablonlar — dizayn tanlang.\n"
+            "• 💳 Balans — qoldiq va taklif imkoniyati.",
+        )
 
 
 if bot:
@@ -230,8 +344,6 @@ if bot:
     for item in getattr(bot, "message_handlers", []):
         func = item.get("function")
         if getattr(func, "__name__", "") == "handle_text":
-            # Asl text handler faqat barcha oddiy matn uchun ishlaydi;
-            # ism/qo'shimcha matn bosqichida endi yirik inline oynalar ishlatilmaydi.
             item["function"] = handle_text_clean
 
 app_globals["run_bot"]()
