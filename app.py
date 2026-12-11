@@ -605,6 +605,18 @@ def add_user_file(uid: int, path: str, name: str, size: int) -> int:
         return len(user_files[uid])
 
 
+def commit_file(uid: int, reserved: int, path: str, name: str, size: int) -> int:
+    """Faylni ro'yxatga qo'shadi va band qilingan joyni BIR VAQTDA bo'shatadi (hajm ikki marta hisoblanib qolmasligi uchun)."""
+    with file_lock:
+        user_files.setdefault(uid, []).append({"path": path, "name": name, "size": size, "ts": time.time()})
+        left = pending_bytes.get(uid, 0) - reserved
+        if left > 0:
+            pending_bytes[uid] = left
+        else:
+            pending_bytes.pop(uid, None)
+        return len(user_files[uid])
+
+
 def get_user_files(uid: int):
     with file_lock:
         return list(user_files.get(uid, []))
@@ -1611,6 +1623,15 @@ BTN_NEWS = "📢 Yangiliklar"
 BTN_HELP = "ℹ️ Yordam"
 BTN_ADMIN = "🛠 Admin panel"
 
+# Admin uchun alohida menyu (oddiy foydalanuvchi tugmalari adminga ko'rsatilmaydi)
+BTN_A_STATS = "📊 Statistika"
+BTN_A_USERS = "👥 Foydalanuvchilar"
+BTN_A_PROMOS = "🎟 Promokodlar"
+BTN_A_NEWS = "📢 Yangilik"
+BTN_A_MODE = "🔁 Rejim"
+BTN_A_HELP = "❓ Buyruqlar"
+ADMIN_BUTTONS = {BTN_A_STATS, BTN_A_USERS, BTN_A_PROMOS, BTN_A_NEWS, BTN_A_MODE, BTN_A_HELP}
+
 CLOSED_TEXT = "🛠 Bot hozir yangilanmoqda va sinovdan o'tmoqda. Tez orada hammaga ochiladi, biroz kuting!"
 
 HELP_TEXT = (
@@ -1629,12 +1650,15 @@ HELP_TEXT = (
 
 def main_menu_keyboard(uid: int):
     kb = telebot.types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
+    if uid in ADMIN_IDS:   # admin: faqat admin tugmalari
+        kb.row(BTN_A_STATS, BTN_A_USERS)
+        kb.row(BTN_A_PROMOS, BTN_A_NEWS)
+        kb.row(BTN_A_MODE, BTN_A_HELP)
+        return kb
     kb.row(BTN_CREATE, BTN_TEMPLATES)
     kb.row(BTN_BALANCE, BTN_INVITE)
     kb.row(BTN_PROMO, BTN_ZIP)
     kb.row(BTN_NEWS, BTN_HELP)
-    if uid in ADMIN_IDS:
-        kb.row(BTN_ADMIN)
     return kb
 
 
@@ -2389,6 +2413,15 @@ if bot:
         if is_banned(uid):
             return
         clear_draft(uid)
+        if uid in ADMIN_IDS:
+            mode = "🔒 TEST (faqat adminlar)" if get_mode() == "test" else "🌐 LIVE (hamma uchun)"
+            bot.reply_to(
+                message,
+                f"🛠 Admin rejimi\n\nRejim: {mode}\nNavbat: {jobs_running} ishlayapti, {jobs_waiting} kutmoqda\n\n"
+                "Pastdagi tugmalardan foydalaning. Barcha buyruqlar: ❓ Buyruqlar.",
+                reply_markup=main_menu_keyboard(uid),
+            )
+            return
         if inviter:
             try:
                 bot.send_message(
@@ -2416,8 +2449,12 @@ if bot:
     def cmd_help(message):
         if not guard(message):
             return
-        cancel_wait(message.from_user.id)
-        bot.reply_to(message, HELP_TEXT, parse_mode="HTML", reply_markup=main_menu_keyboard(message.from_user.id))
+        uid = message.from_user.id
+        cancel_wait(uid)
+        if uid in ADMIN_IDS:
+            bot.reply_to(message, ADMIN_HELP, reply_markup=main_menu_keyboard(uid))
+            return
+        bot.reply_to(message, HELP_TEXT, parse_mode="HTML", reply_markup=main_menu_keyboard(uid))
 
     @bot.message_handler(func=lambda m: (m.text or "").strip() == BTN_CREATE)
     def btn_create(message):
@@ -2733,6 +2770,28 @@ if bot:
         if is_admin_msg(message):
             bot.send_message(message.chat.id, admin_panel_text(), parse_mode="HTML", reply_markup=admin_keyboard())
 
+    @bot.message_handler(func=lambda m: _from_id(m) in ADMIN_IDS and (m.text or "").strip() in ADMIN_BUTTONS)
+    def admin_buttons(message):
+        chat_id = message.chat.id
+        kb = main_menu_keyboard(message.from_user.id)
+        text = (message.text or "").strip()
+        if text == BTN_A_STATS:
+            send_stats(chat_id)
+        elif text == BTN_A_USERS:
+            bot.send_message(chat_id, users_list_text(), reply_markup=kb)
+        elif text == BTN_A_PROMOS:
+            rows = list_promos()
+            bot.send_message(chat_id, "🎟 Promokodlar:\n" + "\n".join(f"{c}: +{cr} slayd, {u}/{m} ishlatilgan" for c, cr, m, u in rows)
+                             if rows else "Promokodlar yo'q.\nYaratish: /newpromo KOD 3 100", reply_markup=kb)
+        elif text == BTN_A_NEWS:
+            block = news_block()
+            bot.send_message(chat_id, (block + "O'zgartirish: /setnews matn\nO'chirish: /clearnews") if block
+                             else "Yangilik yo'q.\nQo'shish: /setnews matn", reply_markup=kb)
+        elif text == BTN_A_MODE:
+            bot.send_message(chat_id, admin_panel_text(), parse_mode="HTML", reply_markup=admin_keyboard())
+        elif text == BTN_A_HELP:
+            bot.send_message(chat_id, ADMIN_HELP, reply_markup=kb)
+
     @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("adm:"))
     def cb_admin_panel(call):
         if call.from_user.id not in ADMIN_IDS:
@@ -3027,6 +3086,7 @@ if bot:
             reserved_quota = True
 
         save_path = None
+        committed = False
         try:
             with download_sem:   # bir vaqtda ko'p fayl xotiraga yuklanib ketmasin
                 file_info = bot.get_file(file_id)
@@ -3039,7 +3099,8 @@ if bot:
                 f.write(downloaded)
             real_size = len(downloaded)
             del downloaded
-            add_user_file(uid, save_path, clean_name, real_size)
+            commit_file(uid, est, save_path, clean_name, real_size)
+            committed = True
             save_path = None   # ro'yxatga qo'shildi: tozalashni cleanup_expired bajaradi
             note_upload(uid, message, "added")
         except Exception as e:
@@ -3050,7 +3111,8 @@ if bot:
                 release_upload(uid)
             note_upload(uid, message, "fail")
         finally:
-            release_space(uid, est)
+            if not committed:
+                release_space(uid, est)
 
     # ------------------------------------------------ oddiy matn: kutilayotgan javob yoki yangi mavzu
     @bot.message_handler(content_types=["text"])
@@ -3137,6 +3199,26 @@ def run_bot():
         ])
     except Exception as e:
         print("Buyruqlar ro'yxatini o'rnatib bo'lmadi:", safe_err(e, 100))
+    admin_cmds = [
+        telebot.types.BotCommand("admin", "Admin panel"),
+        telebot.types.BotCommand("stats", "Statistika"),
+        telebot.types.BotCommand("users", "Foydalanuvchilar"),
+        telebot.types.BotCommand("user", "Foydalanuvchi haqida"),
+        telebot.types.BotCommand("addcredit", "Kredit qo'shish"),
+        telebot.types.BotCommand("giftall", "Hammaga bonus"),
+        telebot.types.BotCommand("broadcast", "Hammaga xabar"),
+        telebot.types.BotCommand("newpromo", "Promokod yaratish"),
+        telebot.types.BotCommand("promos", "Promokodlar"),
+        telebot.types.BotCommand("setnews", "Yangilik qo'yish"),
+        telebot.types.BotCommand("mode", "TEST / LIVE rejimi"),
+        telebot.types.BotCommand("ban", "Bloklash"),
+        telebot.types.BotCommand("help", "Admin buyruqlari"),
+    ]
+    for admin_id in ADMIN_IDS:
+        try:
+            bot.set_my_commands(admin_cmds, scope=telebot.types.BotCommandScopeChat(admin_id))
+        except Exception as e:
+            print(f"Admin ({admin_id}) buyruqlarini o'rnatib bo'lmadi:", safe_err(e, 100))
     apply_start_closed()
     print(f"Bot rejimi: {get_mode().upper()} (o'zgartirish: /mode test | /mode live)")
     if not (PEXELS_API_KEY or PIXABAY_API_KEY):
