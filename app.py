@@ -65,6 +65,8 @@ DRAFT_TTL_MIN = int(os.environ.get("DRAFT_TTL_MIN", "20"))         # "Ism famili
 EXTRA_ON_TITLE = os.environ.get("EXTRA_ON_TITLE", "1") == "1"      # qo'shimcha ma'lumot titul slaydda ham chiqsinmi
 JOB_TIMEOUT_SEC = max(120, int(os.environ.get("JOB_TIMEOUT_SEC", "300")))  # bitta taqdimotga ketishi mumkin bo'lgan umumiy vaqt (kamida 120 s)
 PROMO_FAIL_MAX = int(os.environ.get("PROMO_FAIL_MAX", "5"))        # 1 soatda nechta noto'g'ri promokod urinishiga ruxsat
+BACKUP_ENABLED = os.environ.get("BACKUP_ENABLED", "1") == "1"      # bazaning zaxira nusxasini adminlarga yuborish
+BACKUP_HOUR = int(os.environ.get("BACKUP_HOUR", "3"))              # har kuni shu soatda (TZ_OFFSET bo'yicha) yuboriladi
 
 _SECRET_ENVS = ("BOT_TOKEN", "GEMINI_API_KEY", "PEXELS_API_KEY", "PIXABAY_API_KEY",
                 "GROQ_API_KEY", "MISTRAL_API_KEY", "OPENROUTER_API_KEY")
@@ -154,40 +156,47 @@ try:
 except Exception as _e:
     print("PRAGMA sozlanmadi:", safe_err(_e))
 
-_db.execute(
-    "CREATE TABLE IF NOT EXISTS users ("
-    "id INTEGER PRIMARY KEY, username TEXT, credits INTEGER NOT NULL DEFAULT 0, "
-    "invited_by INTEGER, invited_count INTEGER NOT NULL DEFAULT 0, created_at TEXT)"
-)
-_db.execute(
-    "CREATE TABLE IF NOT EXISTS file_quota ("
-    "uid INTEGER NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (uid, day))"
-)
-_db.execute(
-    "CREATE TABLE IF NOT EXISTS slides_log ("
-    "id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, topic TEXT, slides INTEGER, created_at TEXT)"
-)
-_db.execute(
-    "CREATE TABLE IF NOT EXISTS promos ("
-    "code TEXT PRIMARY KEY, credits INTEGER NOT NULL, max_uses INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, created_at TEXT)"
-)
-_db.execute(
-    "CREATE TABLE IF NOT EXISTS promo_redeem (code TEXT NOT NULL, uid INTEGER NOT NULL, PRIMARY KEY (code, uid))"
-)
-_db.execute("CREATE TABLE IF NOT EXISTS banned (uid INTEGER PRIMARY KEY)")
-_db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
-try:
-    _db.execute("ALTER TABLE users ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
-except sqlite3.OperationalError:
-    pass
-try:
-    _db.execute("ALTER TABLE users ADD COLUMN template INTEGER NOT NULL DEFAULT 0")
-except sqlite3.OperationalError:
-    pass
-_db.execute("CREATE INDEX IF NOT EXISTS idx_slides_uid ON slides_log(uid)")
-_db.execute("CREATE INDEX IF NOT EXISTS idx_slides_created ON slides_log(created_at)")
-_db.execute("CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at)")
-_db.commit()
+def ensure_schema():
+    """Jadval va ustunlarni yaratadi/to'ldiradi. Eski (zaxiradan tiklangan) bazani ham yangi tuzilishga keltiradi."""
+    _db.execute(
+        "CREATE TABLE IF NOT EXISTS users ("
+        "id INTEGER PRIMARY KEY, username TEXT, credits INTEGER NOT NULL DEFAULT 0, "
+        "invited_by INTEGER, invited_count INTEGER NOT NULL DEFAULT 0, created_at TEXT)"
+    )
+    _db.execute(
+        "CREATE TABLE IF NOT EXISTS file_quota ("
+        "uid INTEGER NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (uid, day))"
+    )
+    _db.execute(
+        "CREATE TABLE IF NOT EXISTS slides_log ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, topic TEXT, slides INTEGER, created_at TEXT)"
+    )
+    _db.execute(
+        "CREATE TABLE IF NOT EXISTS promos ("
+        "code TEXT PRIMARY KEY, credits INTEGER NOT NULL, max_uses INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, created_at TEXT)"
+    )
+    _db.execute(
+        "CREATE TABLE IF NOT EXISTS promo_redeem (code TEXT NOT NULL, uid INTEGER NOT NULL, PRIMARY KEY (code, uid))"
+    )
+    _db.execute("CREATE TABLE IF NOT EXISTS banned (uid INTEGER PRIMARY KEY)")
+    _db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
+    try:
+        _db.execute("ALTER TABLE users ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        _db.execute("ALTER TABLE users ADD COLUMN template INTEGER NOT NULL DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
+    _db.execute("CREATE INDEX IF NOT EXISTS idx_slides_uid ON slides_log(uid)")
+    _db.execute("CREATE INDEX IF NOT EXISTS idx_slides_created ON slides_log(created_at)")
+    _db.execute("CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at)")
+    _db.commit()
+    _db.execute("CREATE TABLE IF NOT EXISTS custom_templates (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)")
+    _db.commit()
+
+
+ensure_schema()
 print(f"Ma'lumotlar bazasi: {DB_PATH}")
 if not os.environ.get("DB_PATH") and not DB_PATH.startswith("/data/"):
     print("OGOHLANTIRISH: baza doimiy diskda emas. Server qayta ishga tushganda foydalanuvchilar, "
@@ -205,14 +214,16 @@ def register_user(uid: int, username: str, ref: int = None):
     """Foydalanuvchini ro'yxatga oladi. Yangi bo'lsa FREE_START beradi.
     Qaytaradi: (yangi_mi, bonus_olgan_taklif_qilgan_id yoki None)."""
     with db_lock:
-        row = _db.execute("SELECT username FROM users WHERE id=?", (uid,)).fetchone()
+        row = _db.execute("SELECT username, blocked FROM users WHERE id=?", (uid,)).fetchone()
         if row:
             changed = False
             if (row[0] or "") != (username or ""):
                 _db.execute("UPDATE users SET username=? WHERE id=?", (username or "", uid))
                 changed = True
-            cur = _db.execute("UPDATE users SET blocked=0 WHERE id=? AND blocked=1", (uid,))
-            if cur.rowcount or changed:
+            if row[1]:
+                _db.execute("UPDATE users SET blocked=0 WHERE id=?", (uid,))
+                changed = True
+            if changed:
                 _db.commit()
             return False, None
         inviter, inviter_count = None, 0
@@ -523,6 +534,8 @@ ADMIN_HELP = (
     "/ban <id>, /unban <id> — bloklash\n"
     "/addtemplate — yangi shablon qo'shish (bosqichma-bosqich)\n"
     "/deltemplate — shablonni o'chirish (o'rnatilganlarini ham)\n"
+    "/backup — bazaning zaxira nusxasini hozir olish (har kuni o'zi ham yuboradi)\n"
+    "/restore — zaxirani tiklash: fayl izohiga /restore yozing yoki fayl xabariga reply qiling\n"
     "/mode test|live — TEST rejimi (faqat adminlar) yoki LIVE (hamma uchun)\n"
     "/close = /mode test, /open = /mode live\n"
     "/setnews <matn> — yangilikni saqlash (yangi foydalanuvchilarga /start da ko'rsatiladi)\n"
@@ -661,6 +674,14 @@ def _remove(path: str):
         pass
 
 
+def _remove_db(path):
+    """Baza fayli va unga tegishli -wal/-shm/-journal fayllarini o'chiradi."""
+    if not path:
+        return
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        _remove(path + suffix)
+
+
 def clear_user_files(uid: int):
     with file_lock:
         files = user_files.pop(uid, [])
@@ -698,12 +719,16 @@ def cleanup_loop():
             purge_drafts()
         except Exception as e:
             print("Qoralamalarni tozalashda xato:", safe_err(e))
+        try:
+            purge_restore()
+        except Exception as e:
+            print("Tiklash fayllarini tozalashda xato:", safe_err(e))
 
 
 def cleanup_leftovers():
     """Bot qayta ishga tushganda qolib ketgan vaqtinchalik fayllarni o'chiradi."""
     n = 0
-    for pattern in ("tmp_*", "img_*", "slayd_*", "files_*.zip"):
+    for pattern in ("tmp_*", "img_*", "slayd_*", "files_*.zip", "restore_*", "backup_*", "before_restore_*"):
         for p in glob.glob(pattern):
             _remove(p)
             n += 1
@@ -2547,6 +2572,7 @@ def admin_keyboard():
     kb.row(B("📊 Statistika", callback_data="adm:stats"), B("👥 Foydalanuvchilar", callback_data="adm:users"))
     kb.row(B("🎟 Promokodlar", callback_data="adm:promos"), B("📢 Yangilik", callback_data="adm:news"))
     kb.row(B("🌐 Hammaga ochish (LIVE)" if get_mode() == "test" else "🔒 Yopish (TEST rejimi)", callback_data="adm:mode"))
+    kb.row(B("💾 Zaxira nusxa", callback_data="adm:backup"))
     kb.row(B("❓ Admin buyruqlari", callback_data="adm:help"))
     return kb
 
@@ -3024,6 +3050,9 @@ if bot:
                                       reply_markup=admin_keyboard())
             except Exception:
                 pass
+        elif action == "backup":
+            if not send_backup([chat_id], "qo'lda"):
+                bot.send_message(chat_id, "❌ Zaxira nusxani yuborib bo'lmadi. Loglarni tekshiring.")
         elif action == "help":
             bot.send_message(chat_id, ADMIN_HELP)
 
@@ -3150,6 +3179,71 @@ if bot:
                 pass
         else:
             ack(call)
+
+
+    # ------------------------------------------------ admin: zaxira nusxa va tiklash
+    @bot.message_handler(commands=["backup", "zaxira"])
+    def cmd_backup(message):
+        if not is_admin_msg(message):
+            return
+        if not send_backup([message.chat.id], "qo'lda"):
+            bot.reply_to(message, "❌ Zaxira nusxani yuborib bo'lmadi. Loglarni tekshiring.")
+
+    @bot.message_handler(commands=["restore", "tiklash"])
+    def cmd_restore(message):
+        if not is_admin_msg(message):
+            return
+        src = getattr(message, "reply_to_message", None)
+        doc = getattr(src, "document", None) if src else None
+        if not doc:
+            bot.reply_to(message, "Zaxira faylini shu chatga yuboring va izohiga /restore yozing, "
+                                  "yoki fayl xabariga reply qilib /restore yozing.")
+            return
+        begin_restore(message, doc.file_id, doc.file_size or 0)
+
+    @bot.callback_query_handler(func=lambda c: (c.data or "") in ("rst:yes", "rst:no"))
+    def cb_restore(call):
+        uid = call.from_user.id
+        if uid not in ADMIN_IDS:
+            return ack(call)
+        chat_id, mid = call.message.chat.id, call.message.message_id
+        ack(call)
+        p = pending_restore.pop(uid, None)
+
+        def say(text):
+            try:
+                bot.edit_message_text(text, chat_id, mid)
+            except Exception:
+                bot.send_message(chat_id, text)
+
+        if not p or time.time() - p["ts"] > RESTORE_TTL:
+            if p:
+                _remove_db(p["path"])
+            say("⌛ Tasdiqlash muddati tugadi. Faylni qaytadan yuboring.")
+            return
+        if call.data == "rst:no":
+            _remove_db(p["path"])
+            say("❌ Tiklash bekor qilindi. Baza o'zgarmadi.")
+            return
+        safety = None
+        try:
+            safety = apply_restore(p["path"])
+        except Exception as e:
+            print("Tiklashda xato:", safe_err(e))
+            say("❌ Tiklashda xatolik chiqdi. Baza o'zgartirilmagan bo'lishi mumkin, loglarni tekshiring.")
+            return
+        finally:
+            _remove_db(p["path"])
+        s = stats_summary()
+        say(f"✅ Baza tiklandi: {s['total']} foydalanuvchi · {s['slides_total']} slayd · {s['credits']} kredit.")
+        try:
+            with open(safety, "rb") as f:
+                bot.send_document(chat_id, f, caption="🗄 Tiklashdan oldingi baza nusxasi (xavfsizlik uchun saqlab qo'ying).",
+                                  visible_file_name="etaqdimot_tiklashdan_oldin.db")
+        except Exception as e:
+            print("Xavfsizlik nusxasi yuborilmadi:", safe_err(e, 100))
+        finally:
+            _remove_db(safety)
 
     @bot.message_handler(commands=["stats", "statistika"])
     def cmd_stats(message):
@@ -3398,6 +3492,10 @@ if bot:
         if not file_id:
             return
 
+        caption = (getattr(message, "caption", None) or "").strip().lower()
+        if is_admin and message.document and (caption == "/restore" or caption.startswith("/restore ")):
+            begin_restore(message, file_id, size)   # zaxira fayli: ZIP uchun emas, bazani tiklash uchun
+            return
         max_bytes = FILE_MAX_MB * MB
         if size > max_bytes:
             note_upload(uid, message, "big")
@@ -3703,6 +3801,207 @@ def send_delete_menu(chat_id: int, uid: int, note: str = "", edit_msg_id=None):
     bot.send_message(chat_id, text, reply_markup=kb)
 
 
+# ---------------------------------------------------------------- zaxira nusxa (adminlarga) va tiklash
+pending_restore = {}   # admin_id -> {"path": tiklanadigan fayl, "ts": vaqt}
+RESTORE_TTL = 600
+
+
+def _backup_guard(max_sec: float = 20.0):
+    """SQLite backup band (BUSY) bo'lsa cheksiz kutmasligi uchun: vaqt tugasa xato beradi."""
+    t0 = time.time()
+
+    def progress(status, remaining, total):
+        if time.time() - t0 > max_sec:
+            raise RuntimeError("zaxira nusxa vaqtida tugamadi (baza band)")
+    return progress
+
+
+def make_db_snapshot(path: str):
+    """Ishlayotgan bazadan izchil nusxa oladi (SQLite backup API; bot to'xtamaydi)."""
+    dst = sqlite3.connect(path)
+    try:
+        with db_lock:
+            _db.commit()   # ochiq tranzaksiya qolgan bo'lsa, zaxira olish band (BUSY) bo'lib qolmasin
+            _db.backup(dst, progress=_backup_guard())
+    finally:
+        dst.close()
+
+
+def backup_due(hour_now: int, last_ts: float, now_ts: float) -> bool:
+    gap = now_ts - last_ts
+    return (hour_now == BACKUP_HOUR and gap > 20 * 3600) or gap > 36 * 3600
+
+
+def send_backup(chat_ids=None, reason: str = "avtomatik") -> int:
+    """Baza nusxasini adminlarga fayl qilib yuboradi. Qaytaradi: nechta adminga yetdi."""
+    ids = list(chat_ids) if chat_ids else sorted(ADMIN_IDS)
+    if not ids or not bot:
+        return 0
+    s = stats_summary()
+    if reason == "avtomatik" and s["total"] == 0:
+        return 0   # bo'sh bazani yuborib, yaxshi zaxira o'rnini bosib qo'ymaymiz
+    stamp = time.strftime("%Y-%m-%d_%H%M", local_now())
+    tmp = f"backup_{uuid.uuid4().hex[:8]}.db"
+    zpath = None
+    ok = 0
+    try:
+        make_db_snapshot(tmp)
+        path, name = tmp, f"etaqdimot_{stamp}.db"
+        if os.path.getsize(tmp) > 40 * MB:   # Telegram: 50 MB gacha; katta bo'lsa siqamiz
+            zpath = tmp + ".zip"
+            with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.write(tmp, f"etaqdimot_{stamp}.db")
+            path, name = zpath, f"etaqdimot_{stamp}.zip"
+        caption = (f"💾 Baza zaxira nusxasi ({reason})\n"
+                   f"👥 {s['total']} foydalanuvchi · 📄 {s['slides_total']} slayd · 💳 {s['credits']} kredit\n\n"
+                   "Tiklash: shu faylga reply qilib /restore yozing.")
+        for cid in ids:
+            try:
+                with open(path, "rb") as f:
+                    bot.send_document(cid, f, caption=caption, visible_file_name=name)
+                ok += 1
+            except Exception as e:
+                print(f"Zaxira nusxa yuborilmadi ({cid}):", safe_err(e, 120))
+    except Exception as e:
+        print("Zaxira nusxa olishda xato:", safe_err(e))
+    finally:
+        _remove_db(tmp)
+        if zpath:
+            _remove_db(zpath)
+    if ok:
+        set_setting("last_backup", str(int(time.time())))
+    return ok
+
+
+def backup_loop():
+    while True:
+        time.sleep(60)
+        try:
+            if not BACKUP_ENABLED or not ADMIN_IDS:
+                continue
+            last = float(get_setting("last_backup", "0") or 0)
+            if backup_due(local_now().tm_hour, last, time.time()):
+                send_backup(reason="avtomatik")
+        except Exception as e:
+            print("Zaxira siklida xato:", safe_err(e))
+
+
+def prepare_restore_file(data: bytes) -> str:
+    """Yuborilgan fayl (.db yoki ichida bitta .db bor .zip) ni vaqtinchalik faylga yozadi."""
+    path = f"restore_{uuid.uuid4().hex[:10]}.db"
+    try:
+        if data[:2] == b"PK":
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                members = [m for m in zf.infolist() if not m.is_dir() and m.filename.lower().endswith(".db")]
+                if len(members) != 1:
+                    raise ValueError("ZIP ichida aynan bitta .db fayl bo'lishi kerak")
+                if members[0].file_size > 200 * MB:
+                    raise ValueError("fayl juda katta")
+                with zf.open(members[0]) as src, open(path, "wb") as dst:
+                    while True:
+                        chunk = src.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        dst.write(chunk)
+        else:
+            with open(path, "wb") as dst:
+                dst.write(data)
+    except Exception:
+        _remove_db(path)
+        raise
+    return path
+
+
+def inspect_db_file(path: str) -> dict:
+    """Tiklanadigan fayl yaroqli eTaqdimot bazasimi, tekshiradi va qisqacha ma'lumot qaytaradi."""
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("PRAGMA query_only=ON")   # tekshirish paytida fayl o'zgarmasligi uchun
+        if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise ValueError("fayl buzilgan")
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "users" not in tables:
+            raise ValueError("bu eTaqdimot bazasi emas (users jadvali yo'q)")
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
+        if not {"id", "credits"} <= cols:
+            raise ValueError("users jadvali noto'g'ri")
+        cnt = lambda t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] if t in tables else 0
+        return {"users": cnt("users"), "slides": cnt("slides_log"), "promos": cnt("promos"),
+                "templates": cnt("custom_templates"),
+                "credits": conn.execute("SELECT COALESCE(SUM(credits), 0) FROM users").fetchone()[0]}
+    finally:
+        conn.close()
+
+
+def apply_restore(path: str) -> str:
+    """Hozirgi bazani fayldagi baza bilan almashtiradi. Oldin hozirgisining nusxasini saqlaydi (qaytaradi)."""
+    safety = f"before_restore_{uuid.uuid4().hex[:8]}.db"
+    make_db_snapshot(safety)
+    src = sqlite3.connect(path)
+    try:
+        with db_lock:
+            _db.commit()
+            src.backup(_db, progress=_backup_guard())
+            try:
+                _db.execute("PRAGMA journal_mode=WAL")
+            except Exception:
+                pass
+            ensure_schema()
+    finally:
+        src.close()
+    _mode_cache.update(v=None, t=0.0)
+    _promo_fails.clear()
+    reload_templates()
+    return safety
+
+
+def purge_restore():
+    now = time.time()
+    for uid in [u for u, p in pending_restore.items() if now - p["ts"] > RESTORE_TTL]:
+        p = pending_restore.pop(uid, None)
+        if p:
+            _remove_db(p["path"])
+
+
+def begin_restore(message, file_id: str, size: int):
+    uid, chat_id = message.from_user.id, message.chat.id
+    if size and size > 20 * MB:
+        bot.reply_to(message, "❌ Telegram bot 20 MB dan katta faylni yuklab ola olmaydi. Faylni ZIP qilib yuboring.")
+        return
+    wait = bot.reply_to(message, "⏳ Fayl tekshirilmoqda...")
+    path = None
+    try:
+        data = bot.download_file(bot.get_file(file_id).file_path)
+        path = prepare_restore_file(data)
+        info = inspect_db_file(path)
+    except Exception as e:
+        _remove_db(path)
+        reason = str(e) if isinstance(e, ValueError) else "fayl SQLite bazasi emas yoki buzilgan"
+        print("Tiklash fayli rad etildi:", safe_err(e, 150))
+        try:
+            bot.edit_message_text(f"❌ Tiklab bo'lmaydi: {reason}.", chat_id, wait.message_id)
+        except Exception:
+            bot.send_message(chat_id, f"❌ Tiklab bo'lmaydi: {reason}.")
+        return
+    old = pending_restore.pop(uid, None)
+    if old:
+        _remove_db(old["path"])
+    pending_restore[uid] = {"path": path, "ts": time.time()}
+    cur = stats_summary()
+    B = telebot.types.InlineKeyboardButton
+    kb = telebot.types.InlineKeyboardMarkup()
+    kb.row(B("✅ Tiklash", callback_data="rst:yes"), B("❌ Bekor qilish", callback_data="rst:no"))
+    text = ("⚠️ Bazani tiklaymizmi?\n\n"
+            f"📂 Fayldagi baza: {info['users']} foydalanuvchi · {info['slides']} slayd · "
+            f"{info['credits']} kredit · {info['promos']} promokod · {info['templates']} ta o'z shabloni\n"
+            f"🗄 Hozirgi baza: {cur['total']} foydalanuvchi · {cur['slides_total']} slayd · {cur['credits']} kredit\n\n"
+            "Hozirgi baza fayldagisi bilan ALMASHTIRILADI. Xavfsizlik uchun hozirgisining nusxasini ham yuboraman.")
+    try:
+        bot.edit_message_text(text, chat_id, wait.message_id, reply_markup=kb)
+    except Exception:
+        bot.send_message(chat_id, text, reply_markup=kb)
+
+
 def run_bot():
     sys.stdout.reconfigure(line_buffering=True)
     if not bot:
@@ -3741,6 +4040,8 @@ def run_bot():
         telebot.types.BotCommand("ban", "Bloklash"),
         telebot.types.BotCommand("addtemplate", "Shablon qo'shish"),
         telebot.types.BotCommand("deltemplate", "Shablon o'chirish"),
+        telebot.types.BotCommand("backup", "Baza zaxirasi"),
+        telebot.types.BotCommand("restore", "Zaxirani tiklash"),
         telebot.types.BotCommand("help", "Admin buyruqlari"),
     ]
     for admin_id in ADMIN_IDS:
@@ -3755,6 +4056,17 @@ def run_bot():
         print("Eslatma: PIXABAY_API_KEY topilmadi, taqdimotlar rasmsiz chiqadi")
     cleanup_leftovers()
     threading.Thread(target=cleanup_loop, daemon=True).start()
+    if BACKUP_ENABLED and ADMIN_IDS:
+        threading.Thread(target=backup_loop, daemon=True).start()
+        print(f"Zaxira nusxa: har kuni soat {BACKUP_HOUR}:00 da adminlarga yuboriladi (/backup: hozir, /restore: tiklash)")
+        if stats_summary()["total"] == 0:
+            for aid in ADMIN_IDS:
+                try:
+                    bot.send_message(aid, "ℹ️ Bot ishga tushdi, baza bo'sh. Agar oldin foydalanuvchilar bo'lgan bo'lsa "
+                                          "(masalan, server diski tozalangan), oxirgi zaxira faylini shu chatga yuboring "
+                                          "va izohiga /restore deb yozing.")
+                except Exception:
+                    pass
     print(f"AI tartibi: AI_PRIMARY={AI_PRIMARY} (gemini | groq | mix), model: {GEMINI_MODEL}")
     print("Zaxira AI:", [f"{n} ({m})" for n, _b, _k, m in fallback_providers()] or "yo'q (GROQ_API_KEY kiritilmagan)")
     print(f"Yuklama: {BOT_THREADS} ta qabul oqimi, {SLIDE_WORKERS} ta slayd ishchisi, navbat {SLIDE_QUEUE_MAX} gacha, bir so'rov {JOB_TIMEOUT_SEC} soniyagacha")
