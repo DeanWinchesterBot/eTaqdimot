@@ -39,6 +39,11 @@ PEXELS_API_KEY = (os.environ.get("PEXELS_API_KEY") or "").strip()
 PIXABAY_API_KEY = (os.environ.get("PIXABAY_API_KEY") or "").strip()
 IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexels"
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
+MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
+MINIAPP_VERSION = os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
+if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
+    print("OGOHLANTIRISH: MINIAPP_URL https:// bilan boshlanishi kerak. Mini App o'chirildi.")
+    MINIAPP_URL = ""
 
 # ZIP funksiyasi limitlari (admin uchun cheklov yo'q)
 FILE_DAILY_LIMIT = int(os.environ.get("FILE_DAILY_LIMIT", "15"))   # bir kunda yuklash mumkin bo'lgan fayllar
@@ -516,6 +521,8 @@ ADMIN_HELP = (
     "/newpromo <KOD> <kredit> <necha_kishi> — promokod yaratish\n"
     "/promos — promokodlar ro'yxati\n"
     "/ban <id>, /unban <id> — bloklash\n"
+    "/addtemplate — yangi shablon qo'shish (bosqichma-bosqich)\n"
+    "/deltemplate — shablonni o'chirish (o'rnatilganlarini ham)\n"
     "/mode test|live — TEST rejimi (faqat adminlar) yoki LIVE (hamma uchun)\n"
     "/close = /mode test, /open = /mode live\n"
     "/setnews <matn> — yangilikni saqlash (yangi foydalanuvchilarga /start da ko'rsatiladi)\n"
@@ -1207,7 +1214,7 @@ def _tpl(n, name, emoji, dark, accent, bg, text, border, **kw):
     return t
 
 
-TEMPLATES = [
+BUILTIN_TEMPLATES = [
     _tpl(1, "Okean", "🌊", (18, 38, 82), (37, 99, 235), (246, 248, 252), (35, 38, 45), (214, 222, 238)),
     _tpl(2, "Zumrad", "🌿", (6, 62, 54), (16, 160, 120), (244, 251, 248), (30, 44, 40), (205, 230, 220),
          header="band"),
@@ -1238,6 +1245,7 @@ TEMPLATES = [
     _tpl(15, "Minimal", "⬜", (24, 24, 27), (220, 38, 38), (255, 255, 255), (39, 39, 42), (228, 228, 231),
          header="side", title="light", badge="square", font="Arial", ff=1.12),
 ]
+TEMPLATES = list(BUILTIN_TEMPLATES)   # faol shablonlar: reload_templates() admin o'zgarishlariga qarab yangilaydi (joyida)
 TEMPLATE_BY_ID = {t["id"]: t for t in TEMPLATES}
 
 
@@ -1630,7 +1638,9 @@ BTN_A_PROMOS = "🎟 Promokodlar"
 BTN_A_NEWS = "📢 Yangilik"
 BTN_A_MODE = "🔁 Rejim"
 BTN_A_HELP = "❓ Buyruqlar"
-ADMIN_BUTTONS = {BTN_A_STATS, BTN_A_USERS, BTN_A_PROMOS, BTN_A_NEWS, BTN_A_MODE, BTN_A_HELP}
+BTN_A_TPL_ADD = "➕ Shablon qo'shish"
+BTN_A_TPL_DEL = "🗑 Shablon o'chirish"
+ADMIN_BUTTONS = {BTN_A_STATS, BTN_A_USERS, BTN_A_PROMOS, BTN_A_NEWS, BTN_A_MODE, BTN_A_HELP, BTN_A_TPL_ADD, BTN_A_TPL_DEL}
 
 CLOSED_TEXT = "🛠 Bot hozir yangilanmoqda va sinovdan o'tmoqda. Tez orada hammaga ochiladi, biroz kuting!"
 
@@ -1648,14 +1658,28 @@ HELP_TEXT = (
 )
 
 
+def miniapp_url(uid: int) -> str:
+    """Mini App manzili; foydalanuvchining hozirgi shablon raqami ?cur= bilan beriladi."""
+    sep = "&" if "?" in MINIAPP_URL else "?"
+    return f"{MINIAPP_URL}{sep}cur={get_template(uid)}&v={MINIAPP_VERSION}{_miniapp_qs}"
+
+
+def templates_button(uid: int):
+    """MINIAPP_URL bo'lsa tugma Mini App'ni ochadi, bo'lmasa oddiy matnli tugma (rasmli galereya)."""
+    if MINIAPP_URL:
+        return telebot.types.KeyboardButton(BTN_TEMPLATES, web_app=telebot.types.WebAppInfo(url=miniapp_url(uid)))
+    return BTN_TEMPLATES
+
+
 def main_menu_keyboard(uid: int):
     kb = telebot.types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
     if uid in ADMIN_IDS:   # admin: faqat admin tugmalari
         kb.row(BTN_A_STATS, BTN_A_USERS)
         kb.row(BTN_A_PROMOS, BTN_A_NEWS)
         kb.row(BTN_A_MODE, BTN_A_HELP)
+        kb.row(BTN_A_TPL_ADD, BTN_A_TPL_DEL)
         return kb
-    kb.row(BTN_CREATE, BTN_TEMPLATES)
+    kb.row(BTN_CREATE, templates_button(uid))
     kb.row(BTN_BALANCE, BTN_INVITE)
     kb.row(BTN_PROMO, BTN_ZIP)
     kb.row(BTN_NEWS, BTN_HELP)
@@ -1713,6 +1737,171 @@ _sheet_file_id = None
 _single_cache = {}      # tid -> jpeg bytes
 _single_file_ids = {}   # tid -> telegram file_id
 _single_lock = threading.Lock()
+
+
+# ---------------------------------------------------------------- shablonlarni boshqarish (admin qo'shadi va o'chiradi)
+CUSTOM_ID_START = 101   # admin qo'shgan shablonlar raqami 101 dan boshlanadi (o'rnatilganlar: 1-15)
+MAX_CUSTOM_TEMPLATES = int(os.environ.get("MAX_CUSTOM_TEMPLATES", "8"))
+TPL_HEADERS = {"bar": "Yuqori panel", "band": "Panel + qalin chiziq", "pill": "Kapsula",
+               "side": "Yon chiziq", "minimal": "Minimal"}
+TPL_TITLES = {"dark": "To'q fon", "split": "Ikki bo'lak", "light": "Yorug' fon"}
+TPL_CARDS = {"white": "Oq kartalar", "tint": "Rangli kartalar", "outline": "Ramkali kartalar"}
+TPL_BADGES = {"oval": "Doira", "square": "Kvadrat"}
+TPL_FONTS = {"Calibri": 1.0, "Georgia": 1.10, "Arial": 1.12, "Cambria": 1.04}   # shrift: matn kengligi koeffitsiyenti
+
+_db.execute("CREATE TABLE IF NOT EXISTS custom_templates (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)")
+_db.commit()
+_miniapp_qs = ""
+
+
+def lum(c) -> float:
+    return (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255
+
+
+def parse_hex(text):
+    h = (text or "").strip().lstrip("#")
+    if re.fullmatch(r"[0-9a-fA-F]{3}", h):
+        h = "".join(ch * 2 for ch in h)
+    if not re.fullmatch(r"[0-9a-fA-F]{6}", h):
+        return None
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def to_hex(c) -> str:
+    return "%02X%02X%02X" % tuple(int(v) for v in c)
+
+
+def clean_tpl_text(text: str, n: int) -> str:
+    text = re.sub(r"[|~&=#%<>\x00-\x1f]", " ", text or "")
+    return re.sub(r"\s+", " ", text).strip()[:n]
+
+
+def _mix(c1, c2, k):
+    return tuple(int(a + (b - a) * k) for a, b in zip(c1, c2))
+
+
+def derive_palette(dark, accent) -> dict:
+    """Admin faqat 2 ta rang beradi (to'q va urg'u), qolganlari shulardan hosil qilinadi (Mini App ham xuddi shunday)."""
+    return {"bg": lighter(accent, 0.95), "text": _mix(dark, (0, 0, 0), 0.45),
+            "border": lighter(dark, 0.82), "card": (255, 255, 255)}
+
+
+def make_custom_template(tid: int, spec: dict) -> dict:
+    dark, accent = tuple(spec["dark"]), tuple(spec["accent"])
+    p = derive_palette(dark, accent)
+    font = spec.get("font") if spec.get("font") in TPL_FONTS else "Calibri"
+    return _tpl(tid, spec["name"], spec.get("emoji") or "🎨", dark, accent, p["bg"], p["text"], p["border"],
+                card=p["card"], header=spec["header"], title=spec["title"], cardstyle=spec["cardstyle"],
+                badge=spec["badge"], font=font, ff=TPL_FONTS[font], custom=True)
+
+
+def load_hidden_ids() -> set:
+    return {int(x) for x in get_setting("hidden_templates", "").split(",") if x.strip().isdigit()}
+
+
+def _custom_rows():
+    with db_lock:
+        rows = _db.execute("SELECT id, data FROM custom_templates ORDER BY id").fetchall()
+    out = []
+    for tid, data in rows:
+        try:
+            out.append((tid, json.loads(data)))
+        except Exception:
+            print(f"Buzuq shablon yozuvi (id={tid}) o'tkazib yuborildi")
+    return out
+
+
+def _build_miniapp_qs() -> str:
+    """Mini App o'rnatilgan sahifada turgani uchun, o'zgarishlar manzil parametrlari bilan uzatiladi."""
+    qs = ""
+    hidden = sorted(t["id"] for t in BUILTIN_TEMPLATES if t["id"] not in TEMPLATE_BY_ID)
+    if hidden:
+        qs += "&x=" + ",".join(str(i) for i in hidden)
+    entries = ["|".join([str(t["id"]), t["name"], t["emoji"], to_hex(t["dark"]), to_hex(t["accent"]),
+                         t["header"], t["title"], t["cardstyle"], t["badge"], t["font"]])
+               for t in TEMPLATES if t.get("custom")]
+    while entries:   # manzil juda uzun bo'lib ketmasligi uchun
+        c = "&c=" + url_quote("~".join(entries), safe="")
+        if len(qs) + len(c) <= 1500:
+            qs += c
+            break
+        entries.pop()
+    return qs
+
+
+def reload_templates():
+    """Faol shablonlar ro'yxatini (o'rnatilgan - o'chirilgan + admin qo'shgan) bazadan qayta yig'adi."""
+    global _sheet_bytes, _sheet_file_id, _miniapp_qs
+    hidden = load_hidden_ids()
+    items = [t for t in BUILTIN_TEMPLATES if t["id"] not in hidden]
+    for tid, spec in _custom_rows():
+        try:
+            items.append(make_custom_template(tid, spec))
+        except Exception as e:
+            print(f"Shablon (id={tid}) yaratib bo'lmadi:", safe_err(e, 100))
+    if not items:
+        items = list(BUILTIN_TEMPLATES)
+    TEMPLATES[:] = items
+    TEMPLATE_BY_ID.clear()
+    TEMPLATE_BY_ID.update({t["id"]: t for t in items})
+    _sheet_bytes = None
+    _sheet_file_id = None
+    _single_cache.clear()
+    _single_file_ids.clear()
+    _miniapp_qs = _build_miniapp_qs()
+
+
+def custom_count() -> int:
+    return sum(1 for t in TEMPLATES if t.get("custom"))
+
+
+def first_tpl_id(pref: int = 0) -> int:
+    return pref if pref in TEMPLATE_BY_ID else TEMPLATES[0]["id"]
+
+
+def tpl_pos(tid: int) -> int:
+    for i, t in enumerate(TEMPLATES, 1):
+        if t["id"] == tid:
+            return i
+    return 0
+
+
+def add_custom_template(spec: dict) -> int:
+    with db_lock:
+        row = _db.execute("SELECT seq FROM sqlite_sequence WHERE name='custom_templates'").fetchone()
+        tid = max(CUSTOM_ID_START, (row[0] if row else 0) + 1)   # o'chirilgan raqamlar qayta ishlatilmaydi
+        _db.execute("INSERT INTO custom_templates (id, data) VALUES (?, ?)", (tid, json.dumps(spec, ensure_ascii=False)))
+        _db.commit()
+    reload_templates()
+    return tid
+
+
+def delete_template(tid: int) -> str:
+    """Qaytaradi: 'ok' | 'last' (oxirgi shablonni o'chirib bo'lmaydi) | 'none' (topilmadi)."""
+    if tid not in TEMPLATE_BY_ID:
+        return "none"
+    if len(TEMPLATES) <= 1:
+        return "last"
+    if tid >= CUSTOM_ID_START:
+        with db_lock:
+            _db.execute("DELETE FROM custom_templates WHERE id=?", (tid,))
+            _db.commit()
+    else:
+        hidden = load_hidden_ids() | {tid}
+        set_setting("hidden_templates", ",".join(str(i) for i in sorted(hidden)))
+    with db_lock:   # shu shablonni tanlagan foydalanuvchilar tasodifiyga o'tadi
+        _db.execute("UPDATE users SET template=0 WHERE template=?", (tid,))
+        _db.commit()
+    reload_templates()
+    return "ok"
+
+
+def restore_default_templates():
+    set_setting("hidden_templates", "")
+    reload_templates()
+
+
+reload_templates()
 
 
 def _font_for_preview(size):
@@ -1816,16 +2005,15 @@ def build_template_sheet() -> bytes:
         y = pad + r * (ch + label_h + pad)
         sheet.paste(_thumb(t, "content", cw), (x, y + label_h))
         sheet.paste(_thumb(t, "title", cw), (x + cw + 6, y + label_h))
-        d.text((x, y + 4), f"{t['id']}. {t['name']}", fill=(20, 24, 40), font=font)
+        d.text((x, y + 4), f"{i + 1}. {t['name']}", fill=(20, 24, 40), font=font)
     buf = io.BytesIO()
     sheet.save(buf, "JPEG", quality=85)
     return buf.getvalue()
 
 
-def build_single_template_preview(tid: int) -> bytes:
+def render_single_preview(t) -> bytes:
     """Bitta shablon: tepada oddiy slayd, pastda titul slayd (telefonda katta ko'rinadi)."""
     from PIL import Image
-    t = TEMPLATE_BY_ID[tid]
     w = 760
     a, b = _thumb(t, "content", w), _thumb(t, "title", w)
     gap = 10
@@ -1837,24 +2025,29 @@ def build_single_template_preview(tid: int) -> bytes:
     return buf.getvalue()
 
 
+def build_single_template_preview(tid: int) -> bytes:
+    return render_single_preview(TEMPLATE_BY_ID[tid])
+
+
 def template_keyboard(uid: int):
     cur = get_template(uid)
     kb = telebot.types.InlineKeyboardMarkup(row_width=5)
     kb.add(*[telebot.types.InlineKeyboardButton(
-        ("✅" if t["id"] == cur else t["emoji"]) + str(t["id"]), callback_data=f"tpl:{t['id']}") for t in TEMPLATES])
-    kb.add(telebot.types.InlineKeyboardButton("🔍 Shablonlarni alohida ko'rish", callback_data=f"tplview:{cur or 1}"))
+        ("✅" if t["id"] == cur else t["emoji"]) + str(i), callback_data=f"tpl:{t['id']}") for i, t in enumerate(TEMPLATES, 1)])
+    kb.add(telebot.types.InlineKeyboardButton("🔍 Shablonlarni alohida ko'rish", callback_data=f"tplview:{first_tpl_id(cur)}"))
     kb.add(telebot.types.InlineKeyboardButton(("✅ " if cur == 0 else "") + "🎲 Tasodifiy (har safar boshqa)", callback_data="tpl:0"))
     return kb
 
 
 def single_template_keyboard(tid: int, uid: int):
     cur = get_template(uid)
-    n = len(TEMPLATES)
-    prev_id = n if tid == 1 else tid - 1
-    next_id = 1 if tid == n else tid + 1
+    ids = [t["id"] for t in TEMPLATES]
+    n = len(ids)
+    i = ids.index(tid) if tid in ids else 0
+    prev_id, next_id = ids[(i - 1) % n], ids[(i + 1) % n]
     kb = telebot.types.InlineKeyboardMarkup()
     kb.row(telebot.types.InlineKeyboardButton("⬅️", callback_data=f"tplview:{prev_id}"),
-           telebot.types.InlineKeyboardButton(f"{tid}/{n}", callback_data="noop"),
+           telebot.types.InlineKeyboardButton(f"{i + 1}/{n}", callback_data="noop"),
            telebot.types.InlineKeyboardButton("➡️", callback_data=f"tplview:{next_id}"))
     kb.row(telebot.types.InlineKeyboardButton("✅ Tanlangan" if cur == tid else "✅ Shuni tanlash", callback_data=f"tplpick:{tid}"))
     kb.row(telebot.types.InlineKeyboardButton("📋 Hammasi bir rasmda", callback_data="tplall"))
@@ -1874,7 +2067,7 @@ def template_caption(uid: int) -> str:
 def single_caption(tid: int, uid: int) -> str:
     t = TEMPLATE_BY_ID[tid]
     mark = "  ✅ Tanlangan" if get_template(uid) == tid else ""
-    return f"{t['emoji']} {tid}/{len(TEMPLATES)} · {t['name']}{mark}\n\nTepada: oddiy slayd, pastda: titul slayd."
+    return f"{t['emoji']} {tpl_pos(tid)}/{len(TEMPLATES)} · {t['name']}{mark}\n\nTepada: oddiy slayd, pastda: titul slayd."
 
 
 def send_all_templates(chat_id: int, uid: int):
@@ -2368,7 +2561,7 @@ if bot:
     @bot.message_handler(
         func=lambda m: _from_id(m) is not None and _from_id(m) not in ADMIN_IDS and is_closed(),
         content_types=["text", "photo", "document", "video", "audio", "voice", "sticker", "video_note", "animation",
-                       "contact", "location"],
+                       "contact", "location", "web_app_data"],
     )
     def closed_gate(message):
         uid = message.from_user.id
@@ -2495,8 +2688,13 @@ if bot:
     def cmd_template(message):
         if not guard(message) or not flood_ok(message.from_user.id):
             return
-        cancel_wait(message.from_user.id)
-        send_all_templates(message.chat.id, message.from_user.id)
+        uid = message.from_user.id
+        cancel_wait(uid)
+        if MINIAPP_URL:   # eski klaviatura yoki /shablon: yangi klaviatura bilan Mini App tugmasini ko'rsatamiz
+            bot.reply_to(message, "🎨 Shablonlarni ko'rish va tanlash uchun pastdagi «🎨 Shablonlar» tugmasini bosing 👇",
+                         reply_markup=main_menu_keyboard(uid))
+            return
+        send_all_templates(message.chat.id, uid)
 
     def ask_promo(chat_id: int, uid: int):
         d = get_draft(uid)
@@ -2591,7 +2789,11 @@ if bot:
         elif action == "promo":
             ask_promo(chat_id, uid)
         elif action == "tpl":
-            send_all_templates(chat_id, uid)
+            if MINIAPP_URL:
+                bot.send_message(chat_id, "🎨 Shablonlarni ko'rish va tanlash uchun pastdagi «🎨 Shablonlar» tugmasini bosing 👇",
+                                 reply_markup=main_menu_keyboard(uid))
+            else:
+                send_all_templates(chat_id, uid)
 
     @bot.callback_query_handler(func=lambda c: c.data == "noop")
     def cb_noop(call):
@@ -2750,7 +2952,7 @@ if bot:
             ack(call)
         elif action == "tpl":
             ack(call)
-            send_single_template(chat_id, uid, get_template(uid) or 1)
+            send_single_template(chat_id, uid, first_tpl_id(get_template(uid)))
         elif action == "cancel":
             clear_draft(uid)
             delete_quietly(chat_id, d.get("prompt_msg_id"))
@@ -2789,6 +2991,10 @@ if bot:
                              else "Yangilik yo'q.\nQo'shish: /setnews matn", reply_markup=kb)
         elif text == BTN_A_MODE:
             bot.send_message(chat_id, admin_panel_text(), parse_mode="HTML", reply_markup=admin_keyboard())
+        elif text == BTN_A_TPL_ADD:
+            wizard_start(chat_id, message.from_user.id)
+        elif text == BTN_A_TPL_DEL:
+            send_delete_menu(chat_id, message.from_user.id)
         elif text == BTN_A_HELP:
             bot.send_message(chat_id, ADMIN_HELP, reply_markup=kb)
 
@@ -2820,6 +3026,130 @@ if bot:
                 pass
         elif action == "help":
             bot.send_message(chat_id, ADMIN_HELP)
+
+
+    # ------------------------------------------------ admin: shablon qo'shish va o'chirish
+    @bot.message_handler(commands=["addtemplate", "newtemplate"])
+    def cmd_addtemplate(message):
+        if is_admin_msg(message):
+            wizard_start(message.chat.id, message.from_user.id)
+
+    @bot.message_handler(commands=["deltemplate", "removetemplate"])
+    def cmd_deltemplate(message):
+        if is_admin_msg(message):
+            send_delete_menu(message.chat.id, message.from_user.id)
+
+    @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("twz:"))
+    def cb_twz(call):
+        uid = call.from_user.id
+        if uid not in ADMIN_IDS:
+            return ack(call)
+        chat_id = call.message.chat.id
+        d = get_draft(uid)
+        if not d or not d.get("wizard"):
+            ack(call, "Bu oyna eskirgan. /addtemplate bilan qaytadan boshlang.", alert=True)
+            delete_quietly(chat_id, call.message.message_id)
+            return
+        parts = call.data.split(":")
+        action, val = parts[1], (parts[2] if len(parts) > 2 else "")
+        stage, tpl = d["stage"], d["tpl"]
+        ack(call)
+        note = ""
+        if action == "cancel":
+            delete_quietly(chat_id, d.get("wiz_msg"))
+            clear_draft(uid)
+            bot.send_message(chat_id, "❌ Shablon qo'shish bekor qilindi.", reply_markup=main_menu_keyboard(uid))
+            return
+        if action == "restart":
+            d.update(stage="name", tpl={}, step="tpl_text")
+            d.pop("await_hex", None)
+        elif action == "back":
+            idx = max(0, WIZ_STAGES.index(stage) - 1)
+            d["stage"] = WIZ_STAGES[idx]
+            d["step"] = "tpl_text" if d["stage"] in ("name", "emoji") else None
+            d.pop("await_hex", None)
+        elif action == "save":
+            if stage != "confirm":
+                return
+            if custom_count() >= MAX_CUSTOM_TEMPLATES:
+                note = f"⚠️ Limitga yetdi ({MAX_CUSTOM_TEMPLATES} ta). Avval bittasini o'chiring."
+            elif any(t["name"].lower() == tpl["name"].lower() for t in TEMPLATES):
+                note = "⚠️ Bunday nomli shablon allaqachon bor."
+            else:
+                spec = {k: (list(v) if isinstance(v, tuple) else v) for k, v in tpl.items()}
+                tid = add_custom_template(spec)
+                delete_quietly(chat_id, d.get("wiz_msg"))
+                clear_draft(uid)
+                t = TEMPLATE_BY_ID[tid]
+                bot.send_message(chat_id, f"✅ Shablon qo'shildi: {t['emoji']} {t['name']}\n"
+                                          f"Hozir jami {len(TEMPLATES)} ta shablon bor. Foydalanuvchilar uni darhol ko'radi.",
+                                 reply_markup=main_menu_keyboard(uid))
+                return
+        elif action == stage:   # joriy bosqichning tugmasi
+            if stage == "emoji" and val == "skip":
+                tpl["emoji"] = "🎨"
+                wizard_advance(d)
+            elif stage in ("dark", "accent"):
+                if val == "hex":
+                    d["step"], d["await_hex"] = "tpl_text", True
+                    note = "HEX kod yozib yuboring (masalan: #1E3A8A)."
+                else:
+                    c = parse_hex(val)
+                    note = wizard_color_error(stage, c)
+                    if not note:
+                        tpl[stage] = c
+                        wizard_advance(d)
+            elif stage in WIZ_OPTIONS and val in WIZ_OPTIONS[stage]:
+                tpl[stage] = val
+                wizard_advance(d)
+        set_draft(uid, d)
+        wizard_render(uid, note)
+
+    @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("tdel:"))
+    def cb_tdel(call):
+        uid = call.from_user.id
+        if uid not in ADMIN_IDS:
+            return ack(call)
+        chat_id, mid = call.message.chat.id, call.message.message_id
+        parts = call.data.split(":")
+        action = parts[1]
+        if action == "close":
+            ack(call)
+            delete_quietly(chat_id, mid)
+        elif action == "restore":
+            restore_default_templates()
+            ack(call, "Qaytarildi")
+            send_delete_menu(chat_id, uid, "♻️ Standart shablonlar qaytarildi.", edit_msg_id=mid)
+        elif action == "no":
+            ack(call)
+            send_delete_menu(chat_id, uid, edit_msg_id=mid)
+        elif action == "yes" and len(parts) > 2 and parts[2].isdigit():
+            tid = int(parts[2])
+            name = TEMPLATE_BY_ID[tid]["name"] if tid in TEMPLATE_BY_ID else ""
+            res = delete_template(tid)
+            if res == "last":
+                ack(call, "Oxirgi shablonni o'chirib bo'lmaydi", alert=True)
+                return
+            ack(call, "O'chirildi" if res == "ok" else "Topilmadi")
+            send_delete_menu(chat_id, uid, f"✅ «{name}» o'chirildi." if res == "ok" else "Shablon topilmadi.", edit_msg_id=mid)
+        elif action.isdigit():
+            tid = int(action)
+            if tid not in TEMPLATE_BY_ID:
+                ack(call, "Topilmadi")
+                send_delete_menu(chat_id, uid, edit_msg_id=mid)
+                return
+            ack(call)
+            B = telebot.types.InlineKeyboardButton
+            kb = telebot.types.InlineKeyboardMarkup()
+            kb.row(B("🗑 Ha, o'chirish", callback_data=f"tdel:yes:{tid}"), B("↩️ Yo'q", callback_data="tdel:no"))
+            t = TEMPLATE_BY_ID[tid]
+            extra = "" if t.get("custom") else "\n(O'rnatilgan shablon: keyinroq «Standartlarni qaytarish» bilan tiklash mumkin.)"
+            try:
+                bot.edit_message_text(f"«{t['emoji']} {t['name']}» shablonini o'chiraymi?{extra}", chat_id, mid, reply_markup=kb)
+            except Exception:
+                pass
+        else:
+            ack(call)
 
     @bot.message_handler(commands=["stats", "statistika"])
     def cmd_stats(message):
@@ -3114,6 +3444,31 @@ if bot:
             if not committed:
                 release_space(uid, est)
 
+    # ------------------------------------------------ Mini App: shablon tanlovi (tg.sendData orqali keladi)
+    @bot.message_handler(content_types=["web_app_data"])
+    def handle_webapp_data(message):
+        if not is_private(message):
+            return
+        uid = message.from_user.id
+        if not guard(message) or not flood_ok(uid):
+            return
+        raw = getattr(getattr(message, "web_app_data", None), "data", "") or ""
+        try:
+            if len(raw) > 200:
+                raise ValueError("juda uzun")
+            tid = int(json.loads(raw)["t"])
+            if tid != 0 and tid not in TEMPLATE_BY_ID:
+                raise ValueError("noma'lum shablon")
+        except Exception:
+            bot.reply_to(message, "❌ Tanlovni o'qib bo'lmadi. Shablonlar oynasini qayta oching.",
+                         reply_markup=main_menu_keyboard(uid))
+            return
+        set_template(uid, tid)
+        refresh_panel(uid)
+        name = TEMPLATE_BY_ID[tid]["name"] if tid else "Tasodifiy (har safar boshqa)"
+        # klaviatura qayta yuboriladi: Mini App tugmasi yangi tanlovni (?cur=) biladigan bo'ladi
+        bot.reply_to(message, f"✅ Shablon tanlandi: {name}", reply_markup=main_menu_keyboard(uid))
+
     # ------------------------------------------------ oddiy matn: kutilayotgan javob yoki yangi mavzu
     @bot.message_handler(content_types=["text"])
     def handle_text(message):
@@ -3130,6 +3485,13 @@ if bot:
         if text.startswith("/"):
             cancel_wait(uid)
             bot.reply_to(message, "Noma'lum buyruq. Yordam: /help", reply_markup=main_menu_keyboard(uid))
+            return
+
+        if d and d.get("wizard"):   # admin shablon qo'shyapti
+            if uid in ADMIN_IDS and d.get("step") == "tpl_text":
+                wizard_text_input(uid, chat_id, message, text)
+            else:
+                bot.reply_to(message, "Pastdagi tugmalardan birini tanlang yoki /cancel bosing.")
             return
 
         step = d.get("step") if d else None
@@ -3176,6 +3538,171 @@ if bot:
         draft["panel_msg_id"] = sent.message_id
 
 
+
+# ---------------------------------------------------------------- admin: shablon qo'shish (bosqichma-bosqich) va o'chirish
+WIZ_STAGES = ["name", "emoji", "dark", "accent", "header", "title", "cardstyle", "badge", "font", "confirm"]
+WIZ_OPTIONS = {"header": TPL_HEADERS, "title": TPL_TITLES, "cardstyle": TPL_CARDS, "badge": TPL_BADGES,
+               "font": {f: f for f in TPL_FONTS}}
+DARK_PRESETS = [("🔵 Ko'k", "1E3A8A"), ("🟢 Yashil", "065F46"), ("🟣 Binafsha", "4C1D95"), ("🔴 Bordo", "7F1D1D"),
+                ("🟤 Jigarrang", "44322A"), ("⚫ Qora", "18181B"), ("🟠 Zang", "7C2D12"), ("🩵 Dengiz", "0C4A6E")]
+ACCENT_PRESETS = [("🔵 Ko'k", "2563EB"), ("🟢 Yashil", "10B981"), ("🟣 Binafsha", "7C3AED"), ("🔴 Qizil", "EF4444"),
+                  ("🟡 Sariq", "F59E0B"), ("🌸 Pushti", "EC4899"), ("🩵 Firuza", "14B8A6"), ("🟠 To'q sariq", "F97316")]
+WIZ_TITLES = {
+    "name": "Shablon nomini yozing (masalan: Dengiz). Eng ko'pi 20 belgi.",
+    "emoji": "Shablon uchun emoji yuboring (masalan: 🌊) yoki ⏭ tugmasini bosing.",
+    "dark": "Asosiy (to'q) rangni tanlang. Sarlavha paneli va matn shu rangda bo'ladi.",
+    "accent": "Urg'u rangini tanlang. Raqam belgilari va chiziqlar shu rangda bo'ladi.",
+    "header": "Slayd sarlavhasi uslubini tanlang:",
+    "title": "Titul slayd uslubini tanlang:",
+    "cardstyle": "Punktlar kartasi uslubini tanlang:",
+    "badge": "Raqam belgisi shaklini tanlang:",
+    "font": "Shriftni tanlang:",
+}
+
+
+def wizard_candidate(tpl: dict) -> dict:
+    return make_custom_template(0, tpl)
+
+
+def wizard_prompt_text(stage: str, tpl: dict, note: str = "") -> str:
+    head = f"{note}\n\n" if note else ""
+    if stage == "confirm":
+        return (head + "✅ Shablon tayyor, ko'rinishi yuqorida (tepada oddiy slayd, pastda titul).\n\n"
+                f"{tpl['emoji']} {tpl['name']}\n"
+                f"Ranglar: #{to_hex(tpl['dark'])} / #{to_hex(tpl['accent'])}\n"
+                f"Sarlavha: {TPL_HEADERS[tpl['header']]} · Titul: {TPL_TITLES[tpl['title']]}\n"
+                f"Kartalar: {TPL_CARDS[tpl['cardstyle']]} · Belgi: {TPL_BADGES[tpl['badge']]} · Shrift: {tpl['font']}\n\n"
+                "Saqlaymizmi?")
+    n = WIZ_STAGES.index(stage) + 1
+    return head + f"➕ Yangi shablon ({n}/{len(WIZ_STAGES) - 1})\n\n{WIZ_TITLES[stage]}"
+
+
+def wizard_keyboard(stage: str):
+    B = telebot.types.InlineKeyboardButton
+    kb = telebot.types.InlineKeyboardMarkup(row_width=2)
+    if stage == "emoji":
+        kb.row(B("⏭ Standart 🎨", callback_data="twz:emoji:skip"))
+    elif stage in ("dark", "accent"):
+        presets = DARK_PRESETS if stage == "dark" else ACCENT_PRESETS
+        kb.add(*[B(label, callback_data=f"twz:{stage}:{hx}") for label, hx in presets])
+        kb.row(B("✍️ HEX kod yozaman", callback_data=f"twz:{stage}:hex"))
+    elif stage in WIZ_OPTIONS:
+        kb.add(*[B(label, callback_data=f"twz:{stage}:{key}") for key, label in WIZ_OPTIONS[stage].items()])
+    elif stage == "confirm":
+        kb.row(B("💾 Saqlash", callback_data="twz:save"), B("🔁 Qaytadan", callback_data="twz:restart"))
+    nav = []
+    if stage != "name":
+        nav.append(B("↩️ Orqaga", callback_data="twz:back"))
+    nav.append(B("❌ Bekor qilish", callback_data="twz:cancel"))
+    kb.row(*nav)
+    return kb
+
+
+def wizard_render(uid: int, note: str = ""):
+    d = get_draft(uid)
+    if not d or not d.get("wizard"):
+        return
+    chat_id, stage, tpl = d["chat_id"], d["stage"], d["tpl"]
+    kind = "photo" if stage == "confirm" else "text"
+    text, kb = wizard_prompt_text(stage, tpl, note), wizard_keyboard(stage)
+    old = d.get("wiz_msg")
+    if kind == "text" and d.get("wiz_kind") == "text" and old:
+        try:
+            bot.edit_message_text(text, chat_id, old, reply_markup=kb)
+            return
+        except Exception as e:
+            if "not modified" in str(e):
+                return
+    delete_quietly(chat_id, old)
+    if kind == "photo":
+        sent = bot.send_photo(chat_id, io.BytesIO(render_single_preview(wizard_candidate(tpl))), caption=text, reply_markup=kb)
+    else:
+        sent = bot.send_message(chat_id, text, reply_markup=kb)
+    d["wiz_msg"], d["wiz_kind"] = sent.message_id, kind
+
+
+def wizard_start(chat_id: int, uid: int):
+    old = get_draft(uid)
+    if old and old.get("wizard"):
+        delete_quietly(chat_id, old.get("wiz_msg"))
+    if custom_count() >= MAX_CUSTOM_TEMPLATES:
+        bot.send_message(chat_id, f"⚠️ Qo'shilgan shablonlar limitga yetdi ({MAX_CUSTOM_TEMPLATES} ta). "
+                                  "Avval bittasini o'chiring: /deltemplate", reply_markup=main_menu_keyboard(uid))
+        return
+    set_draft(uid, {"wizard": True, "stage": "name", "tpl": {}, "chat_id": chat_id, "step": "tpl_text"})
+    wizard_render(uid)
+
+
+def wizard_advance(d: dict):
+    d["stage"] = WIZ_STAGES[WIZ_STAGES.index(d["stage"]) + 1]
+    d["step"] = "tpl_text" if d["stage"] in ("name", "emoji") else None
+    d.pop("await_hex", None)
+
+
+def wizard_color_error(stage: str, c):
+    if c is None:
+        return "⚠️ HEX kod noto'g'ri. Masalan: #1E3A8A"
+    if stage == "dark" and lum(c) > 0.5:
+        return "⚠️ Bu rang juda och: sarlavhada oq matn ko'rinmay qoladi. To'qroq rang tanlang."
+    if stage == "accent" and lum(c) > 0.8:
+        return "⚠️ Bu rang juda och: belgilar ko'rinmay qoladi. To'qroq rang tanlang."
+    return ""
+
+
+def wizard_text_input(uid: int, chat_id: int, message, text: str):
+    d = get_draft(uid)
+    stage, tpl = d["stage"], d["tpl"]
+    delete_quietly(chat_id, message.message_id)
+    note = ""
+    if stage == "name":
+        name = clean_tpl_text(text, 20)
+        if len(name) < 2:
+            note = "⚠️ Nom juda qisqa (kamida 2 belgi)."
+        elif any(t["name"].lower() == name.lower() for t in TEMPLATES):
+            note = "⚠️ Bunday nomli shablon bor. Boshqa nom yozing."
+        else:
+            tpl["name"] = name
+            wizard_advance(d)
+    elif stage == "emoji":
+        e = (text or "").strip()
+        if not e or len(e) > 8 or re.search(r"[A-Za-z0-9]", e) or re.search(r"[|~&=#%<>]", e):
+            note = "⚠️ Faqat emoji yuboring (masalan: 🌊) yoki ⏭ tugmasini bosing."
+        else:
+            tpl["emoji"] = e
+            wizard_advance(d)
+    elif stage in ("dark", "accent") and d.get("await_hex"):
+        c = parse_hex(text)
+        note = wizard_color_error(stage, c)
+        if not note:
+            tpl[stage] = c
+            wizard_advance(d)
+    else:
+        note = "Pastdagi tugmalardan birini tanlang."
+    set_draft(uid, d)
+    wizard_render(uid, note)
+
+
+def send_delete_menu(chat_id: int, uid: int, note: str = "", edit_msg_id=None):
+    B = telebot.types.InlineKeyboardButton
+    kb = telebot.types.InlineKeyboardMarkup(row_width=2)
+    kb.add(*[B(f"{t['emoji']} {i}. {t['name']}" + (" ⭐" if t.get("custom") else ""), callback_data=f"tdel:{t['id']}")
+             for i, t in enumerate(TEMPLATES, 1)])
+    if load_hidden_ids():
+        kb.row(B("♻️ Standart shablonlarni qaytarish", callback_data="tdel:restore"))
+    kb.row(B("✖️ Yopish", callback_data="tdel:close"))
+    text = (f"{note}\n\n" if note else "") + (f"🗑 O'chiriladigan shablonni tanlang ({len(TEMPLATES)} ta faol).\n"
+                                              "⭐ = o'zingiz qo'shgan shablon.")
+    if edit_msg_id:
+        try:
+            bot.edit_message_text(text, chat_id, edit_msg_id, reply_markup=kb)
+            return
+        except Exception as e:
+            if "not modified" in str(e):
+                return
+            delete_quietly(chat_id, edit_msg_id)
+    bot.send_message(chat_id, text, reply_markup=kb)
+
+
 def run_bot():
     sys.stdout.reconfigure(line_buffering=True)
     if not bot:
@@ -3212,6 +3739,8 @@ def run_bot():
         telebot.types.BotCommand("setnews", "Yangilik qo'yish"),
         telebot.types.BotCommand("mode", "TEST / LIVE rejimi"),
         telebot.types.BotCommand("ban", "Bloklash"),
+        telebot.types.BotCommand("addtemplate", "Shablon qo'shish"),
+        telebot.types.BotCommand("deltemplate", "Shablon o'chirish"),
         telebot.types.BotCommand("help", "Admin buyruqlari"),
     ]
     for admin_id in ADMIN_IDS:
@@ -3221,6 +3750,7 @@ def run_bot():
             print(f"Admin ({admin_id}) buyruqlarini o'rnatib bo'lmadi:", safe_err(e, 100))
     apply_start_closed()
     print(f"Bot rejimi: {get_mode().upper()} (o'zgartirish: /mode test | /mode live)")
+    print("Mini App (shablonlar):", MINIAPP_URL or "o'chiq (MINIAPP_URL kiritilmagan, oddiy galereya ishlaydi)")
     if not (PEXELS_API_KEY or PIXABAY_API_KEY):
         print("Eslatma: PIXABAY_API_KEY topilmadi, taqdimotlar rasmsiz chiqadi")
     cleanup_leftovers()
