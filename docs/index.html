@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>eTaqdimot: shablonlar</title>
+<meta name="description" content="eTaqdimot Telegram boti uchun slayd shablonlarini ko'rish va tanlash oynasi (Telegram Mini App).">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #ffffff);
+    --fg: var(--tg-theme-text-color, #14171f);
+    --hint: var(--tg-theme-hint-color, #7a808c);
+    --sec: var(--tg-theme-secondary-bg-color, #f0f2f6);
+    --btn: var(--tg-theme-button-color, #2563eb);
+    --btnfg: var(--tg-theme-button-text-color, #ffffff);
+    --line: rgba(128, 134, 148, 0.28);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: var(--tg-theme-bg-color, #17191f);
+      --fg: var(--tg-theme-text-color, #eef0f4);
+      --hint: var(--tg-theme-hint-color, #9aa1ad);
+      --sec: var(--tg-theme-secondary-bg-color, #22252d);
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  body { padding: 0 12px calc(96px + env(safe-area-inset-bottom, 0px)); }
+  .pv { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 10px 0 8px;
+    border-bottom: 1px solid var(--line); }
+  .pv-frame { border-radius: 12px; overflow: hidden; background: var(--sec); border: 1px solid var(--line); }
+  .pv canvas { display: block; width: 100%; }
+  .pv-random { display: none; align-items: center; justify-content: center; text-align: center;
+    aspect-ratio: 16 / 9; padding: 16px; color: var(--hint); font-size: 15px; line-height: 1.4; }
+  .pv-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+  .pv-name { font-size: 16px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pv-name small { color: var(--hint); font-weight: 400; font-size: 12px; margin-left: 6px; }
+  .tabs { display: inline-flex; background: var(--sec); border-radius: 9px; padding: 2px; flex: none; }
+  .tabs button { border: 0; background: transparent; color: var(--hint); font-size: 13px; padding: 6px 11px;
+    border-radius: 7px; font-family: inherit; }
+  .tabs button.on { background: var(--bg); color: var(--fg); box-shadow: 0 1px 2px rgba(0, 0, 0, .15); }
+  h1 { font-size: 15px; font-weight: 600; margin: 14px 2px 10px; color: var(--hint); }
+  .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  @media (min-width: 520px) { .grid { grid-template-columns: repeat(3, 1fr); } }
+  .card { position: relative; border: 2px solid transparent; background: var(--sec); border-radius: 12px;
+    padding: 6px 6px 8px; text-align: left; color: var(--fg); font-family: inherit; }
+  .card canvas { display: block; width: 100%; border-radius: 7px; border: 1px solid var(--line); }
+  .card .lbl { display: block; font-size: 13px; margin: 7px 2px 0; font-weight: 500;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card.sel { border-color: var(--btn); }
+  .card .cur { position: absolute; top: 10px; right: 10px; background: var(--btn); color: var(--btnfg);
+    font-size: 11px; padding: 2px 7px; border-radius: 20px; }
+  .card.rand .dice { display: flex; align-items: center; justify-content: center; aspect-ratio: 16 / 9;
+    font-size: 34px; border-radius: 7px; border: 1px dashed var(--line); }
+  #fallback { position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    display: none; border: 0; border-radius: 12px; background: var(--btn); color: var(--btnfg);
+    font-size: 16px; padding: 14px; font-family: inherit; }
+</style>
+</head>
+<body>
+<div class="pv">
+  <div class="pv-frame">
+    <canvas id="pv"></canvas>
+    <div class="pv-random" id="pvRandom">🎲 Tasodifiy: har safar taqdimot uchun boshqa shablon tanlanadi</div>
+  </div>
+  <div class="pv-row">
+    <div class="pv-name" id="pvName"></div>
+    <div class="tabs" id="tabs">
+      <button data-tab="content" class="on">Slayd</button>
+      <button data-tab="title">Titul</button>
+    </div>
+  </div>
+</div>
+<h1>Shablonni tanlang</h1>
+<div class="grid" id="grid"></div>
+<button id="fallback" type="button"></button>
+
+<script>
+/*DRAW_START*/
+const BUILTIN = [{"id": 1, "name": "Okean", "emoji": "🌊", "dark": [18, 38, 82], "accent": [37, 99, 235], "bg": [246, 248, 252], "text": [35, 38, 45], "border": [214, 222, 238], "card": [255, 255, 255], "head": [18, 38, 82], "hl": [18, 38, 82], "header": "bar", "title": "dark", "cardstyle": "white", "badge": "oval", "font": "Calibri"}, {"id": 2, "name": "Zumrad", "emoji": "🌿", "dark": [6, 62, 54], "accent": [16, 160, 120], "bg": [244, 251, 248], "text": [30, 44, 40], "border": [205, 230, 220], "card": [255, 255, 255], "head": [6, 62, 54], "hl": [6, 62, 54], "header": "band", "title": "dark", "cardstyle": "white", "badge": "oval", "font": "Calibri"}, {"id": 3, "name": "Quyosh botishi", "emoji": "🌅", "dark": [74, 30, 62], "accent": [240, 110, 60], "bg": [253, 247, 244], "text": [50, 36, 40], "border": [238, 220, 214], "card": [255, 255, 255], "head": [74, 30, 62], "hl": [74, 30, 62], "header": "pill", "title": "split", "cardstyle": "white", "badge": "oval", "font": "Calibri"}, {"id": 4, "name": "Grafit", "emoji": "⚫", "dark": [30, 34, 44], "accent": [240, 160, 30], "bg": [247, 247, 248], "text": [35, 38, 45], "border": [222, 224, 230], "card": [255, 255, 255], "head": [30, 34, 44], "hl": [30, 34, 44], "header": "bar", "title": "dark", "cardstyle": "outline", "badge": "square", "font": "Calibri"}, {"id": 5, "name": "Binafsha", "emoji": "🔮", "dark": [40, 28, 92], "accent": [124, 58, 237], "bg": [248, 246, 254], "text": [38, 34, 55], "border": [224, 218, 244], "card": [255, 255, 255], "head": [40, 28, 92], "hl": [40, 28, 92], "header": "side", "title": "light", "cardstyle": "tint", "badge": "oval", "font": "Calibri"}, {"id": 6, "name": "Marjon", "emoji": "🧡", "dark": [22, 78, 99], "accent": [255, 107, 107], "bg": [255, 249, 245], "text": [40, 50, 56], "border": [250, 223, 214], "card": [255, 255, 255], "head": [22, 78, 99], "hl": [22, 78, 99], "header": "minimal", "title": "light", "cardstyle": "white", "badge": "oval", "font": "Calibri"}, {"id": 7, "name": "Tong", "emoji": "🌸", "dark": [136, 19, 55], "accent": [244, 63, 94], "bg": [255, 246, 248], "text": [60, 30, 40], "border": [252, 215, 224], "card": [255, 255, 255], "head": [136, 19, 55], "hl": [136, 19, 55], "header": "side", "title": "split", "cardstyle": "tint", "badge": "square", "font": "Calibri"}, {"id": 8, "name": "Osmon", "emoji": "☁️", "dark": [12, 74, 110], "accent": [14, 165, 233], "bg": [240, 249, 255], "text": [30, 50, 65], "border": [200, 230, 246], "card": [255, 255, 255], "head": [12, 74, 110], "hl": [12, 74, 110], "header": "minimal", "title": "light", "cardstyle": "outline", "badge": "oval", "font": "Calibri"}, {"id": 9, "name": "Tabiat", "emoji": "🍃", "dark": [38, 70, 40], "accent": [101, 163, 13], "bg": [250, 248, 238], "text": [40, 48, 35], "border": [221, 226, 200], "card": [255, 255, 255], "head": [38, 70, 40], "hl": [38, 70, 40], "header": "band", "title": "split", "cardstyle": "white", "badge": "oval", "font": "Georgia"}, {"id": 10, "name": "Oltin", "emoji": "🏆", "dark": [20, 20, 24], "accent": [202, 138, 4], "bg": [250, 248, 242], "text": [30, 30, 34], "border": [232, 224, 200], "card": [255, 255, 255], "head": [20, 20, 24], "hl": [20, 20, 24], "header": "pill", "title": "dark", "cardstyle": "outline", "badge": "square", "font": "Georgia"}, {"id": 11, "name": "Klassik", "emoji": "🎓", "dark": [22, 43, 86], "accent": [153, 27, 27], "bg": [255, 255, 255], "text": [30, 30, 40], "border": [210, 214, 224], "card": [255, 255, 255], "head": [22, 43, 86], "hl": [22, 43, 86], "header": "band", "title": "light", "cardstyle": "white", "badge": "oval", "font": "Cambria"}, {"id": 12, "name": "Zamonaviy", "emoji": "💠", "dark": [17, 24, 39], "accent": [13, 148, 136], "bg": [249, 250, 251], "text": [31, 41, 55], "border": [209, 213, 219], "card": [255, 255, 255], "head": [17, 24, 39], "hl": [17, 24, 39], "header": "minimal", "title": "split", "cardstyle": "tint", "badge": "oval", "font": "Arial"}, {"id": 13, "name": "Qahva", "emoji": "☕", "dark": [68, 45, 34], "accent": [180, 110, 60], "bg": [252, 247, 240], "text": [54, 40, 32], "border": [234, 220, 205], "card": [255, 255, 255], "head": [68, 45, 34], "hl": [68, 45, 34], "header": "side", "title": "dark", "cardstyle": "white", "badge": "oval", "font": "Georgia"}, {"id": 14, "name": "Neon", "emoji": "🌌", "dark": [10, 12, 28], "accent": [0, 150, 180], "bg": [18, 20, 38], "text": [226, 232, 240], "border": [50, 56, 96], "card": [30, 34, 62], "head": [255, 255, 255], "hl": [60, 40, 140], "header": "bar", "title": "dark", "cardstyle": "white", "badge": "oval", "font": "Calibri"}, {"id": 15, "name": "Minimal", "emoji": "⬜", "dark": [24, 24, 27], "accent": [220, 38, 38], "bg": [255, 255, 255], "text": [39, 39, 42], "border": [228, 228, 231], "card": [255, 255, 255], "head": [24, 24, 27], "hl": [24, 24, 27], "header": "side", "title": "light", "cardstyle": "white", "badge": "square", "font": "Arial"}];   // o'rnatilgan shablonlar; admin o'zgarishlari manzil parametrlari bilan keladi (?x=o'chirilgan&c=qo'shilgan)
+
+const lighter = (c, k) => c.map(v => Math.floor(v + (255 - v) * k));   // botdagi int() bilan bir xil
+const rgb = c => "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")";
+
+// Admin qo'shgan shablon: faqat 2 ta rang beriladi, qolganlari botdagi bilan bir xil formula bo'yicha hosil qilinadi
+function derive(dark, accent) {
+  const mix = (a, b, k) => a.map((v, i) => Math.floor(v + (b[i] - v) * k));
+  return { bg: lighter(accent, 0.95), text: mix(dark, [0, 0, 0], 0.45), border: lighter(dark, 0.82), card: [255, 255, 255] };
+}
+function hexToRgb(h) { return [0, 2, 4].map(i => parseInt(h.substr(i, 2), 16)); }
+function parseCustom(str) {
+  if (!str) return [];
+  return str.split("~").map(e => {
+    const f = e.split("|");
+    if (f.length < 10 || !/^[0-9a-fA-F]{6}$/.test(f[3]) || !/^[0-9a-fA-F]{6}$/.test(f[4])) return null;
+    const dark = hexToRgb(f[3]), accent = hexToRgb(f[4]), p = derive(dark, accent);
+    return { id: parseInt(f[0], 10), name: f[1], emoji: f[2], dark: dark, accent: accent, bg: p.bg, text: p.text,
+             border: p.border, card: p.card, head: dark, hl: dark, header: f[5], title: f[6],
+             cardstyle: f[7], badge: f[8], font: f[9] };
+  }).filter(t => t && isFinite(t.id));
+}
+
+function roundRectPath(ctx, x, y, w, h, r) {
+  r = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+// Slaydning kichik nusxasini chizadi (botdagi rasm bilan bir xil dizayn). kind: "content" yoki "title"
+function drawSlide(canvas, t, kind) {
+  const w = canvas.clientWidth;
+  if (!w) return;
+  const h = Math.round(w * 7.5 / 13.333);
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  canvas.style.height = h + "px";
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const k = w / 13.333;
+  ctx.fillStyle = rgb(t.bg);
+  ctx.fillRect(0, 0, w, h);
+
+  const box = (x, y, ww, hh, fill, line, r) => {
+    if (r) { roundRectPath(ctx, x * k, y * k, ww * k, hh * k, Math.max(1, r * k)); }
+    else { ctx.beginPath(); ctx.rect(x * k, y * k, ww * k, hh * k); }
+    ctx.fillStyle = rgb(fill);
+    ctx.fill();
+    if (line) { ctx.strokeStyle = rgb(line); ctx.lineWidth = 1; ctx.stroke(); }
+  };
+  const circle = (x, y, d, fill) => {
+    ctx.beginPath();
+    ctx.ellipse((x + d / 2) * k, (y + d / 2) * k, d / 2 * k, d / 2 * k, 0, 0, Math.PI * 2);
+    ctx.fillStyle = rgb(fill);
+    ctx.fill();
+  };
+  const bar = (x, y, ww, color, hh) => box(x, y, ww, hh === undefined ? 0.16 : hh, color, null, 0.06);
+  const white = [255, 255, 255];
+
+  if (kind === "title") {
+    const st = t.title;
+    if (st === "split") {
+      box(0, 0, 9.4, 7.5, t.dark); box(9.4, 0, 3.933, 7.5, t.accent);
+      circle(10.2, 1.0, 4.2, lighter(t.accent, 0.14)); circle(11.5, 4.9, 2.6, lighter(t.accent, 0.28));
+      bar(0.9, 2.4, 6.8, white, 0.55); bar(0.9, 3.3, 5.0, lighter(t.accent, 0.6), 0.3);
+      bar(0.9, 5.4, 3.4, white, 0.22); bar(0.9, 5.85, 5.2, lighter(t.dark, 0.78), 0.16);
+    } else if (st === "light") {
+      circle(10.2, -1.4, 4.6, lighter(t.accent, 0.8)); circle(11.7, 1.6, 2.2, lighter(t.accent, 0.6));
+      box(0, 6.0, 13.333, 1.5, t.dark); box(0, 5.88, 13.333, 0.12, t.accent);
+      bar(1.0, 2.3, 7.5, t.head, 0.55); bar(1.0, 3.2, 5.0, t.accent, 0.3);
+      bar(1.0, 6.25, 3.4, white, 0.22); bar(1.0, 6.7, 5.2, lighter(t.dark, 0.78), 0.16);
+    } else {
+      box(0, 0, 13.333, 7.5, t.dark); box(0, 0, 0.45, 7.5, t.accent);
+      circle(9.6, -1.6, 6.2, lighter(t.dark, 0.08)); circle(11.0, 4.6, 3.6, lighter(t.dark, 0.14));
+      bar(1.2, 2.4, 7.5, white, 0.55); bar(1.2, 3.3, 5.0, lighter(t.accent, 0.6), 0.3);
+      bar(1.2, 5.4, 3.4, white, 0.22); bar(1.2, 5.85, 5.2, lighter(t.dark, 0.78), 0.16);
+    }
+    return;
+  }
+
+  const st = t.header;
+  let tc, tx;
+  if (st === "bar" || st === "band") {
+    box(0, 0, 13.333, 1.3, t.dark); box(0, 1.3, 13.333, st === "bar" ? 0.07 : 0.16, t.accent);
+    tc = white; tx = 0.65;
+  } else if (st === "pill") {
+    box(0.5, 0.3, 12.33, 0.95, t.dark, null, 0.47); tc = white; tx = 0.95;
+  } else if (st === "side") {
+    box(0, 0, 0.28, 7.5, t.accent); box(0.28, 1.25, 13.05, 0.03, t.border); tc = t.head; tx = 0.8;
+  } else {
+    box(0.7, 1.12, 1.4, 0.07, t.accent); tc = t.head; tx = 0.7;
+  }
+  bar(tx, 0.45, 5.0, tc, 0.35);
+  const badgeAt = (x, y, d) => {
+    if (t.badge === "square") box(x, y, d, d, t.accent, null, 0.12); else circle(x, y, d, t.accent);
+  };
+  badgeAt(12.0, st !== "pill" ? 0.3 : 0.42, 0.7);
+  let fill, line;
+  if (t.cardstyle === "tint") { fill = lighter(t.accent, 0.9); line = null; }
+  else if (t.cardstyle === "outline") { fill = t.card; line = t.accent; }
+  else { fill = t.card; line = t.border; }
+  for (let i = 0; i < 3; i++) {
+    const y = 1.75 + i * 1.5;
+    box(0.7, y, 11.95, 1.3, fill, line, 0.15);
+    badgeAt(0.95, y + 0.35, 0.6);
+    bar(1.9, y + 0.3, 3.2, t.head, 0.2);
+    bar(1.9, y + 0.7, 8.4, lighter(t.text, 0.45), 0.14);
+  }
+  box(0.7, 6.4, 11.95, 0.78, t.hl, null, 0.15); box(0.7, 6.4, 0.12, 0.78, t.accent);
+  bar(1.2, 6.7, 6.0, white, 0.16);
+}
+/*DRAW_END*/
+
+(function () {
+  const tg = window.Telegram && window.Telegram.WebApp;
+  if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
+
+  const params = new URLSearchParams(location.search);
+  const hidden = (params.get("x") || "").split(",").filter(Boolean).map(Number);
+  let TEMPLATES = BUILTIN.filter(t => hidden.indexOf(t.id) === -1).concat(parseCustom(params.get("c")));
+  if (!TEMPLATES.length) TEMPLATES = BUILTIN.slice();
+  const posOf = id => TEMPLATES.findIndex(t => t.id === id) + 1;   // ko'rsatiladigan tartib raqami (1, 2, 3 ...)
+  let cur = parseInt(params.get("cur") || "0", 10);
+  if (!(cur === 0 || TEMPLATES.some(t => t.id === cur))) cur = 0;   // 0 = tasodifiy
+  let picked = cur;
+  let view = cur || TEMPLATES[0].id;
+  let tab = "content";
+
+  const byId = id => TEMPLATES.find(t => t.id === id);
+  const $ = id => document.getElementById(id);
+  const pv = $("pv"), pvRandom = $("pvRandom"), pvName = $("pvName"), grid = $("grid"), fallback = $("fallback");
+  const thumbs = {};
+
+  function nameOf(id) { return id === 0 ? "Tasodifiy" : byId(id).name; }
+
+  function renderPreview() {
+    if (picked === 0) {
+      pv.style.display = "none"; pvRandom.style.display = "flex";
+      pvName.innerHTML = "🎲 Tasodifiy";
+    } else {
+      pvRandom.style.display = "none"; pv.style.display = "block";
+      const t = byId(view);
+      drawSlide(pv, t, tab);
+      pvName.innerHTML = "";
+      const label = document.createElement("span");
+      label.textContent = t.emoji + " " + posOf(t.id) + ". " + t.name;
+      const small = document.createElement("small");
+      small.textContent = t.font;
+      pvName.appendChild(label); pvName.appendChild(small);
+    }
+  }
+
+  function markSelected() {
+    document.querySelectorAll(".card").forEach(el => {
+      el.classList.toggle("sel", parseInt(el.dataset.id, 10) === picked);
+    });
+  }
+
+  function updateButton() {
+    const text = picked === cur ? "" : "✅ " + nameOf(picked) + " shablonini tanlash";
+    if (tg && tg.MainButton) {
+      if (text) { tg.MainButton.setText(text); tg.MainButton.show(); } else { tg.MainButton.hide(); }
+    }
+    fallback.textContent = text;
+    fallback.style.display = (!tg && text) ? "block" : "none";
+  }
+
+  function pick(id) {
+    picked = id;
+    if (id !== 0) view = id;
+    renderPreview(); markSelected(); updateButton();
+    try { if (tg && tg.HapticFeedback) tg.HapticFeedback.selectionChanged(); } catch (e) {}
+  }
+
+  function submit() {
+    const payload = JSON.stringify({ t: picked });
+    if (tg && tg.sendData) { tg.sendData(payload); }
+    else { alert("Telegram tashqarisida sinov: " + payload); }
+  }
+
+  function buildGrid() {
+    const rand = document.createElement("button");
+    rand.type = "button"; rand.className = "card rand"; rand.dataset.id = "0";
+    rand.innerHTML = '<div class="dice">🎲</div><span class="lbl">Tasodifiy</span>';
+    if (cur === 0) { const b = document.createElement("span"); b.className = "cur"; b.textContent = "hozirgi"; rand.appendChild(b); }
+    rand.addEventListener("click", () => pick(0));
+    grid.appendChild(rand);
+    TEMPLATES.forEach(t => {
+      const el = document.createElement("button");
+      el.type = "button"; el.className = "card"; el.dataset.id = String(t.id);
+      const cv = document.createElement("canvas");
+      const lbl = document.createElement("span");
+      lbl.className = "lbl"; lbl.textContent = t.emoji + " " + posOf(t.id) + ". " + t.name;
+      el.appendChild(cv); el.appendChild(lbl);
+      if (t.id === cur) { const b = document.createElement("span"); b.className = "cur"; b.textContent = "hozirgi"; el.appendChild(b); }
+      el.addEventListener("click", () => pick(t.id));
+      grid.appendChild(el);
+      thumbs[t.id] = cv;
+    });
+  }
+
+  function drawThumbs() { TEMPLATES.forEach(t => drawSlide(thumbs[t.id], t, "content")); }
+
+  $("tabs").addEventListener("click", e => {
+    const b = e.target.closest("button[data-tab]");
+    if (!b) return;
+    tab = b.dataset.tab;
+    document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b));
+    renderPreview();
+  });
+
+  if (tg && tg.MainButton) tg.MainButton.onClick(submit);
+  fallback.addEventListener("click", submit);
+
+  buildGrid();
+  drawThumbs(); renderPreview(); markSelected(); updateButton();
+  let timer = null;
+  window.addEventListener("resize", () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { drawThumbs(); renderPreview(); }, 120);
+  });
+  if (tg && tg.onEvent) tg.onEvent("viewportChanged", () => { drawThumbs(); renderPreview(); });
+})();
+</script>
+</body>
+</html>
