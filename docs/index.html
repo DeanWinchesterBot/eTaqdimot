@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>eTaqdimot: shablonlar</title>
-<meta name="description" content="eTaqdimot Telegram boti uchun slayd shablonlarini ko'rish va tanlash oynasi (Telegram Mini App).">
+<meta name="description" content="eTaqdimot Telegram boti uchun slayd shablonlarini ko'rish, tanlash va boshqarish oynasi (Telegram Mini App).">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
   :root {
@@ -15,6 +15,7 @@
     --btn: var(--tg-theme-button-color, #2563eb);
     --btnfg: var(--tg-theme-button-text-color, #ffffff);
     --line: rgba(128, 134, 148, 0.28);
+    --err: #d93025;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -22,9 +23,11 @@
       --fg: var(--tg-theme-text-color, #eef0f4);
       --hint: var(--tg-theme-hint-color, #9aa1ad);
       --sec: var(--tg-theme-secondary-bg-color, #22252d);
+      --err: #ff6b61;
     }
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  [hidden] { display: none !important; }
   html, body { margin: 0; background: var(--bg); color: var(--fg);
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
   body { padding: 0 12px calc(96px + env(safe-area-inset-bottom, 0px)); }
@@ -56,33 +59,127 @@
     font-size: 34px; border-radius: 7px; border: 1px dashed var(--line); }
   #fallback { position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px));
     display: none; border: 0; border-radius: 12px; background: var(--btn); color: var(--btnfg);
-    font-size: 16px; padding: 14px; font-family: inherit; }
+    font-size: 16px; padding: 14px; font-family: inherit; z-index: 9; }
+
+  /* admin */
+  .admtabs { display: flex; gap: 6px; margin: 12px 0 4px; }
+  .admtabs button { flex: 1; border: 0; background: var(--sec); color: var(--hint); font-size: 13px; padding: 10px 4px;
+    border-radius: 10px; font-family: inherit; }
+  .admtabs button.on { background: var(--btn); color: var(--btnfg); }
+  .form label { display: block; font-size: 13px; color: var(--hint); margin: 12px 2px 4px; }
+  .form input[type=text], .form input[type=url], .form select { width: 100%; font-size: 16px; padding: 11px 12px;
+    border-radius: 10px; border: 1px solid var(--line); background: var(--sec); color: var(--fg); font-family: inherit; }
+  .form input[type=color] { width: 100%; height: 44px; padding: 2px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--sec); }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .chips button { width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--line); padding: 0; }
+  .note { font-size: 13px; line-height: 1.45; color: var(--hint); margin: 10px 2px; }
+  .err { color: var(--err); font-size: 14px; margin: 10px 2px; min-height: 18px; }
+  .item { display: flex; align-items: center; gap: 10px; padding: 11px 12px; background: var(--sec); border-radius: 10px; margin-top: 8px; }
+  .item input { width: 20px; height: 20px; flex: none; }
+  .item span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
+  .item em { font-style: normal; font-size: 11px; color: var(--hint); flex: none; }
+  .ghost { display: block; width: 100%; margin-top: 14px; border: 1px solid var(--line); background: transparent;
+    color: var(--fg); font-size: 15px; padding: 12px; border-radius: 10px; font-family: inherit; }
+  details { margin: 10px 2px; font-size: 13px; color: var(--hint); line-height: 1.5; }
+  details summary { color: var(--fg); font-size: 14px; padding: 6px 0; }
+  details a { color: var(--btn); }
 </style>
 </head>
 <body>
-<div class="pv">
-  <div class="pv-frame">
-    <canvas id="pv"></canvas>
-    <div class="pv-random" id="pvRandom">🎲 Tasodifiy: har safar taqdimot uchun boshqa shablon tanlanadi</div>
-  </div>
-  <div class="pv-row">
-    <div class="pv-name" id="pvName"></div>
-    <div class="tabs" id="tabs">
-      <button data-tab="content" class="on">Slayd</button>
-      <button data-tab="title">Titul</button>
+
+<div id="pickerView">
+  <div class="pv">
+    <div class="pv-frame">
+      <canvas id="pv"></canvas>
+      <div class="pv-random" id="pvRandom">🎲 Tasodifiy: har safar taqdimot uchun boshqa shablon tanlanadi</div>
+    </div>
+    <div class="pv-row">
+      <div class="pv-name" id="pvName"></div>
+      <div class="tabs" id="tabs">
+        <button data-tab="content" class="on">Slayd</button>
+        <button data-tab="title">Titul</button>
+      </div>
     </div>
   </div>
+  <h1>Shablonni tanlang</h1>
+  <div class="grid" id="grid"></div>
 </div>
-<h1>Shablonni tanlang</h1>
-<div class="grid" id="grid"></div>
+
+<div id="adminView" hidden>
+  <div class="admtabs" id="admTabs">
+    <button data-adm="add" class="on">➕ Qo'shish</button>
+    <button data-adm="net">🌐 Internetdan</button>
+    <button data-adm="del">🗑 O'chirish</button>
+  </div>
+
+  <section id="admAdd" class="form">
+    <div class="pv">
+      <div class="pv-frame"><canvas id="apv"></canvas></div>
+      <div class="pv-row">
+        <div class="pv-name" id="apvName">Yangi shablon</div>
+        <div class="tabs" id="aTabs">
+          <button data-tab="content" class="on">Slayd</button>
+          <button data-tab="title">Titul</button>
+        </div>
+      </div>
+    </div>
+    <label for="fName">Nomi</label>
+    <input type="text" id="fName" maxlength="20" placeholder="Masalan: Dengiz" autocomplete="off">
+    <label for="fEmoji">Emoji</label>
+    <input type="text" id="fEmoji" maxlength="4" value="🎨" autocomplete="off">
+    <div class="row2">
+      <div><label for="fDark">Asosiy (to'q) rang</label><input type="color" id="fDark" value="#1e3a8a"></div>
+      <div><label for="fAccent">Urg'u rangi</label><input type="color" id="fAccent" value="#2563eb"></div>
+    </div>
+    <div class="chips" id="darkChips"></div>
+    <div class="chips" id="accChips"></div>
+    <label for="fHeader">Slayd sarlavhasi uslubi</label><select id="fHeader"></select>
+    <label for="fTitle">Titul slayd uslubi</label><select id="fTitle"></select>
+    <label for="fCardstyle">Punktlar kartasi</label><select id="fCardstyle"></select>
+    <label for="fBadge">Raqam belgisi</label><select id="fBadge"></select>
+    <label for="fFont">Shrift</label><select id="fFont"></select>
+    <div class="err" id="aErr"></div>
+  </section>
+
+  <section id="admNet" class="form" hidden>
+    <p class="note">Tayyor PowerPoint shablonining (<b>.pptx</b> yoki <b>.potx</b>) to'g'ridan-to'g'ri havolasini kiriting. Google Slides'ning «havolasi bor hamma ko'ra oladi» ulashish havolasi ham ishlaydi. Dizayn, ranglar va shriftlar shablonning o'zidan olinadi (rasmlar qo'yilmaydi).</p>
+    <label for="nUrl">Havola</label>
+    <input type="url" id="nUrl" placeholder="https://..." autocomplete="off" inputmode="url">
+    <label for="nName">Nomi (ixtiyoriy)</label>
+    <input type="text" id="nName" maxlength="20" autocomplete="off">
+    <label for="nEmoji">Emoji</label>
+    <input type="text" id="nEmoji" maxlength="4" value="📄" autocomplete="off">
+    <div class="err" id="nErr"></div>
+    <p class="note">Fayl telefoningizda bo'lsa: uni botga yuboring va izohiga <b>/addtemplate Nomi</b> deb yozing.</p>
+    <details>
+      <summary>Shablonni qayerdan olish mumkin?</summary>
+      <div>
+        • <a href="https://create.microsoft.com/en-us/powerpoint-templates" data-ext>Microsoft Create</a>: bepul PowerPoint shablonlari<br>
+        • <a href="https://www.slidescarnival.com" data-ext>SlidesCarnival</a> va <a href="https://slidesgo.com" data-ext>Slidesgo</a>: chiroyli bepul shablonlar (odatda manba ko'rsatish talab qilinadi)<br>
+        • Google Slides'dagi o'z shablonlaringiz<br>
+        Saytlardagi «Download / Yuklab olish» tugmasi odatda sahifaga olib boradi, shuning uchun faylni telefonga yuklab, botga yuborish eng ishonchli yo'l. Foydalanishdan oldin shablon litsenziyasini tekshiring.
+      </div>
+    </details>
+  </section>
+
+  <section id="admDel" class="form" hidden>
+    <p class="note">O'chiriladigan shablonlarni belgilang. O'rnatilgan shablonlar ham o'chadi, keyin «Standartlarni qaytarish» bilan tiklash mumkin.</p>
+    <div id="delList"></div>
+    <button class="ghost" id="btnRestore" type="button" hidden>♻️ Standart shablonlarni qaytarish</button>
+  </section>
+</div>
+
 <button id="fallback" type="button"></button>
 
 <script>
 /*DRAW_START*/
-const BUILTIN = [{"id": 1, "name": "Okean", "emoji": "🌊", "dark": [18, 38, 82], "accent": [37, 99, 235], "bg": [246, 248, 252], "text": [35, 38, 45], "border": [214, 222, 238], "card": [255, 255, 255], "head": [18, 38, 82], "hl": [18, 38, 82], "header": "bar", "title": "dark", "cardstyle": "white", "badge": "oval", "font": "Calibri"}, {"id": 2, "name": "Zumrad", "emoji": "🌿", "dark": [6, 62, 54], "accent": [16, 160, 120], "bg": [244, 251, 248], "text": [30, 44, 40], "border": [205, 230, 220], "card": [255, 255, 255], "head": [6, 62, 54], "hl": [6, 62, 54], "header": "band", "title": "dark", "cardstyle": "white", "badge": "oval", "font": "Calibri"}, {"id": 3, "name": "Quyosh botishi", "emoji": "🌅", "dark": [74, 30, 62], "accent": [240, 110, 60], "bg": [253, 247, 244], "text": [50, 36, 40], "border": [238, 220, 214], "card": [255, 255, 255], "head": [74, 30, 62], "hl": [74, 30, 62], "header": "pill", "title": "split", "cardstyle": "white", "badge": "oval", "font": "Calibri"}, {"id": 4, "name": "Grafit", "emoji": "⚫", "dark": [30, 34, 44], "accent": [240, 160, 30], "bg": [247, 247, 248], "text": [35, 38, 45], "border": [222, 224, 230], "card": [255, 255, 255], "head": [30, 34, 44], "hl": [30, 34, 44], "header": "bar", "title": "dark", "cardstyle": "outline", "badge": "square", "font": "Calibri"}, {"id": 5, "name": "Binafsha", "emoji": "🔮", "dark": [40, 28, 92], "accent": [124, 58, 237], "bg": [248, 246, 254], "text": [38, 34, 55], "border": [224, 218, 244], "card": [255, 255, 255], "head": [40, 28, 92], "hl": [40, 28, 92], "header": "side", "title": "light", "cardstyle": "tint", "badge": "oval", "font": "Calibri"}, {"id": 6, "name": "Marjon", "emoji": "🧡", "dark": [22, 78, 99], "accent": [255, 107, 107], "bg": [255, 249, 245], "text": [40, 50, 56], "border": [250, 223, 214], "card": [255, 255, 255], "head": [22, 78, 99], "hl": [22, 78, 99], "header": "minimal", "title": "light", "cardstyle": "white", "badge": "oval", "font": "Calibri"}, {"id": 7, "name": "Tong", "emoji": "🌸", "dark": [136, 19, 55], "accent": [244, 63, 94], "bg": [255, 246, 248], "text": [60, 30, 40], "border": [252, 215, 224], "card": [255, 255, 255], "head": [136, 19, 55], "hl": [136, 19, 55], "header": "side", "title": "split", "cardstyle": "tint", "badge": "square", "font": "Calibri"}, {"id": 8, "name": "Osmon", "emoji": "☁️", "dark": [12, 74, 110], "accent": [14, 165, 233], "bg": [240, 249, 255], "text": [30, 50, 65], "border": [200, 230, 246], "card": [255, 255, 255], "head": [12, 74, 110], "hl": [12, 74, 110], "header": "minimal", "title": "light", "cardstyle": "outline", "badge": "oval", "font": "Calibri"}, {"id": 9, "name": "Tabiat", "emoji": "🍃", "dark": [38, 70, 40], "accent": [101, 163, 13], "bg": [250, 248, 238], "text": [40, 48, 35], "border": [221, 226, 200], "card": [255, 255, 255], "head": [38, 70, 40], "hl": [38, 70, 40], "header": "band", "title": "split", "cardstyle": "white", "badge": "oval", "font": "Georgia"}, {"id": 10, "name": "Oltin", "emoji": "🏆", "dark": [20, 20, 24], "accent": [202, 138, 4], "bg": [250, 248, 242], "text": [30, 30, 34], "border": [232, 224, 200], "card": [255, 255, 255], "head": [20, 20, 24], "hl": [20, 20, 24], "header": "pill", "title": "dark", "cardstyle": "outline", "badge": "square", "font": "Georgia"}, {"id": 11, "name": "Klassik", "emoji": "🎓", "dark": [22, 43, 86], "accent": [153, 27, 27], "bg": [255, 255, 255], "text": [30, 30, 40], "border": [210, 214, 224], "card": [255, 255, 255], "head": [22, 43, 86], "hl": [22, 43, 86], "header": "band", "title": "light", "cardstyle": "white", "badge": "oval", "font": "Cambria"}, {"id": 12, "name": "Zamonaviy", "emoji": "💠", "dark": [17, 24, 39], "accent": [13, 148, 136], "bg": [249, 250, 251], "text": [31, 41, 55], "border": [209, 213, 219], "card": [255, 255, 255], "head": [17, 24, 39], "hl": [17, 24, 39], "header": "minimal", "title": "split", "cardstyle": "tint", "badge": "oval", "font": "Arial"}, {"id": 13, "name": "Qahva", "emoji": "☕", "dark": [68, 45, 34], "accent": [180, 110, 60], "bg": [252, 247, 240], "text": [54, 40, 32], "border": [234, 220, 205], "card": [255, 255, 255], "head": [68, 45, 34], "hl": [68, 45, 34], "header": "side", "title": "dark", "cardstyle": "white", "badge": "oval", "font": "Georgia"}, {"id": 14, "name": "Neon", "emoji": "🌌", "dark": [10, 12, 28], "accent": [0, 150, 180], "bg": [18, 20, 38], "text": [226, 232, 240], "border": [50, 56, 96], "card": [30, 34, 62], "head": [255, 255, 255], "hl": [60, 40, 140], "header": "bar", "title": "dark", "cardstyle": "white", "badge": "oval", "font": "Calibri"}, {"id": 15, "name": "Minimal", "emoji": "⬜", "dark": [24, 24, 27], "accent": [220, 38, 38], "bg": [255, 255, 255], "text": [39, 39, 42], "border": [228, 228, 231], "card": [255, 255, 255], "head": [24, 24, 27], "hl": [24, 24, 27], "header": "side", "title": "light", "cardstyle": "white", "badge": "square", "font": "Arial"}];   // o'rnatilgan shablonlar; admin o'zgarishlari manzil parametrlari bilan keladi (?x=o'chirilgan&c=qo'shilgan)
+const BUILTIN = [{"id": 1, "name": "Okean", "emoji": "🌊", "dark": [18, 38, 82], "accent": [37, 99, 235], "bg": [246, 248, 252], "text": [35, 38, 45], "border": [214, 222, 238], "card": [255, 255, 255], "head": [18, 38, 82], "hl": [18, 38, 82], "header": "bar", "title": "dark", "cardstyle": "white", "badge": "oval", "font": "Calibri"}, {"id": 2, "name": "Zumrad", "emoji": "🌿", "dark": [6, 62, 54], "accent": [16, 160, 120], "bg": [244, 251, 248], "text": [30, 44, 40], "border": [205, 230, 220], "card": [255, 255, 255], "head": [6, 62, 54], "hl": [6, 62, 54], "header": "band", "title": "dark", "cardstyle": "white", "badge": "oval", "font": "Calibri"}, {"id": 3, "name": "Quyosh botishi", "emoji": "🌅", "dark": [74, 30, 62], "accent": [240, 110, 60], "bg": [253, 247, 244], "text": [50, 36, 40], "border": [238, 220, 214], "card": [255, 255, 255], "head": [74, 30, 62], "hl": [74, 30, 62], "header": "pill", "title": "split", "cardstyle": "white", "badge": "oval", "font": "Calibri"}, {"id": 4, "name": "Grafit", "emoji": "⚫", "dark": [30, 34, 44], "accent": [240, 160, 30], "bg": [247, 247, 248], "text": [35, 38, 45], "border": [222, 224, 230], "card": [255, 255, 255], "head": [30, 34, 44], "hl": [30, 34, 44], "header": "bar", "title": "dark", "cardstyle": "outline", "badge": "square", "font": "Calibri"}, {"id": 5, "name": "Binafsha", "emoji": "🔮", "dark": [40, 28, 92], "accent": [124, 58, 237], "bg": [248, 246, 254], "text": [38, 34, 55], "border": [224, 218, 244], "card": [255, 255, 255], "head": [40, 28, 92], "hl": [40, 28, 92], "header": "side", "title": "light", "cardstyle": "tint", "badge": "oval", "font": "Calibri"}, {"id": 6, "name": "Marjon", "emoji": "🧡", "dark": [22, 78, 99], "accent": [255, 107, 107], "bg": [255, 249, 245], "text": [40, 50, 56], "border": [250, 223, 214], "card": [255, 255, 255], "head": [22, 78, 99], "hl": [22, 78, 99], "header": "minimal", "title": "light", "cardstyle": "white", "badge": "oval", "font": "Calibri"}, {"id": 7, "name": "Tong", "emoji": "🌸", "dark": [136, 19, 55], "accent": [244, 63, 94], "bg": [255, 246, 248], "text": [60, 30, 40], "border": [252, 215, 224], "card": [255, 255, 255], "head": [136, 19, 55], "hl": [136, 19, 55], "header": "side", "title": "split", "cardstyle": "tint", "badge": "square", "font": "Calibri"}, {"id": 8, "name": "Osmon", "emoji": "☁️", "dark": [12, 74, 110], "accent": [14, 165, 233], "bg": [240, 249, 255], "text": [30, 50, 65], "border": [200, 230, 246], "card": [255, 255, 255], "head": [12, 74, 110], "hl": [12, 74, 110], "header": "minimal", "title": "light", "cardstyle": "outline", "badge": "oval", "font": "Calibri"}, {"id": 9, "name": "Tabiat", "emoji": "🍃", "dark": [38, 70, 40], "accent": [101, 163, 13], "bg": [250, 248, 238], "text": [40, 48, 35], "border": [221, 226, 200], "card": [255, 255, 255], "head": [38, 70, 40], "hl": [38, 70, 40], "header": "band", "title": "split", "cardstyle": "white", "badge": "oval", "font": "Georgia"}, {"id": 10, "name": "Oltin", "emoji": "🏆", "dark": [20, 20, 24], "accent": [202, 138, 4], "bg": [250, 248, 242], "text": [30, 30, 34], "border": [232, 224, 200], "card": [255, 255, 255], "head": [20, 20, 24], "hl": [20, 20, 24], "header": "pill", "title": "dark", "cardstyle": "outline", "badge": "square", "font": "Georgia"}, {"id": 11, "name": "Klassik", "emoji": "🎓", "dark": [22, 43, 86], "accent": [153, 27, 27], "bg": [255, 255, 255], "text": [30, 30, 40], "border": [210, 214, 224], "card": [255, 255, 255], "head": [22, 43, 86], "hl": [22, 43, 86], "header": "band", "title": "light", "cardstyle": "white", "badge": "oval", "font": "Cambria"}, {"id": 12, "name": "Zamonaviy", "emoji": "💠", "dark": [17, 24, 39], "accent": [13, 148, 136], "bg": [249, 250, 251], "text": [31, 41, 55], "border": [209, 213, 219], "card": [255, 255, 255], "head": [17, 24, 39], "hl": [17, 24, 39], "header": "minimal", "title": "split", "cardstyle": "tint", "badge": "oval", "font": "Arial"}, {"id": 13, "name": "Qahva", "emoji": "☕", "dark": [68, 45, 34], "accent": [180, 110, 60], "bg": [252, 247, 240], "text": [54, 40, 32], "border": [234, 220, 205], "card": [255, 255, 255], "head": [68, 45, 34], "hl": [68, 45, 34], "header": "side", "title": "dark", "cardstyle": "white", "badge": "oval", "font": "Georgia"}, {"id": 14, "name": "Neon", "emoji": "🌌", "dark": [10, 12, 28], "accent": [0, 150, 180], "bg": [18, 20, 38], "text": [226, 232, 240], "border": [50, 56, 96], "card": [30, 34, 62], "head": [255, 255, 255], "hl": [60, 40, 140], "header": "bar", "title": "dark", "cardstyle": "white", "badge": "oval", "font": "Calibri"}, {"id": 15, "name": "Minimal", "emoji": "⬜", "dark": [24, 24, 27], "accent": [220, 38, 38], "bg": [255, 255, 255], "text": [39, 39, 42], "border": [228, 228, 231], "card": [255, 255, 255], "head": [24, 24, 27], "hl": [24, 24, 27], "header": "side", "title": "light", "cardstyle": "white", "badge": "square", "font": "Arial"}];   // o'rnatilgan shablonlar; admin o'zgarishlari manzil parametrlari bilan keladi (?x=o'chirilgan&c=qo'shilgan&f=fayl shablonlari)
 
 const lighter = (c, k) => c.map(v => Math.floor(v + (255 - v) * k));   // botdagi int() bilan bir xil
 const rgb = c => "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")";
+const lum = c => (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255;
 
 // Admin qo'shgan shablon: faqat 2 ta rang beriladi, qolganlari botdagi bilan bir xil formula bo'yicha hosil qilinadi
 function derive(dark, accent) {
@@ -90,15 +187,28 @@ function derive(dark, accent) {
   return { bg: lighter(accent, 0.95), text: mix(dark, [0, 0, 0], 0.45), border: lighter(dark, 0.82), card: [255, 255, 255] };
 }
 function hexToRgb(h) { return [0, 2, 4].map(i => parseInt(h.substr(i, 2), 16)); }
+const isHex = s => /^[0-9a-fA-F]{6}$/.test(s || "");
 function parseCustom(str) {
   if (!str) return [];
   return str.split("~").map(e => {
     const f = e.split("|");
-    if (f.length < 10 || !/^[0-9a-fA-F]{6}$/.test(f[3]) || !/^[0-9a-fA-F]{6}$/.test(f[4])) return null;
+    if (f.length < 10 || !isHex(f[3]) || !isHex(f[4])) return null;
     const dark = hexToRgb(f[3]), accent = hexToRgb(f[4]), p = derive(dark, accent);
     return { id: parseInt(f[0], 10), name: f[1], emoji: f[2], dark: dark, accent: accent, bg: p.bg, text: p.text,
              border: p.border, card: p.card, head: dark, hl: dark, header: f[5], title: f[6],
              cardstyle: f[7], badge: f[8], font: f[9] };
+  }).filter(t => t && isFinite(t.id));
+}
+// Fayl shablonlari (.pptx/.potx): ko'rinish taxminiy, shablon ranglari bo'yicha chiziladi
+function parseFiles(str) {
+  if (!str) return [];
+  return str.split("~").map(e => {
+    const f = e.split("|");
+    if (f.length < 7 || !isHex(f[3]) || !isHex(f[4]) || !isHex(f[5])) return null;
+    const dark = hexToRgb(f[3]), accent = hexToRgb(f[4]), bg = hexToRgb(f[5]), p = derive(dark, accent);
+    return { id: parseInt(f[0], 10), name: f[1], emoji: f[2], dark: dark, accent: accent, bg: bg, text: p.text,
+             border: p.border, card: p.card, head: dark, hl: dark, header: "bar", title: "dark",
+             cardstyle: "white", badge: "oval", font: f[6], file: true };
   }).filter(t => t && isFinite(t.id));
 }
 
@@ -204,109 +314,253 @@ function drawSlide(canvas, t, kind) {
 
   const params = new URLSearchParams(location.search);
   const hidden = (params.get("x") || "").split(",").filter(Boolean).map(Number);
-  let TEMPLATES = BUILTIN.filter(t => hidden.indexOf(t.id) === -1).concat(parseCustom(params.get("c")));
+  let TEMPLATES = BUILTIN.filter(t => hidden.indexOf(t.id) === -1)
+    .concat(parseFiles(params.get("f")), parseCustom(params.get("c")));
   if (!TEMPLATES.length) TEMPLATES = BUILTIN.slice();
   const posOf = id => TEMPLATES.findIndex(t => t.id === id) + 1;   // ko'rsatiladigan tartib raqami (1, 2, 3 ...)
-  let cur = parseInt(params.get("cur") || "0", 10);
-  if (!(cur === 0 || TEMPLATES.some(t => t.id === cur))) cur = 0;   // 0 = tasodifiy
-  let picked = cur;
-  let view = cur || TEMPLATES[0].id;
-  let tab = "content";
-
-  const byId = id => TEMPLATES.find(t => t.id === id);
+  const labelOf = t => t.emoji + " " + posOf(t.id) + ". " + t.name + (t.file ? " 📄" : "");
   const $ = id => document.getElementById(id);
-  const pv = $("pv"), pvRandom = $("pvRandom"), pvName = $("pvName"), grid = $("grid"), fallback = $("fallback");
-  const thumbs = {};
+  const fallback = $("fallback");
 
-  function nameOf(id) { return id === 0 ? "Tasodifiy" : byId(id).name; }
-
-  function renderPreview() {
-    if (picked === 0) {
-      pv.style.display = "none"; pvRandom.style.display = "flex";
-      pvName.innerHTML = "🎲 Tasodifiy";
-    } else {
-      pvRandom.style.display = "none"; pv.style.display = "block";
-      const t = byId(view);
-      drawSlide(pv, t, tab);
-      pvName.innerHTML = "";
-      const label = document.createElement("span");
-      label.textContent = t.emoji + " " + posOf(t.id) + ". " + t.name;
-      const small = document.createElement("small");
-      small.textContent = t.font;
-      pvName.appendChild(label); pvName.appendChild(small);
-    }
+  function send(obj) {
+    const payload = JSON.stringify(obj);
+    if (tg && tg.sendData) { tg.sendData(payload); }
+    else { alert("Telegram tashqarisida sinov: " + payload); }
   }
-
-  function markSelected() {
-    document.querySelectorAll(".card").forEach(el => {
-      el.classList.toggle("sel", parseInt(el.dataset.id, 10) === picked);
-    });
-  }
-
-  function updateButton() {
-    const text = picked === cur ? "" : "✅ " + nameOf(picked) + " shablonini tanlash";
+  function setButton(text, handler) {
     if (tg && tg.MainButton) {
       if (text) { tg.MainButton.setText(text); tg.MainButton.show(); } else { tg.MainButton.hide(); }
     }
     fallback.textContent = text;
     fallback.style.display = (!tg && text) ? "block" : "none";
+    fallback.onclick = handler;
   }
-
-  function pick(id) {
-    picked = id;
-    if (id !== 0) view = id;
-    renderPreview(); markSelected(); updateButton();
-    try { if (tg && tg.HapticFeedback) tg.HapticFeedback.selectionChanged(); } catch (e) {}
+  let mainHandler = null;
+  if (tg && tg.MainButton) tg.MainButton.onClick(() => { if (mainHandler) mainHandler(); });
+  function bindMain(text, handler) { mainHandler = handler; setButton(text, handler); }
+  function confirmAsk(msg, yes) {
+    if (tg && tg.showConfirm) tg.showConfirm(msg, ok => { if (ok) yes(); });
+    else if (confirm(msg)) yes();
   }
+  function haptic() { try { if (tg && tg.HapticFeedback) tg.HapticFeedback.selectionChanged(); } catch (e) {} }
 
-  function submit() {
-    const payload = JSON.stringify({ t: picked });
-    if (tg && tg.sendData) { tg.sendData(payload); }
-    else { alert("Telegram tashqarisida sinov: " + payload); }
-  }
+  /* ======================= oddiy foydalanuvchi: shablon tanlash ======================= */
+  function initPicker() {
+    let cur = parseInt(params.get("cur") || "0", 10);
+    if (!(cur === 0 || TEMPLATES.some(t => t.id === cur))) cur = 0;   // 0 = tasodifiy
+    let picked = cur;
+    let view = cur || TEMPLATES[0].id;
+    let tab = "content";
+    const byId = id => TEMPLATES.find(t => t.id === id);
+    const pv = $("pv"), pvRandom = $("pvRandom"), pvName = $("pvName"), grid = $("grid");
+    const thumbs = {};
+    const nameOf = id => id === 0 ? "Tasodifiy" : byId(id).name;
 
-  function buildGrid() {
-    const rand = document.createElement("button");
-    rand.type = "button"; rand.className = "card rand"; rand.dataset.id = "0";
-    rand.innerHTML = '<div class="dice">🎲</div><span class="lbl">Tasodifiy</span>';
-    if (cur === 0) { const b = document.createElement("span"); b.className = "cur"; b.textContent = "hozirgi"; rand.appendChild(b); }
-    rand.addEventListener("click", () => pick(0));
-    grid.appendChild(rand);
-    TEMPLATES.forEach(t => {
-      const el = document.createElement("button");
-      el.type = "button"; el.className = "card"; el.dataset.id = String(t.id);
-      const cv = document.createElement("canvas");
-      const lbl = document.createElement("span");
-      lbl.className = "lbl"; lbl.textContent = t.emoji + " " + posOf(t.id) + ". " + t.name;
-      el.appendChild(cv); el.appendChild(lbl);
-      if (t.id === cur) { const b = document.createElement("span"); b.className = "cur"; b.textContent = "hozirgi"; el.appendChild(b); }
-      el.addEventListener("click", () => pick(t.id));
-      grid.appendChild(el);
-      thumbs[t.id] = cv;
+    function renderPreview() {
+      if (picked === 0) {
+        pv.style.display = "none"; pvRandom.style.display = "flex";
+        pvName.textContent = "🎲 Tasodifiy";
+      } else {
+        pvRandom.style.display = "none"; pv.style.display = "block";
+        const t = byId(view);
+        drawSlide(pv, t, tab);
+        pvName.innerHTML = "";
+        const label = document.createElement("span");
+        label.textContent = t.emoji + " " + posOf(t.id) + ". " + t.name;
+        const small = document.createElement("small");
+        small.textContent = t.file ? "fayl shabloni, ko'rinish taxminiy" : t.font;
+        pvName.appendChild(label); pvName.appendChild(small);
+      }
+    }
+    function markSelected() {
+      document.querySelectorAll("#grid .card").forEach(el => {
+        el.classList.toggle("sel", parseInt(el.dataset.id, 10) === picked);
+      });
+    }
+    function updateButton() {
+      const text = picked === cur ? "" : "✅ " + nameOf(picked) + " shablonini tanlash";
+      bindMain(text, () => send({ t: picked }));
+    }
+    function pick(id) {
+      picked = id;
+      if (id !== 0) view = id;
+      renderPreview(); markSelected(); updateButton(); haptic();
+    }
+    function buildGrid() {
+      const rand = document.createElement("button");
+      rand.type = "button"; rand.className = "card rand"; rand.dataset.id = "0";
+      rand.innerHTML = '<div class="dice">🎲</div><span class="lbl">Tasodifiy</span>';
+      if (cur === 0) { const b = document.createElement("span"); b.className = "cur"; b.textContent = "hozirgi"; rand.appendChild(b); }
+      rand.addEventListener("click", () => pick(0));
+      grid.appendChild(rand);
+      TEMPLATES.forEach(t => {
+        const el = document.createElement("button");
+        el.type = "button"; el.className = "card"; el.dataset.id = String(t.id);
+        const cv = document.createElement("canvas");
+        const lbl = document.createElement("span");
+        lbl.className = "lbl"; lbl.textContent = labelOf(t);
+        el.appendChild(cv); el.appendChild(lbl);
+        if (t.id === cur) { const b = document.createElement("span"); b.className = "cur"; b.textContent = "hozirgi"; el.appendChild(b); }
+        el.addEventListener("click", () => pick(t.id));
+        grid.appendChild(el);
+        thumbs[t.id] = cv;
+      });
+    }
+    function drawThumbs() { TEMPLATES.forEach(t => drawSlide(thumbs[t.id], t, "content")); }
+
+    $("tabs").addEventListener("click", e => {
+      const b = e.target.closest("button[data-tab]");
+      if (!b) return;
+      tab = b.dataset.tab;
+      document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b));
+      renderPreview();
     });
+    buildGrid();
+    drawThumbs(); renderPreview(); markSelected(); updateButton();
+    let timer = null;
+    const redraw = () => { clearTimeout(timer); timer = setTimeout(() => { drawThumbs(); renderPreview(); }, 120); };
+    window.addEventListener("resize", redraw);
+    if (tg && tg.onEvent) tg.onEvent("viewportChanged", redraw);
   }
 
-  function drawThumbs() { TEMPLATES.forEach(t => drawSlide(thumbs[t.id], t, "content")); }
+  /* ======================= admin: qo'shish, internetdan olish, o'chirish ======================= */
+  function initAdmin() {
+    $("pickerView").hidden = true;
+    $("adminView").hidden = false;
+    document.title = "Shablonlarni boshqarish";
+    const OPT = {
+      Header: [["bar", "Yuqori panel"], ["band", "Panel + qalin chiziq"], ["pill", "Kapsula"], ["side", "Yon chiziq"], ["minimal", "Minimal"]],
+      Title: [["dark", "To'q fon"], ["split", "Ikki bo'lak"], ["light", "Yorug' fon"]],
+      Cardstyle: [["white", "Oq kartalar"], ["tint", "Rangli kartalar"], ["outline", "Ramkali kartalar"]],
+      Badge: [["oval", "Doira"], ["square", "Kvadrat"]],
+      Font: [["Calibri", "Calibri"], ["Georgia", "Georgia"], ["Arial", "Arial"], ["Cambria", "Cambria"]],
+    };
+    Object.keys(OPT).forEach(k => {
+      $("f" + k).innerHTML = OPT[k].map(o => '<option value="' + o[0] + '">' + o[1] + "</option>").join("");
+    });
+    const DARK = ["1E3A8A", "065F46", "4C1D95", "7F1D1D", "44322A", "18181B", "7C2D12", "0C4A6E"];
+    const ACC = ["2563EB", "10B981", "7C3AED", "EF4444", "F59E0B", "EC4899", "14B8A6", "F97316"];
+    function chips(box, list, input) {
+      list.forEach(hx => {
+        const b = document.createElement("button");
+        b.type = "button"; b.style.background = "#" + hx; b.setAttribute("aria-label", "#" + hx);
+        b.addEventListener("click", () => { input.value = "#" + hx.toLowerCase(); onForm(); haptic(); });
+        box.appendChild(b);
+      });
+    }
+    chips($("darkChips"), DARK, $("fDark"));
+    chips($("accChips"), ACC, $("fAccent"));
 
-  $("tabs").addEventListener("click", e => {
-    const b = e.target.closest("button[data-tab]");
-    if (!b) return;
-    tab = b.dataset.tab;
-    document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b));
-    renderPreview();
-  });
+    let adm = "add", aTab = "content";
+    const cleanName = s => s.replace(/[|~&=#%<>]/g, " ").replace(/\s+/g, " ").trim();
+    function form() {
+      return { name: cleanName($("fName").value), emoji: $("fEmoji").value.trim() || "🎨",
+               dark: $("fDark").value.slice(1).toUpperCase(), accent: $("fAccent").value.slice(1).toUpperCase(),
+               header: $("fHeader").value, title: $("fTitle").value, cardstyle: $("fCardstyle").value,
+               badge: $("fBadge").value, font: $("fFont").value };
+    }
+    function formTemplate(f) {
+      const dark = hexToRgb(f.dark), accent = hexToRgb(f.accent), p = derive(dark, accent);
+      return { id: 0, name: f.name, emoji: f.emoji, dark: dark, accent: accent, bg: p.bg, text: p.text, border: p.border,
+               card: p.card, head: dark, hl: dark, header: f.header, title: f.title, cardstyle: f.cardstyle,
+               badge: f.badge, font: f.font };
+    }
+    function validateAdd() {
+      const f = form();
+      if (f.name.length < 2) return "Nomini yozing (kamida 2 belgi)";
+      if (TEMPLATES.some(t => t.name.toLowerCase() === f.name.toLowerCase())) return "Bunday nomli shablon allaqachon bor";
+      if (lum(hexToRgb(f.dark)) > 0.5) return "Asosiy rang juda och: sarlavhada oq matn ko'rinmaydi. To'qroq rang tanlang";
+      if (lum(hexToRgb(f.accent)) > 0.8) return "Urg'u rangi juda och. To'qroq rang tanlang";
+      if (/[A-Za-z0-9]/.test(f.emoji)) return "Emoji maydoniga faqat emoji yozing";
+      return "";
+    }
+    function onForm() {
+      const f = form();
+      drawSlide($("apv"), formTemplate(f), aTab);
+      $("apvName").textContent = (f.emoji + " " + (f.name || "Yangi shablon"));
+      updateAdmin();
+    }
 
-  if (tg && tg.MainButton) tg.MainButton.onClick(submit);
-  fallback.addEventListener("click", submit);
+    // o'chirish ro'yxati
+    function buildDelList() {
+      const box = $("delList");
+      box.innerHTML = "";
+      TEMPLATES.forEach(t => {
+        const lab = document.createElement("label");
+        lab.className = "item";
+        const cb = document.createElement("input");
+        cb.type = "checkbox"; cb.dataset.id = String(t.id);
+        cb.addEventListener("change", () => { haptic(); updateAdmin(); });
+        const sp = document.createElement("span"); sp.textContent = t.emoji + " " + posOf(t.id) + ". " + t.name;
+        const em = document.createElement("em");
+        em.textContent = t.file ? "fayl" : (t.id >= 101 ? "sizniki" : "o'rnatilgan");
+        lab.appendChild(cb); lab.appendChild(sp); lab.appendChild(em);
+        box.appendChild(lab);
+      });
+      $("btnRestore").hidden = hidden.length === 0;
+    }
+    const checkedIds = () => Array.from(document.querySelectorAll("#delList input:checked")).map(x => parseInt(x.dataset.id, 10));
 
-  buildGrid();
-  drawThumbs(); renderPreview(); markSelected(); updateButton();
-  let timer = null;
-  window.addEventListener("resize", () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => { drawThumbs(); renderPreview(); }, 120);
-  });
-  if (tg && tg.onEvent) tg.onEvent("viewportChanged", () => { drawThumbs(); renderPreview(); });
+    function updateAdmin() {
+      if (adm === "add") {
+        const err = validateAdd();
+        $("aErr").textContent = $("fName").value ? err : "";
+        bindMain(err ? "" : "💾 Shablonni saqlash", () => {
+          if (validateAdd()) return;
+          const f = form();
+          send({ a: "add", spec: { name: f.name, emoji: f.emoji, dark: f.dark, accent: f.accent, header: f.header,
+                                    title: f.title, cardstyle: f.cardstyle, badge: f.badge, font: f.font } });
+        });
+      } else if (adm === "net") {
+        const url = $("nUrl").value.trim();
+        const ok = /^https:\/\/\S+$/i.test(url);
+        $("nErr").textContent = url && !ok ? "Havola https:// bilan boshlanishi kerak" : "";
+        bindMain(ok ? "⬇️ Yuklab olish va qo'shish" : "", () => {
+          send({ a: "import", url: url, name: cleanName($("nName").value), emoji: $("nEmoji").value.trim() || "📄" });
+        });
+      } else {
+        const ids = checkedIds();
+        bindMain(ids.length ? "🗑 Tanlanganlarni o'chirish (" + ids.length + ")" : "", () => {
+          const sel = checkedIds();
+          if (!sel.length) return;
+          confirmAsk(sel.length + " ta shablon o'chiriladi. Davom etasizmi?", () => send({ a: "del", ids: sel }));
+        });
+      }
+    }
+    function showTab(name) {
+      adm = name;
+      document.querySelectorAll("#admTabs button").forEach(b => b.classList.toggle("on", b.dataset.adm === name));
+      $("admAdd").hidden = name !== "add"; $("admNet").hidden = name !== "net"; $("admDel").hidden = name !== "del";
+      if (name === "add") onForm(); else updateAdmin();
+    }
+
+    $("admTabs").addEventListener("click", e => { const b = e.target.closest("button[data-adm]"); if (b) showTab(b.dataset.adm); });
+    $("aTabs").addEventListener("click", e => {
+      const b = e.target.closest("button[data-tab]");
+      if (!b) return;
+      aTab = b.dataset.tab;
+      document.querySelectorAll("#aTabs button").forEach(x => x.classList.toggle("on", x === b));
+      onForm();
+    });
+    ["fName", "fEmoji", "fDark", "fAccent", "fHeader", "fTitle", "fCardstyle", "fBadge", "fFont"].forEach(id => {
+      $(id).addEventListener("input", onForm); $(id).addEventListener("change", onForm);
+    });
+    ["nUrl", "nName", "nEmoji"].forEach(id => $(id).addEventListener("input", updateAdmin));
+    $("btnRestore").addEventListener("click", () => confirmAsk("Standart shablonlar qaytariladi. Davom etasizmi?", () => send({ a: "restore" })));
+    document.querySelectorAll("a[data-ext]").forEach(a => a.addEventListener("click", e => {
+      e.preventDefault();
+      if (tg && tg.openLink) tg.openLink(a.href); else window.open(a.href, "_blank");
+    }));
+
+    buildDelList();
+    showTab("add");
+    let timer = null;
+    const redraw = () => { clearTimeout(timer); timer = setTimeout(() => { if (adm === "add") onForm(); }, 120); };
+    window.addEventListener("resize", redraw);
+    if (tg && tg.onEvent) tg.onEvent("viewportChanged", redraw);
+  }
+
+  if (params.get("mode") === "admin") initAdmin(); else initPicker();
 })();
 </script>
 </body>
