@@ -12,17 +12,22 @@ import sqlite3
 import logging
 import threading
 import traceback
+import socket
+import ipaddress
 import zipfile
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import requests
+from urllib.parse import urlparse, urljoin
+from lxml import etree
 import telebot
 from google import genai
 from google.genai import types
 from pptx import Presentation
 from pptx.util import Inches, Pt
 from pptx.dml.color import RGBColor
-from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.shapes import MSO_SHAPE, PP_PLACEHOLDER
+from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 
 BOT_TOKEN = (os.environ.get("BOT_TOKEN") or "").strip()
@@ -38,6 +43,7 @@ MAX_IMAGES = int(os.environ.get("MAX_IMAGES", "6"))
 PEXELS_API_KEY = (os.environ.get("PEXELS_API_KEY") or "").strip()
 PIXABAY_API_KEY = (os.environ.get("PIXABAY_API_KEY") or "").strip()
 IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexels"
+TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
 MINIAPP_VERSION = os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
@@ -67,6 +73,8 @@ JOB_TIMEOUT_SEC = max(120, int(os.environ.get("JOB_TIMEOUT_SEC", "300")))  # bit
 PROMO_FAIL_MAX = int(os.environ.get("PROMO_FAIL_MAX", "5"))        # 1 soatda nechta noto'g'ri promokod urinishiga ruxsat
 BACKUP_ENABLED = os.environ.get("BACKUP_ENABLED", "1") == "1"      # bazaning zaxira nusxasini adminlarga yuborish
 BACKUP_HOUR = int(os.environ.get("BACKUP_HOUR", "3"))              # har kuni shu soatda (TZ_OFFSET bo'yicha) yuboriladi
+MAX_TEMPLATE_MB = int(os.environ.get("MAX_TEMPLATE_MB", "15"))     # internetdan/Telegramdan olinadigan shablon fayli hajmi
+ALLOW_PRIVATE_URLS = os.environ.get("ALLOW_PRIVATE_URLS", "0") == "1"   # faqat sinov uchun (ichki tarmoq manzillari)
 
 _SECRET_ENVS = ("BOT_TOKEN", "GEMINI_API_KEY", "PEXELS_API_KEY", "PIXABAY_API_KEY",
                 "GROQ_API_KEY", "MISTRAL_API_KEY", "OPENROUTER_API_KEY")
@@ -534,6 +542,8 @@ ADMIN_HELP = (
     "/ban <id>, /unban <id> — bloklash\n"
     "/addtemplate — yangi shablon qo'shish (bosqichma-bosqich)\n"
     "/deltemplate — shablonni o'chirish (o'rnatilganlarini ham)\n"
+    "/addtemplate <havola> [nom] — internetdan .pptx/.potx shablon qo'shish (Google Slides havolasi ham bo'ladi)\n"
+    "Shablon faylini botga yuboring va izohiga /addtemplate Nom yozing — fayl shabloni qo'shiladi\n"
     "/backup — bazaning zaxira nusxasini hozir olish (har kuni o'zi ham yuboradi)\n"
     "/restore — zaxirani tiklash: fayl izohiga /restore yozing yoki fayl xabariga reply qiling\n"
     "/mode test|live — TEST rejimi (faqat adminlar) yoki LIVE (hamma uchun)\n"
@@ -1608,6 +1618,12 @@ def build_pptx(slides_data: list, output_file: str, template: int = 0, author: s
     prs.slide_width = Inches(13.333)
     prs.slide_height = Inches(7.5)
     t = TEMPLATE_BY_ID.get(int(template or 0)) or random.choice(TEMPLATES)
+    if t.get("kind") == "pptx":
+        try:
+            return build_pptx_file(slides_data, output_file, t, author=author, extra=extra)
+        except Exception as e:   # fayl shabloni ishlamasa, taqdimot baribir tayyor bo'lsin
+            print(f"Fayl shabloni ({t['name']}) bilan yig'ib bo'lmadi, ichki shablon ishlatiladi:", safe_err(e, 200))
+            t = random.choice([x for x in TEMPLATES if x.get("kind") != "pptx"] or BUILTIN_TEMPLATES)
     _ctx.font = t.get("font", FONT)
     _ctx.ff = t.get("ff", 1.0)
     last = len(slides_data) - 1
@@ -1665,6 +1681,7 @@ BTN_A_MODE = "🔁 Rejim"
 BTN_A_HELP = "❓ Buyruqlar"
 BTN_A_TPL_ADD = "➕ Shablon qo'shish"
 BTN_A_TPL_DEL = "🗑 Shablon o'chirish"
+BTN_A_TPL_APP = "🎨 Shablonlarni boshqarish"
 ADMIN_BUTTONS = {BTN_A_STATS, BTN_A_USERS, BTN_A_PROMOS, BTN_A_NEWS, BTN_A_MODE, BTN_A_HELP, BTN_A_TPL_ADD, BTN_A_TPL_DEL}
 
 CLOSED_TEXT = "🛠 Bot hozir yangilanmoqda va sinovdan o'tmoqda. Tez orada hammaga ochiladi, biroz kuting!"
@@ -1683,10 +1700,10 @@ HELP_TEXT = (
 )
 
 
-def miniapp_url(uid: int) -> str:
+def miniapp_url(uid: int, admin: bool = False) -> str:
     """Mini App manzili; foydalanuvchining hozirgi shablon raqami ?cur= bilan beriladi."""
     sep = "&" if "?" in MINIAPP_URL else "?"
-    return f"{MINIAPP_URL}{sep}cur={get_template(uid)}&v={MINIAPP_VERSION}{_miniapp_qs}"
+    return f"{MINIAPP_URL}{sep}cur={get_template(uid)}&v={MINIAPP_VERSION}{_miniapp_qs}" + ("&mode=admin" if admin else "")
 
 
 def templates_button(uid: int):
@@ -1702,7 +1719,10 @@ def main_menu_keyboard(uid: int):
         kb.row(BTN_A_STATS, BTN_A_USERS)
         kb.row(BTN_A_PROMOS, BTN_A_NEWS)
         kb.row(BTN_A_MODE, BTN_A_HELP)
-        kb.row(BTN_A_TPL_ADD, BTN_A_TPL_DEL)
+        if MINIAPP_URL:   # shablonlarni boshqarish Mini App'da ochiladi
+            kb.row(telebot.types.KeyboardButton(BTN_A_TPL_APP, web_app=telebot.types.WebAppInfo(url=miniapp_url(uid, admin=True))))
+        else:
+            kb.row(BTN_A_TPL_ADD, BTN_A_TPL_DEL)
         return kb
     kb.row(BTN_CREATE, templates_button(uid))
     kb.row(BTN_BALANCE, BTN_INVITE)
@@ -1812,12 +1832,401 @@ def derive_palette(dark, accent) -> dict:
 
 
 def make_custom_template(tid: int, spec: dict) -> dict:
+    if spec.get("kind") == "pptx":
+        return make_file_template(tid, spec)
     dark, accent = tuple(spec["dark"]), tuple(spec["accent"])
     p = derive_palette(dark, accent)
     font = spec.get("font") if spec.get("font") in TPL_FONTS else "Calibri"
     return _tpl(tid, spec["name"], spec.get("emoji") or "🎨", dark, accent, p["bg"], p["text"], p["border"],
                 card=p["card"], header=spec["header"], title=spec["title"], cardstyle=spec["cardstyle"],
                 badge=spec["badge"], font=font, ff=TPL_FONTS[font], custom=True)
+
+
+
+# ---------------------------------------------------------------- fayl shablonlari (.pptx / .potx): internetdan yoki Telegram orqali
+_tpl_fetch_lock = threading.Lock()
+
+
+def tpl_path(tid: int) -> str:
+    return os.path.join(TPL_DIR, f"tpl_{tid}.pptx")
+
+
+def make_file_template(tid: int, spec: dict) -> dict:
+    """Fayl shabloni: ko'rinish (oldindan ko'rish) uchun shablon ranglaridan taxminiy palitra olinadi."""
+    dark, accent = tuple(spec["dark"]), tuple(spec["accent"])
+    p = derive_palette(dark, accent)
+    bg = tuple(spec.get("bg") or p["bg"])
+    font = spec.get("font") or "Calibri"
+    t = _tpl(tid, spec["name"], spec.get("emoji") or "📄", dark, accent, bg, p["text"], p["border"], card=p["card"],
+             header="bar", title="dark", cardstyle="white", badge="oval", font=font,
+             ff=TPL_FONTS.get(font, 1.0), custom=True)
+    t.update(kind="pptx", src_type=spec.get("src_type"), src=spec.get("src"), orig=spec.get("orig", ""),
+             title_layout=int(spec.get("title_layout", 0)), content_layout=int(spec.get("content_layout", 1)))
+    return t
+
+
+def _check_public_host(host, port):
+    if ALLOW_PRIVATE_URLS:
+        return
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        raise ValueError("manzil topilmadi (DNS xatosi)")
+    for info in infos:
+        if not ipaddress.ip_address(info[4][0]).is_global:
+            raise ValueError("ichki tarmoq manzillariga ruxsat yo'q")
+
+
+def normalize_template_url(url: str) -> str:
+    """Google Slides / Drive ulashish havolalarini to'g'ridan-to'g'ri yuklab olish havolasiga aylantiradi."""
+    url = (url or "").strip()
+    u = urlparse(url)
+    host = (u.hostname or "").lower()
+    m = re.search(r"/presentation/d/([\w-]+)", u.path)
+    if host == "docs.google.com" and m:
+        return f"https://docs.google.com/presentation/d/{m.group(1)}/export/pptx"
+    m = re.search(r"/file/d/([\w-]+)", u.path)
+    if host == "drive.google.com" and m:
+        return f"https://drive.google.com/uc?export=download&id={m.group(1)}"
+    return url
+
+
+def download_template_url(url: str) -> bytes:
+    url = normalize_template_url(url)
+    limit = MAX_TEMPLATE_MB * MB
+    headers = {"User-Agent": "Mozilla/5.0 (eTaqdimotBot)"}
+    t_end = time.time() + 60
+    for _ in range(5):
+        u = urlparse(url)
+        if u.scheme != "https" and not (ALLOW_PRIVATE_URLS and u.scheme == "http"):
+            raise ValueError("faqat https:// bilan boshlanadigan havola qabul qilinadi")
+        if not u.hostname:
+            raise ValueError("havola noto'g'ri")
+        _check_public_host(u.hostname, u.port or (443 if u.scheme == "https" else 80))
+        r = requests.get(url, headers=headers, stream=True, timeout=(10, 25), allow_redirects=False)
+        try:
+            if r.status_code in (301, 302, 303, 307, 308):
+                url = urljoin(url, r.headers.get("Location", ""))
+                continue
+            if r.status_code != 200:
+                raise ValueError(f"server {r.status_code} javob qaytardi")
+            if int(r.headers.get("Content-Length") or 0) > limit:
+                raise ValueError(f"fayl {MAX_TEMPLATE_MB} MB dan katta")
+            buf = bytearray()
+            for chunk in r.iter_content(65536):
+                buf.extend(chunk)
+                if len(buf) > limit:
+                    raise ValueError(f"fayl {MAX_TEMPLATE_MB} MB dan katta")
+                if time.time() > t_end:
+                    raise ValueError("yuklab olish juda uzoq davom etdi")
+        finally:
+            r.close()
+        data = bytes(buf)
+        if data[:2] != b"PK":
+            raise ValueError("bu to'g'ridan-to'g'ri .pptx fayl havolasi emas (veb-sahifa). Faylni yuklab olib, botga yuboring")
+        return data
+    raise ValueError("havola juda ko'p marta yo'naltirildi")
+
+
+def validate_pptx_bytes(data: bytes) -> bytes:
+    """PowerPoint fayli ekanini tekshiradi. .potx bo'lsa, .pptx ga aylantiradi."""
+    if data[:2] != b"PK":
+        raise ValueError("bu PowerPoint fayli emas")
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise ValueError("fayl buzilgan (ZIP emas)")
+    infos = zf.infolist()
+    if len(infos) > 4000 or sum(i.file_size for i in infos) > 250 * MB:
+        raise ValueError("fayl juda katta ochiladi (xavfli ko'rinadi)")
+    names = set(zf.namelist())
+    if "[Content_Types].xml" not in names or "ppt/presentation.xml" not in names:
+        raise ValueError("bu PowerPoint (.pptx/.potx) fayli emas")
+    ct = zf.read("[Content_Types].xml").decode("utf-8", "ignore")
+    if "presentationml.template.main+xml" in ct:   # .potx -> .pptx
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zo:
+            for it in infos:
+                buf = zf.read(it.filename)
+                if it.filename == "[Content_Types].xml":
+                    buf = ct.replace("presentationml.template.main+xml", "presentationml.presentation.main+xml").encode("utf-8")
+                zo.writestr(it.filename, buf)
+        return out.getvalue()
+    return data
+
+
+_A_NS = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
+
+
+def _ph_kinds(layout):
+    kinds = []
+    for ph in layout.placeholders:
+        try:
+            kinds.append(ph.placeholder_format.type)
+        except Exception:
+            pass
+    return kinds
+
+
+def pick_layouts(prs):
+    """Titul va oddiy (sarlavha + matn) maketlarini topadi."""
+    layouts = list(prs.slide_layouts)
+    title_i = content_i = None
+    for i, l in enumerate(layouts):
+        k = _ph_kinds(l)
+        if PP_PLACEHOLDER.CENTER_TITLE in k and PP_PLACEHOLDER.SUBTITLE in k:
+            title_i = i
+            break
+    if title_i is None:
+        for i, l in enumerate(layouts):
+            k = _ph_kinds(l)
+            if PP_PLACEHOLDER.SUBTITLE in k and (PP_PLACEHOLDER.CENTER_TITLE in k or PP_PLACEHOLDER.TITLE in k):
+                title_i = i
+                break
+    best_area = 0
+    for i, l in enumerate(layouts):
+        k = _ph_kinds(l)
+        if PP_PLACEHOLDER.SUBTITLE in k or PP_PLACEHOLDER.CENTER_TITLE in k or PP_PLACEHOLDER.TITLE not in k:
+            continue
+        if k.count(PP_PLACEHOLDER.BODY) + k.count(PP_PLACEHOLDER.OBJECT) != 1:
+            continue   # bitta katta matn maydoni bo'lgan maket (ikki ustunli emas)
+        for ph in l.placeholders:
+            try:
+                if ph.placeholder_format.type in (PP_PLACEHOLDER.BODY, PP_PLACEHOLDER.OBJECT):
+                    area = (ph.width or 0) * (ph.height or 0)
+                    if area > best_area:
+                        best_area, content_i = area, i
+            except Exception:
+                pass
+    if title_i is None:
+        title_i = 0
+    if content_i is None:
+        content_i = 1 if len(layouts) > 1 else 0
+    return title_i, content_i
+
+
+def analyze_pptx(path: str) -> dict:
+    prs = Presentation(path)
+    if not len(prs.slide_layouts):
+        raise ValueError("shablonda maketlar (layout) yo'q")
+    title_i, content_i = pick_layouts(prs)
+    root = etree.fromstring(prs.slide_master.part.part_related_by(RT.THEME).blob)
+
+    def color(name):
+        el = root.find(f".//a:clrScheme/a:{name}", _A_NS)
+        if el is None or not len(el):
+            return None
+        c = el[0]
+        return parse_hex(c.get("val") if c.tag.endswith("srgbClr") else c.get("lastClr"))
+
+    dark = color("dk2") or color("dk1") or (30, 41, 59)
+    if lum(dark) > 0.5:
+        dark = color("dk1") or _mix(dark, (0, 0, 0), 0.6)
+        if lum(dark) > 0.5:
+            dark = _mix(dark, (0, 0, 0), 0.6)
+    accent = color("accent1") or (37, 99, 235)
+    if lum(accent) > 0.8:
+        accent = _mix(accent, (0, 0, 0), 0.4)
+    bg = color("lt1") or (255, 255, 255)
+    el = root.find(".//a:fontScheme/a:minorFont/a:latin", _A_NS)
+    font = (el.get("typeface") if el is not None else "") or "Calibri"
+    return {"dark": tuple(dark), "accent": tuple(accent), "bg": tuple(bg), "font": clean_tpl_text(font, 30) or "Calibri",
+            "title_layout": title_i, "content_layout": content_i, "layouts": len(prs.slide_layouts)}
+
+
+def import_template(data: bytes, name: str, src_type: str, src: str, orig: str = "", emoji: str = "📄") -> int:
+    """Faylni tekshiradi, saqlaydi va shablonlar ro'yxatiga qo'shadi. Qaytaradi: shablon raqami."""
+    data = validate_pptx_bytes(data)
+    os.makedirs(TPL_DIR, exist_ok=True)
+    tmp = os.path.join(TPL_DIR, f"incoming_{uuid.uuid4().hex[:8]}.pptx")
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+        try:
+            info = analyze_pptx(tmp)
+        except ValueError:
+            raise
+        except Exception as e:
+            print("Shablon tahlil xatosi:", safe_err(e, 150))
+            raise ValueError("PowerPoint faylini o'qib bo'lmadi")
+        if custom_count() >= MAX_CUSTOM_TEMPLATES:
+            raise ValueError(f"shablonlar limitga yetdi ({MAX_CUSTOM_TEMPLATES} ta). Avval bittasini o'chiring")
+        base = clean_tpl_text(name or os.path.splitext(orig or "")[0] or "Shablon", 20)
+        if len(base) < 2:
+            base = "Shablon"
+        nm, k = base, 2
+        while any(t["name"].lower() == nm.lower() for t in TEMPLATES):
+            nm = f"{base[:17]} {k}"
+            k += 1
+        e = (emoji or "").strip()
+        if not e or len(e) > 8 or re.search(r"[A-Za-z0-9|~&=#%<>]", e):
+            e = "📄"
+        spec = {"kind": "pptx", "name": nm, "emoji": e, "src_type": src_type, "src": src, "orig": (orig or "")[:80],
+                "dark": list(info["dark"]), "accent": list(info["accent"]), "bg": list(info["bg"]), "font": info["font"],
+                "title_layout": info["title_layout"], "content_layout": info["content_layout"]}
+        tid = add_custom_template(spec)
+        os.replace(tmp, tpl_path(tid))
+        tmp = None
+        return tid
+    finally:
+        if tmp:
+            _remove(tmp)
+
+
+def ensure_template_file(t: dict) -> str:
+    """Shablon fayli diskda bo'lsa shuni qaytaradi; yo'q bo'lsa (server diski tozalangan), manbadan qayta oladi."""
+    path = tpl_path(t["id"])
+    if os.path.exists(path) and os.path.getsize(path) > 1000:
+        return path
+    with _tpl_fetch_lock:
+        if os.path.exists(path) and os.path.getsize(path) > 1000:
+            return path
+        if t.get("src_type") == "url":
+            data = download_template_url(t["src"])
+        elif t.get("src_type") == "tg" and bot:
+            data = bot.download_file(bot.get_file(t["src"]).file_path)
+        else:
+            raise ValueError("shablon fayli topilmadi")
+        data = validate_pptx_bytes(data)
+        os.makedirs(TPL_DIR, exist_ok=True)
+        tmp = path + ".part"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    return path
+
+
+def _in(emu) -> float:
+    return (emu or 0) / 914400
+
+
+def _find_ph(slide, kinds):
+    for ph in slide.placeholders:
+        try:
+            if ph.placeholder_format.type in kinds:
+                return ph
+        except Exception:
+            pass
+    return None
+
+
+def _fit_paras(paras, w_in, h_in, ff, max_size=26, min_size=11):
+    _ctx.ff = ff
+    for size in range(max_size, min_size - 1, -1):
+        total = 0.0
+        for head, body, bold in paras:
+            txt = (head + ": " if head else "") + body
+            total += count_lines(txt, size, w_in, bold) * size * 1.2 / 72 + max(4, size // 3) / 72
+        if total <= h_in:
+            return size
+    return min_size
+
+
+def _write_paras(shape, paras, size):
+    tf = shape.text_frame
+    tf.clear()
+    tf.word_wrap = True
+    tf.auto_size = MSO_AUTO_SIZE.NONE
+    for i, (head, body, bold) in enumerate(paras):
+        para = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+        if head:
+            r = para.add_run()
+            r.text = head + ": "
+            r.font.bold = True
+            r.font.size = Pt(size)
+        r = para.add_run()
+        r.text = body
+        r.font.size = Pt(size)
+        if bold:
+            r.font.bold = True
+        para.space_after = Pt(max(4, size // 3))
+
+
+def _set_title(shape, text, max_size, ff):
+    _ctx.ff = ff
+    shape.text_frame.text = text
+    size = fit_single(text, max(1.0, _in(shape.width) * 0.95), max(0.5, _in(shape.height) * 0.95), max_size, 16)
+    for para in shape.text_frame.paragraphs:
+        for r in para.runs:
+            r.font.size = Pt(size)
+
+
+def _textbox(prs, slide, left_in, top_in, w_in, h_in):
+    return slide.shapes.add_textbox(Inches(left_in), Inches(top_in), Inches(w_in), Inches(h_in))
+
+
+def build_pptx_file(slides_data: list, output_file: str, t: dict, author: str = "", extra: str = "") -> str:
+    """Tayyor PowerPoint shabloni (.pptx/.potx) asosida taqdimot yig'adi: dizayn, ranglar va shriftlar shablonniki."""
+    path = ensure_template_file(t)
+    prs = Presentation(path)
+    ff = TPL_FONTS.get(t.get("font"), 1.0)
+    ids = prs.slides._sldIdLst
+    for sld in list(ids):   # shablondagi namunaviy slaydlarni olib tashlaymiz
+        prs.part.drop_rel(sld.rId)
+        ids.remove(sld)
+    for ext in prs.part._element.xpath('.//p:ext[@uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}"]'):
+        ext.getparent().remove(ext)   # bo'limlar (sections) ro'yxati o'chirilgan slaydlarga ishora qilib, faylni "buzib" qo'ymasin
+    for el in prs.part._element.xpath(".//p:custShowLst"):
+        el.getparent().remove(el)
+    layouts = list(prs.slide_layouts)
+    tl = layouts[min(t.get("title_layout", 0), len(layouts) - 1)]
+    cl = layouts[min(t.get("content_layout", 1), len(layouts) - 1)]
+    sw, sh = _in(prs.slide_width), _in(prs.slide_height)
+    extra = re.sub(r"\s+", " ", extra or "").strip()[:150] if EXTRA_ON_TITLE else ""
+
+    def drop_empty(slide):
+        for ph in list(slide.placeholders):
+            if ph.has_text_frame and not ph.text_frame.text.strip():
+                ph._element.getparent().remove(ph._element)
+
+    # --- titul slayd
+    item = slides_data[0]
+    slide = prs.slides.add_slide(tl)
+    title_ph = slide.shapes.title
+    if title_ph is None:
+        title_ph = _textbox(prs, slide, 0.7, sh * 0.25, sw - 1.4, 1.6)
+    _set_title(title_ph, item["title"], 54, ff)
+    lines = []
+    if item["points"]:
+        sub = split_point(item["points"][0])[1]
+        if sub:
+            lines.append(("", sub, False))
+    if author:
+        lines.append(("", f"Tayyorladi: {author}", True))
+    if extra:
+        lines.append(("", extra, False))
+    if lines:
+        sub_ph = _find_ph(slide, (PP_PLACEHOLDER.SUBTITLE, PP_PLACEHOLDER.BODY, PP_PLACEHOLDER.OBJECT))
+        if sub_ph is None:
+            top = _in(title_ph.top) + _in(title_ph.height) + 0.2
+            sub_ph = _textbox(prs, slide, _in(title_ph.left), top, max(2.0, _in(title_ph.width)), max(1.0, sh - top - 0.6))
+        size = _fit_paras(lines, max(1.0, _in(sub_ph.width) * 0.9), max(0.5, _in(sub_ph.height) * 0.92), ff, 28, 12)
+        _write_paras(sub_ph, lines, size)
+    drop_empty(slide)
+
+    # --- mazmun slaydlari
+    for item in slides_data[1:]:
+        slide = prs.slides.add_slide(cl)
+        title_ph = slide.shapes.title
+        if title_ph is None:
+            title_ph = _textbox(prs, slide, 0.6, 0.4, sw - 1.2, 1.1)
+        _set_title(title_ph, item["title"], 40, ff)
+        paras = []
+        for ptxt in item["points"]:
+            head, body = split_point(ptxt)
+            paras.append((head, body, False))
+        if item.get("highlight"):
+            paras.append(("", item["highlight"], True))
+        body_ph = _find_ph(slide, (PP_PLACEHOLDER.BODY, PP_PLACEHOLDER.OBJECT))
+        if body_ph is None:
+            top = _in(title_ph.top) + _in(title_ph.height) + 0.15
+            body_ph = _textbox(prs, slide, 0.7, top, sw - 1.4, max(1.5, sh - top - 0.6))
+        size = _fit_paras(paras, max(1.0, _in(body_ph.width) * 0.85), max(0.5, _in(body_ph.height) * 0.9), ff)
+        _write_paras(body_ph, paras, size)
+        drop_empty(slide)
+    prs.save(output_file)
+    return t["name"]
+
 
 
 def load_hidden_ids() -> set:
@@ -1842,16 +2251,22 @@ def _build_miniapp_qs() -> str:
     hidden = sorted(t["id"] for t in BUILTIN_TEMPLATES if t["id"] not in TEMPLATE_BY_ID)
     if hidden:
         qs += "&x=" + ",".join(str(i) for i in hidden)
-    entries = ["|".join([str(t["id"]), t["name"], t["emoji"], to_hex(t["dark"]), to_hex(t["accent"]),
-                         t["header"], t["title"], t["cardstyle"], t["badge"], t["font"]])
-               for t in TEMPLATES if t.get("custom")]
-    while entries:   # manzil juda uzun bo'lib ketmasligi uchun
-        c = "&c=" + url_quote("~".join(entries), safe="")
-        if len(qs) + len(c) <= 1500:
-            qs += c
-            break
-        entries.pop()
-    return qs
+    files = ["|".join([str(t["id"]), t["name"], t["emoji"], to_hex(t["dark"]), to_hex(t["accent"]),
+                       to_hex(t["bg"]), t["font"]]) for t in TEMPLATES if t.get("kind") == "pptx"]
+    styles = ["|".join([str(t["id"]), t["name"], t["emoji"], to_hex(t["dark"]), to_hex(t["accent"]),
+                        t["header"], t["title"], t["cardstyle"], t["badge"], t["font"]])
+              for t in TEMPLATES if t.get("custom") and t.get("kind") != "pptx"]
+
+    def fit(param, entries, cur):
+        while entries:   # manzil juda uzun bo'lib ketmasligi uchun
+            c = f"&{param}=" + url_quote("~".join(entries), safe="")
+            if len(cur) + len(c) <= 1500:
+                return cur + c
+            entries.pop()
+        return cur
+
+    qs = fit("f", files, qs)
+    return fit("c", styles, qs)
 
 
 def reload_templates():
@@ -1911,6 +2326,7 @@ def delete_template(tid: int) -> str:
         with db_lock:
             _db.execute("DELETE FROM custom_templates WHERE id=?", (tid,))
             _db.commit()
+        _remove(tpl_path(tid))
     else:
         hidden = load_hidden_ids() | {tid}
         set_setting("hidden_templates", ",".join(str(i) for i in sorted(hidden)))
@@ -3060,8 +3476,21 @@ if bot:
     # ------------------------------------------------ admin: shablon qo'shish va o'chirish
     @bot.message_handler(commands=["addtemplate", "newtemplate"])
     def cmd_addtemplate(message):
-        if is_admin_msg(message):
-            wizard_start(message.chat.id, message.from_user.id)
+        if not is_admin_msg(message):
+            return
+        uid, chat_id = message.from_user.id, message.chat.id
+        parts = (message.text or "").split(maxsplit=2)
+        if len(parts) > 1 and parts[1].lower().startswith(("http://", "https://")):
+            threading.Thread(target=run_import, args=(chat_id, uid, "url", parts[1], parts[2] if len(parts) > 2 else ""),
+                             daemon=True).start()
+            return
+        src = getattr(message, "reply_to_message", None)
+        doc = getattr(src, "document", None) if src else None
+        if doc:
+            threading.Thread(target=run_import, args=(chat_id, uid, "tg", doc.file_id, " ".join(parts[1:]), "📄",
+                                                      doc.file_name or "", doc.file_size or 0), daemon=True).start()
+            return
+        wizard_start(chat_id, uid)
 
     @bot.message_handler(commands=["deltemplate", "removetemplate"])
     def cmd_deltemplate(message):
@@ -3492,7 +3921,12 @@ if bot:
         if not file_id:
             return
 
-        caption = (getattr(message, "caption", None) or "").strip().lower()
+        raw_caption = (getattr(message, "caption", None) or "").strip()
+        caption = raw_caption.lower()
+        if is_admin and message.document and (caption == "/addtemplate" or caption.startswith("/addtemplate ")):
+            threading.Thread(target=run_import, args=(message.chat.id, uid, "tg", file_id, raw_caption[len("/addtemplate"):].strip(),
+                                                      "📄", file_name, size), daemon=True).start()
+            return
         if is_admin and message.document and (caption == "/restore" or caption.startswith("/restore ")):
             begin_restore(message, file_id, size)   # zaxira fayli: ZIP uchun emas, bazani tiklash uchun
             return
@@ -3551,6 +3985,13 @@ if bot:
         if not guard(message) or not flood_ok(uid):
             return
         raw = getattr(getattr(message, "web_app_data", None), "data", "") or ""
+        try:
+            obj = json.loads(raw) if len(raw) <= 6000 else None
+        except Exception:
+            obj = None
+        if isinstance(obj, dict) and "a" in obj:   # admin Mini App'i: shablon qo'shish/o'chirish/import
+            admin_webapp_action(message, obj)
+            return
         try:
             if len(raw) > 200:
                 raise ValueError("juda uzun")
@@ -3783,13 +4224,13 @@ def wizard_text_input(uid: int, chat_id: int, message, text: str):
 def send_delete_menu(chat_id: int, uid: int, note: str = "", edit_msg_id=None):
     B = telebot.types.InlineKeyboardButton
     kb = telebot.types.InlineKeyboardMarkup(row_width=2)
-    kb.add(*[B(f"{t['emoji']} {i}. {t['name']}" + (" ⭐" if t.get("custom") else ""), callback_data=f"tdel:{t['id']}")
+    kb.add(*[B(f"{t['emoji']} {i}. {t['name']}" + (" 📄" if t.get("kind") == "pptx" else " ⭐" if t.get("custom") else ""), callback_data=f"tdel:{t['id']}")
              for i, t in enumerate(TEMPLATES, 1)])
     if load_hidden_ids():
         kb.row(B("♻️ Standart shablonlarni qaytarish", callback_data="tdel:restore"))
     kb.row(B("✖️ Yopish", callback_data="tdel:close"))
     text = (f"{note}\n\n" if note else "") + (f"🗑 O'chiriladigan shablonni tanlang ({len(TEMPLATES)} ta faol).\n"
-                                              "⭐ = o'zingiz qo'shgan shablon.")
+                                              "⭐ = o'zingiz qo'shgan, 📄 = fayl shabloni.")
     if edit_msg_id:
         try:
             bot.edit_message_text(text, chat_id, edit_msg_id, reply_markup=kb)
@@ -4000,6 +4441,113 @@ def begin_restore(message, file_id: str, size: int):
         bot.edit_message_text(text, chat_id, wait.message_id, reply_markup=kb)
     except Exception:
         bot.send_message(chat_id, text, reply_markup=kb)
+
+
+# ---------------------------------------------------------------- admin: Mini App'dan kelgan amallar, internet/fayl orqali shablon
+def validate_template_spec(spec: dict):
+    """Mini App'dan kelgan shablon tavsifini tekshiradi. Qaytaradi: (toza_spec, xato_matni)."""
+    name = clean_tpl_text(spec.get("name"), 20)
+    if len(name) < 2:
+        return None, "Nom juda qisqa (kamida 2 belgi)."
+    if any(t["name"].lower() == name.lower() for t in TEMPLATES):
+        return None, "Bunday nomli shablon allaqachon bor."
+    dark, accent = parse_hex(spec.get("dark")), parse_hex(spec.get("accent"))
+    for stage, c in (("dark", dark), ("accent", accent)):
+        err = wizard_color_error(stage, c)
+        if err:
+            return None, err.replace("⚠️ ", "")
+    emoji = (spec.get("emoji") or "").strip() or "🎨"
+    if len(emoji) > 8 or re.search(r"[A-Za-z0-9|~&=#%<>]", emoji):
+        emoji = "🎨"
+    out = {"name": name, "emoji": emoji, "dark": list(dark), "accent": list(accent)}
+    for key, options in (("header", TPL_HEADERS), ("title", TPL_TITLES), ("cardstyle", TPL_CARDS), ("badge", TPL_BADGES)):
+        if spec.get(key) not in options:
+            return None, f"Noto'g'ri qiymat: {key}"
+        out[key] = spec[key]
+    if spec.get("font") not in TPL_FONTS:
+        return None, "Noto'g'ri shrift."
+    out["font"] = spec["font"]
+    if custom_count() >= MAX_CUSTOM_TEMPLATES:
+        return None, f"Shablonlar limitga yetdi ({MAX_CUSTOM_TEMPLATES} ta). Avval bittasini o'chiring."
+    return out, ""
+
+
+def _import_ok_text(tid: int) -> str:
+    t = TEMPLATE_BY_ID[tid]
+    return (f"✅ Fayl shabloni qo'shildi: {t['emoji']} {t['name']}\n"
+            f"Shrift: {t['font']} · jami shablonlar: {len(TEMPLATES)} ta\n\n"
+            "Eslatma: fayl shablonlarida dizayn, ranglar va shriftlar shablonning o'zidan olinadi, rasmlar qo'yilmaydi. "
+            "Ko'rinish rasmi taxminiy (shablon ranglari bo'yicha).")
+
+
+def _import_error_text(e: Exception) -> str:
+    if isinstance(e, ValueError):
+        return f"❌ Shablonni qo'shib bo'lmadi: {e}."
+    print("Shablon import xatosi:", safe_err(e, 200))
+    return "❌ Shablonni qo'shib bo'lmadi: fayl yoki havola bilan muammo bor."
+
+
+def run_import(chat_id: int, uid: int, kind: str, src: str, name: str = "", emoji: str = "📄", orig: str = "", size: int = 0):
+    """kind: 'url' yoki 'tg'. Fon oqimida ishlaydi (yuklash uzoq davom etishi mumkin)."""
+    wait = None
+    try:
+        wait = bot.send_message(chat_id, "⏳ Shablon yuklab olinmoqda va tekshirilmoqda...")
+        if kind == "url":
+            data = download_template_url(src)
+            orig = orig or os.path.basename(urlparse(src).path) or "shablon.pptx"
+        else:
+            if size and size > 20 * MB:
+                raise ValueError("Telegram bot 20 MB dan katta faylni yuklab ola olmaydi")
+            data = bot.download_file(bot.get_file(src).file_path)
+        tid = import_template(data, name, kind, src, orig=orig, emoji=emoji)
+        text = _import_ok_text(tid)
+    except Exception as e:
+        text = _import_error_text(e)
+    delete_quietly(chat_id, wait.message_id if wait else None)
+    bot.send_message(chat_id, text, reply_markup=main_menu_keyboard(uid))   # amaldan keyin: yangi holat Mini App manziliga tushadi
+
+
+def admin_webapp_action(message, obj: dict):
+    """Admin Mini App'idan kelgan amal: add / del / restore / import."""
+    uid, chat_id = message.from_user.id, message.chat.id
+    if uid not in ADMIN_IDS:
+        bot.reply_to(message, "❌ Bu amal faqat admin uchun.")
+        return
+    act = str(obj.get("a"))
+    if act == "add":
+        spec, err = validate_template_spec(obj.get("spec") or {})
+        if err:
+            bot.reply_to(message, f"❌ Shablon qo'shilmadi: {err}", reply_markup=main_menu_keyboard(uid))
+            return
+        tid = add_custom_template(spec)
+        t = TEMPLATE_BY_ID[tid]
+        bot.reply_to(message, f"✅ Shablon qo'shildi: {t['emoji']} {t['name']}\nJami shablonlar: {len(TEMPLATES)} ta. "
+                              "Foydalanuvchilar uni darhol ko'radi.", reply_markup=main_menu_keyboard(uid))
+    elif act == "del":
+        ids = [i for i in (obj.get("ids") or []) if isinstance(i, int)][:40]
+        done, skipped = [], 0
+        for i in ids:
+            name = TEMPLATE_BY_ID[i]["name"] if i in TEMPLATE_BY_ID else ""
+            if delete_template(i) == "ok":
+                done.append(name)
+            else:
+                skipped += 1
+        text = (f"🗑 O'chirildi: {', '.join(done)}." if done else "Hech narsa o'chirilmadi.")
+        if skipped:
+            text += f"\n⚠️ {skipped} tasi o'chirilmadi (oxirgi shablonni o'chirib bo'lmaydi yoki topilmadi)."
+        bot.reply_to(message, text + f"\nHozir {len(TEMPLATES)} ta shablon bor.", reply_markup=main_menu_keyboard(uid))
+    elif act == "restore":
+        restore_default_templates()
+        bot.reply_to(message, f"♻️ Standart shablonlar qaytarildi. Jami: {len(TEMPLATES)} ta.", reply_markup=main_menu_keyboard(uid))
+    elif act == "import":
+        url = str(obj.get("url") or "").strip()[:600]
+        if not url:
+            bot.reply_to(message, "❌ Havola kiritilmagan.", reply_markup=main_menu_keyboard(uid))
+            return
+        threading.Thread(target=run_import, args=(chat_id, uid, "url", url, str(obj.get("name") or ""),
+                                                  str(obj.get("emoji") or "📄")), daemon=True).start()
+    else:
+        bot.reply_to(message, "❌ Noma'lum amal.", reply_markup=main_menu_keyboard(uid))
 
 
 def run_bot():
