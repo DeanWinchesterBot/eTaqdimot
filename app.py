@@ -2981,21 +2981,42 @@ def send_stats(chat_id: int, delete_msg_id=None):
     set_setting(key, str(sent.message_id))
 
 
-def users_list_text() -> str:
+USERS_PER_PAGE = 10
+
+
+def users_page(page: int = 0):
+    """(matn, klaviatura): foydalanuvchilar ro'yxatining bitta sahifasi."""
+    where = "blocked=0 AND " + NOT_ADMIN
     with db_lock:
+        total = _db.execute(f"SELECT COUNT(*) FROM users WHERE {where}").fetchone()[0]
+        pages = max(1, (total + USERS_PER_PAGE - 1) // USERS_PER_PAGE)
+        page = max(0, min(page, pages - 1))
         rows = _db.execute(
-            "SELECT id, username, credits, invited_count, created_at FROM users WHERE blocked=0 AND " + NOT_ADMIN + " ORDER BY created_at DESC"
+            f"SELECT id, username, credits, invited_count, created_at FROM users WHERE {where} "
+            "ORDER BY created_at DESC, id LIMIT ? OFFSET ?", (USERS_PER_PAGE, page * USERS_PER_PAGE)
         ).fetchall()
-    if not rows:
-        return "Hali foydalanuvchi yo'q."
-    total = len(rows)
-    lines = [f"👥 Jami foydalanuvchilar: {total}\n"]
-    for i, (uid_, uname, credits, invited, created) in enumerate(rows[:50], 1):
-        name = f"@{uname}" if uname else "—"
-        lines.append(f"{i}. {name} | id: {uid_} | 💳 {credits} | 👥 {invited} | {created or '—'}")
-    if total > 50:
-        lines.append(f"\n... va yana {total - 50} ta")
-    return "\n".join(lines)[:4000]
+    lines = [f"👥 <b>Foydalanuvchilar: {total}</b>"]
+    for i, (uid_, uname, credits, invited, created) in enumerate(rows, page * USERS_PER_PAGE + 1):
+        name = f"@{uname}" if uname else "username yo'q"
+        lines.append(f"<b>{i}. {name}</b>\n<code>{uid_}</code> · 💳 {credits} · 👥 {invited} · {(created or '—')[:10]}")
+    B = telebot.types.InlineKeyboardButton
+    kb = telebot.types.InlineKeyboardMarkup()
+    kb.row(B("⬅️", callback_data=f"users:{(page - 1) % pages}"),
+           B(f"{page + 1}/{pages} 🔄", callback_data=f"users:{page}"),
+           B("➡️", callback_data=f"users:{(page + 1) % pages}"))
+    return "\n\n".join(lines), kb
+
+
+def send_users(chat_id: int, delete_msg_id=None):
+    """Oldingi ro'yxatni (va buyruq xabarini) o'chirib, yangisini yuboradi."""
+    key = f"lastusers:{chat_id}"
+    old = get_setting(key)
+    if old.isdigit():
+        delete_quietly(chat_id, int(old))
+    delete_quietly(chat_id, delete_msg_id)
+    text, kb = users_page()
+    sent = bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=kb)
+    set_setting(key, str(sent.message_id))
 
 
 def admin_keyboard():
@@ -3449,7 +3470,7 @@ if bot:
         if text == BTN_A_STATS:
             send_stats(chat_id)
         elif text == BTN_A_USERS:
-            bot.send_message(chat_id, users_list_text(), reply_markup=kb)
+            send_users(chat_id, message.message_id)
         elif text == BTN_A_PROMOS:
             rows = list_promos()
             bot.send_message(chat_id, "🎟 Promokodlar:\n" + "\n".join(f"{c}: +{cr} slayd, {u}/{m} ishlatilgan" for c, cr, m, u in rows)
@@ -3467,6 +3488,18 @@ if bot:
         elif text == BTN_A_HELP:
             bot.send_message(chat_id, ADMIN_HELP, reply_markup=kb)
 
+    @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("users:"))
+    def cb_users_page(call):
+        ack(call)
+        if call.from_user.id not in ADMIN_IDS:
+            return
+        text, kb = users_page(int(call.data.split(":")[1]))
+        try:
+            bot.edit_message_text(text, call.message.chat.id, call.message.message_id,
+                                  parse_mode="HTML", reply_markup=kb)
+        except Exception as e:   # matn o'zgarmagan bo'lsa Telegram xato qaytaradi
+            print("Ro'yxatni yangilab bo'lmadi:", safe_err(e, 100))
+
     @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("adm:"))
     def cb_admin_panel(call):
         if call.from_user.id not in ADMIN_IDS:
@@ -3477,7 +3510,7 @@ if bot:
         if action == "stats":
             send_stats(chat_id)
         elif action == "users":
-            bot.send_message(chat_id, users_list_text())
+            send_users(chat_id)
         elif action == "promos":
             rows = list_promos()
             bot.send_message(chat_id, "🎟 Promokodlar:\n" + "\n".join(f"{c}: +{cr} slayd, {u}/{m} ishlatilgan" for c, cr, m, u in rows)
@@ -3923,7 +3956,7 @@ if bot:
     @bot.message_handler(commands=["users", "foydalanuvchilar", "userlar"])
     def cmd_users(message):
         if is_admin_msg(message):
-            bot.reply_to(message, users_list_text())
+            send_users(message.chat.id, message.message_id)
 
     # ------------------------------------------------ fayllar (ZIP uchun)
     @bot.message_handler(content_types=["document", "photo", "video", "audio", "voice"])
