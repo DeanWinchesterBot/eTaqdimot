@@ -37,6 +37,7 @@ FREE_START = int(os.environ.get("FREE_START", "1"))          # yangi foydalanuvc
 REFERRAL_BONUS = int(os.environ.get("REFERRAL_BONUS", "1"))  # har bir taklif qilingan do'st uchun
 REFERRAL_MAX = int(os.environ.get("REFERRAL_MAX", "100"))    # bitta foydalanuvchi eng ko'pi bilan nechta taklif uchun bonus oladi (0 = cheksiz)
 ADMIN_IDS = {int(x) for x in os.environ.get("ADMIN_IDS", "").replace(" ", "").split(",") if x.isdigit()}  # limitsiz
+NOT_ADMIN = "id NOT IN (" + ",".join(str(x) for x in ADMIN_IDS | {0}) + ")"  # adminlar user hisoblanmaydi
 DB_PATH = os.environ.get("DB_PATH") or ("/data/etaqdimot.db" if os.path.isdir("/data") else "etaqdimot.db")
 USE_IMAGES = os.environ.get("USE_IMAGES", "1") == "1"
 MAX_IMAGES = int(os.environ.get("MAX_IMAGES", "6"))
@@ -335,13 +336,28 @@ def find_user(arg: str):
 
 def list_user_ids():
     with db_lock:
-        return [r[0] for r in _db.execute("SELECT id FROM users WHERE blocked=0").fetchall()]
+        return [r[0] for r in _db.execute(f"SELECT id FROM users WHERE blocked=0 AND {NOT_ADMIN}").fetchall()]
 
 
 def mark_blocked(uid: int):
     with db_lock:
         _db.execute("UPDATE users SET blocked=1 WHERE id=?", (uid,))
         _db.commit()
+
+
+def check_blocked_loop():
+    """Botni bloklaganlarni aniqlaydi: ishga tushganda va har 24 soatda."""
+    while True:
+        for uid in list_user_ids():
+            try:
+                bot.send_chat_action(uid, "typing")
+            except ApiTelegramException as e:
+                if getattr(e, "error_code", None) == 403:
+                    mark_blocked(uid)
+            except Exception:
+                pass
+            time.sleep(0.1)
+        time.sleep(24 * 3600)
 
 
 def log_slide(uid: int, topic: str, n: int):
@@ -357,11 +373,11 @@ def stats_summary() -> dict:
     with db_lock:
         q = lambda sql, *a: _db.execute(sql, a).fetchone()[0] or 0
         return {
-            "total": q("SELECT COUNT(*) FROM users"),
-            "new_today": q(f"SELECT COUNT(*) FROM users WHERE {_SQL_DAY}={_SQL_TODAY}"),
-            "blocked": q("SELECT SUM(blocked) FROM users"),
-            "credits": q("SELECT SUM(credits) FROM users"),
-            "referrals": q("SELECT SUM(invited_count) FROM users"),
+            "total": q(f"SELECT COUNT(*) FROM users WHERE blocked=0 AND {NOT_ADMIN}"),
+            "new_today": q(f"SELECT COUNT(*) FROM users WHERE blocked=0 AND {NOT_ADMIN} AND {_SQL_DAY}={_SQL_TODAY}"),
+            "blocked": q(f"SELECT SUM(blocked) FROM users WHERE {NOT_ADMIN}"),
+            "credits": q(f"SELECT SUM(credits) FROM users WHERE {NOT_ADMIN}"),
+            "referrals": q(f"SELECT SUM(invited_count) FROM users WHERE {NOT_ADMIN}"),
             "slides_today": q(f"SELECT COUNT(*) FROM slides_log WHERE {_SQL_DAY}={_SQL_TODAY}"),
             "slides_total": q("SELECT COUNT(*) FROM slides_log"),
             "active_today": q(f"SELECT COUNT(DISTINCT uid) FROM slides_log WHERE {_SQL_DAY}={_SQL_TODAY}"),
@@ -566,7 +582,7 @@ def run_broadcast(admin_chat: int, action: dict):
     try:
         if action["type"] == "giftall":
             with db_lock:
-                _db.execute("UPDATE users SET credits = credits + ?", (action["n"],))
+                _db.execute(f"UPDATE users SET credits = credits + ? WHERE blocked=0 AND {NOT_ADMIN}", (action["n"],))
                 _db.commit()
         ids = list_user_ids()
         sent = failed = blocked = 0
@@ -2968,7 +2984,7 @@ def send_stats(chat_id: int, delete_msg_id=None):
 def users_list_text() -> str:
     with db_lock:
         rows = _db.execute(
-            "SELECT id, username, credits, invited_count, created_at FROM users ORDER BY created_at DESC"
+            "SELECT id, username, credits, invited_count, created_at FROM users WHERE blocked=0 AND " + NOT_ADMIN + " ORDER BY created_at DESC"
         ).fetchall()
     if not rows:
         return "Hali foydalanuvchi yo'q."
@@ -3684,6 +3700,18 @@ if bot:
             print("Xavfsizlik nusxasi yuborilmadi:", safe_err(e, 100))
         finally:
             _remove_db(safety)
+
+    @bot.my_chat_member_handler()
+    def on_my_chat_member(update):
+        if update.chat.type != "private":
+            return
+        status = update.new_chat_member.status
+        if status == "kicked":
+            mark_blocked(update.chat.id)
+        elif status == "member":
+            with db_lock:
+                _db.execute("UPDATE users SET blocked=0 WHERE id=?", (update.chat.id,))
+                _db.commit()
 
     @bot.message_handler(commands=["stats", "statistika"])
     def cmd_stats(message):
@@ -4638,10 +4666,12 @@ def run_bot():
     print("Zaxira AI:", [f"{n} ({m})" for n, _b, _k, m in fallback_providers()] or "yo'q (GROQ_API_KEY kiritilmagan)")
     print(f"Yuklama: {BOT_THREADS} ta qabul oqimi, {SLIDE_WORKERS} ta slayd ishchisi, navbat {SLIDE_QUEUE_MAX} gacha, bir so'rov {JOB_TIMEOUT_SEC} soniyagacha")
     print(f"Fayl limitlari: kuniga {FILE_DAILY_LIMIT} ta, {FILE_TTL_MIN} daqiqa saqlanadi, ZIP qismi {ZIP_PART_MB} MB, umumiy {FILE_GLOBAL_MB} MB")
+    threading.Thread(target=check_blocked_loop, daemon=True).start()
     print("Telegram bot polling boshlandi...")
     while True:
         try:
-            bot.infinity_polling(skip_pending=True, timeout=20, long_polling_timeout=20)
+            bot.infinity_polling(skip_pending=True, timeout=20, long_polling_timeout=20,
+                                 allowed_updates=telebot.util.update_types)
         except Exception as e:
             print("Polling xatosi:", safe_err(e))
             time.sleep(5)
