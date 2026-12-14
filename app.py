@@ -3394,7 +3394,18 @@ if bot:
             ack(call)
         elif action == "tpl":
             ack(call)
-            send_single_template(chat_id, uid, first_tpl_id(get_template(uid)))
+            d["step"] = None
+            delete_quietly(chat_id, d.get("prompt_msg_id"))
+            d["prompt_msg_id"] = None
+            if MINIAPP_URL:
+                # tg.sendData faqat pastki (reply) klaviaturadagi web_app tugmasidan ishlaydi
+                kb = telebot.types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True)
+                kb.row(templates_button(uid))
+                sent = bot.send_message(chat_id, "🎨 Shablon tanlash uchun pastdagi «🎨 Shablonlar» tugmasini bosing 👇",
+                                        reply_markup=kb)
+                d["prompt_msg_id"] = sent.message_id
+            else:
+                send_single_template(chat_id, uid, first_tpl_id(get_template(uid)))
         elif action == "cancel":
             clear_draft(uid)
             delete_quietly(chat_id, d.get("prompt_msg_id"))
@@ -4003,10 +4014,18 @@ if bot:
                          reply_markup=main_menu_keyboard(uid))
             return
         set_template(uid, tid)
-        refresh_panel(uid)
+        d = get_draft(uid)
+        has_draft = bool(d and "topic" in d)
         name = TEMPLATE_BY_ID[tid]["name"] if tid else "Tasodifiy (har safar boshqa)"
         # klaviatura qayta yuboriladi: Mini App tugmasi yangi tanlovni (?cur=) biladigan bo'ladi
         bot.reply_to(message, f"✅ Shablon tanlandi: {name}", reply_markup=main_menu_keyboard(uid))
+        if has_draft:   # qoralama oynasi chatning pastiga qayta chiqariladi
+            delete_quietly(d.get("chat_id"), d.get("prompt_msg_id"))
+            delete_quietly(d.get("chat_id"), d.get("panel_msg_id"))
+            d["prompt_msg_id"] = None
+            sent = bot.send_message(message.chat.id, draft_summary_text(d, uid), parse_mode="HTML",
+                                    reply_markup=draft_keyboard(d))
+            d["panel_msg_id"] = sent.message_id
 
     # ------------------------------------------------ oddiy matn: kutilayotgan javob yoki yangi mavzu
     @bot.message_handler(content_types=["text"])
