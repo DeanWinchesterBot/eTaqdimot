@@ -3791,6 +3791,12 @@ if bot:
                 _db.execute("UPDATE users SET blocked=0 WHERE id=?", (update.chat.id,))
                 _db.commit()
 
+    @bot.message_handler(content_types=["pinned_message"])
+    def remove_pin_notice(message):
+        # "... xabarni qadadi" degan xizmat yozuvini o'chiradi
+        if message.chat.type == "private":
+            delete_quietly(message.chat.id, message.message_id)
+
     @bot.message_handler(commands=["banner"])
     def cmd_banner(message):
         if not is_admin_msg(message):
