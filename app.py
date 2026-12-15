@@ -345,6 +345,50 @@ def mark_blocked(uid: int):
         _db.commit()
 
 
+def show_banner(uid: int):
+    """Bannerni foydalanuvchi chatida qadaydi; bor bo'lsa, matnini tahrirlaydi."""
+    text = get_setting("banner")
+    if not text:
+        return
+    key = f"banner:{uid}"
+    old = get_setting(key)
+    try:
+        if old.isdigit():
+            try:
+                bot.edit_message_text(text, uid, int(old))
+                bot.pin_chat_message(uid, int(old), disable_notification=True)
+                return
+            except ApiTelegramException as e:
+                if "not modified" in str(e):
+                    return
+                if getattr(e, "error_code", None) != 400:
+                    raise
+        sent = bot.send_message(uid, text, disable_notification=True)
+        set_setting(key, str(sent.message_id))
+        bot.pin_chat_message(uid, sent.message_id, disable_notification=True)
+    except ApiTelegramException as e:
+        if getattr(e, "error_code", None) == 403:
+            mark_blocked(uid)
+        else:
+            print("Banner xatosi:", safe_err(e, 100))
+    except Exception as e:
+        print("Banner xatosi:", safe_err(e, 100))
+
+
+def banner_all(admin_chat: int, remove: bool):
+    ids = set(list_user_ids()) | set(ADMIN_IDS)
+    for uid in ids:
+        if remove:
+            old = get_setting(f"banner:{uid}")
+            if old.isdigit():
+                delete_quietly(uid, int(old))
+                set_setting(f"banner:{uid}", "")
+        else:
+            show_banner(uid)
+        time.sleep(0.1)
+    bot.send_message(admin_chat, "✅ Banner o'chirildi." if remove else "✅ Banner yangilandi.")
+
+
 def check_blocked_loop():
     """Botni bloklaganlarni aniqlaydi: ishga tushganda va har 24 soatda."""
     while True:
@@ -3085,6 +3129,7 @@ if bot:
         if is_banned(uid):
             return
         clear_draft(uid)
+        show_banner(uid)
         if uid in ADMIN_IDS:
             mode = "🔒 TEST (faqat adminlar)" if get_mode() == "test" else "🌐 LIVE (hamma uchun)"
             bot.reply_to(
@@ -3745,6 +3790,19 @@ if bot:
             with db_lock:
                 _db.execute("UPDATE users SET blocked=0 WHERE id=?", (update.chat.id,))
                 _db.commit()
+
+    @bot.message_handler(commands=["banner"])
+    def cmd_banner(message):
+        if not is_admin_msg(message):
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2:
+            bot.reply_to(message, "Qadaladigan yozuv: /banner Botga xush kelibsiz!\nO'chirish: /banner off")
+            return
+        remove = parts[1].strip().lower() == "off"
+        set_setting("banner", "" if remove else parts[1].strip())
+        bot.reply_to(message, "⏳ Bajarilyapti...")
+        threading.Thread(target=banner_all, args=(message.chat.id, remove), daemon=True).start()
 
     @bot.message_handler(commands=["stats", "statistika"])
     def cmd_stats(message):
