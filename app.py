@@ -6,6 +6,7 @@ import json
 import math
 import glob
 import uuid
+import hashlib
 import random
 import time
 import sqlite3
@@ -3025,6 +3026,7 @@ def send_stats(chat_id: int, delete_msg_id=None):
     set_setting(key, str(sent.message_id))
 
 
+pending_tplfile: dict = {}
 USERS_PER_PAGE = 10
 
 
@@ -3770,14 +3772,18 @@ if bot:
             _remove_db(p["path"])
         s = stats_summary()
         say(f"✅ Baza tiklandi: {s['total']} foydalanuvchi · {s['slides_total']} slayd · {s['credits']} kredit.")
+        safety_enc = None
         try:
-            with open(safety, "rb") as f:
+            safety_enc = encrypt_backup_file(safety)
+            with open(safety_enc, "rb") as f:
                 bot.send_document(chat_id, f, caption="🗄 Tiklashdan oldingi baza nusxasi (xavfsizlik uchun saqlab qo'ying).",
-                                  visible_file_name="etaqdimot_tiklashdan_oldin.db")
+                                  visible_file_name="etaqdimot_tiklashdan_oldin.db" + (".enc" if safety_enc != safety else ""))
         except Exception as e:
             print("Xavfsizlik nusxasi yuborilmadi:", safe_err(e, 100))
         finally:
             _remove_db(safety)
+            if safety_enc and safety_enc != safety:
+                _remove_db(safety_enc)
 
     @bot.my_chat_member_handler()
     def on_my_chat_member(update):
@@ -4023,6 +4029,27 @@ if bot:
             send_users(message.chat.id, message.message_id)
 
     # ------------------------------------------------ fayllar (ZIP uchun)
+    @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("tplfile:"))
+    def cb_tplfile(call):
+        ack(call)
+        uid, chat_id = call.from_user.id, call.message.chat.id
+        if uid not in ADMIN_IDS:
+            return
+        _, ans, mid = call.data.split(":")
+        item = pending_tplfile.pop((chat_id, int(mid)), None)
+        delete_quietly(chat_id, call.message.message_id)
+        now = time.time()
+        for k in [k for k, v in pending_tplfile.items() if now - v[3] > 3600]:
+            pending_tplfile.pop(k, None)
+        if ans != "yes":
+            return
+        if not item:
+            bot.send_message(chat_id, "Bu oyna eskirgan. Faylni qayta yuboring.")
+            return
+        file_id, file_name, size, _t = item
+        threading.Thread(target=run_import, args=(chat_id, uid, "tg", file_id, "", "📄", file_name, size),
+                         daemon=True).start()
+
     @bot.message_handler(content_types=["document", "photo", "video", "audio", "voice"])
     def handle_files(message):
         if not is_private(message):
@@ -4062,6 +4089,17 @@ if bot:
         if is_admin and message.document and (caption == "/addtemplate" or caption.startswith("/addtemplate ")):
             threading.Thread(target=run_import, args=(message.chat.id, uid, "tg", file_id, raw_caption[len("/addtemplate"):].strip(),
                                                       "📄", file_name, size), daemon=True).start()
+            return
+        if (is_admin and message.document and not raw_caption
+                and file_name.lower().endswith((".pptx", ".potx"))):
+            # admin slayd fayli tashladi: shablon qilib qo'shishni taklif qilamiz
+            B = telebot.types.InlineKeyboardButton
+            kb = telebot.types.InlineKeyboardMarkup()
+            kb.row(B("✅ Shablon qilib qo'shish", callback_data=f"tplfile:yes:{message.message_id}"),
+                   B("❌ Yo'q", callback_data=f"tplfile:no:{message.message_id}"))
+            pending_tplfile[(message.chat.id, message.message_id)] = (file_id, file_name, size, time.time())
+            bot.reply_to(message, f"📄 «{file_name}» — shu faylni shablon qilib qo'shaymi?\n"
+                                  "Dizayn, ranglar va shriftlar shu slaydlardan olinadi.", reply_markup=kb)
             return
         if is_admin and message.document and (caption == "/restore" or caption.startswith("/restore ")):
             begin_restore(message, file_id, size)   # zaxira fayli: ZIP uchun emas, bazani tiklash uchun
@@ -4417,6 +4455,43 @@ def backup_due(hour_now: int, last_ts: float, now_ts: float) -> bool:
     return (hour_now == BACKUP_HOUR and gap > 20 * 3600) or gap > 36 * 3600
 
 
+BACKUP_PASSWORD = (os.environ.get("BACKUP_PASSWORD") or "").strip()
+_ENC_MAGIC = b"ETQ1"
+
+
+def _enc_key(salt: bytes) -> bytes:
+    return hashlib.scrypt(BACKUP_PASSWORD.encode(), salt=salt, n=2**15, r=8, p=1, dklen=32, maxmem=64 * MB)
+
+
+def encrypt_backup_file(path: str) -> str:
+    """BACKUP_PASSWORD bo'lsa, faylni AES-256-GCM bilan shifrlaydi (yangi fayl yo'lini qaytaradi).
+    Parol bor-u, shifrlab bo'lmasa — xato beradi: zaxira ochiq holda yuborilmaydi."""
+    if not BACKUP_PASSWORD:
+        return path
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    salt, nonce = os.urandom(16), os.urandom(12)
+    with open(path, "rb") as f:
+        data = f.read()
+    blob = _ENC_MAGIC + salt + nonce + AESGCM(_enc_key(salt)).encrypt(nonce, data, _ENC_MAGIC)
+    out = path + ".enc"
+    with open(out, "wb") as f:
+        f.write(blob)
+    return out
+
+
+def decrypt_backup_bytes(data: bytes) -> bytes:
+    if data[:4] != _ENC_MAGIC:
+        return data
+    if not BACKUP_PASSWORD:
+        raise ValueError("fayl shifrlangan, lekin BACKUP_PASSWORD sozlanmagan")
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    salt, nonce, body = data[4:20], data[20:32], data[32:]
+    try:
+        return AESGCM(_enc_key(salt)).decrypt(nonce, body, _ENC_MAGIC)
+    except Exception:
+        raise ValueError("parol noto'g'ri yoki fayl buzilgan")
+
+
 def send_backup(chat_ids=None, reason: str = "avtomatik") -> int:
     """Baza nusxasini adminlarga fayl qilib yuboradi. Qaytaradi: nechta adminga yetdi."""
     ids = list(chat_ids) if chat_ids else sorted(ADMIN_IDS)
@@ -4428,6 +4503,7 @@ def send_backup(chat_ids=None, reason: str = "avtomatik") -> int:
     stamp = time.strftime("%Y-%m-%d_%H%M", local_now())
     tmp = f"backup_{uuid.uuid4().hex[:8]}.db"
     zpath = None
+    enc_path = None
     ok = 0
     try:
         make_db_snapshot(tmp)
@@ -4437,6 +4513,9 @@ def send_backup(chat_ids=None, reason: str = "avtomatik") -> int:
             with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 zf.write(tmp, f"etaqdimot_{stamp}.db")
             path, name = zpath, f"etaqdimot_{stamp}.zip"
+        if BACKUP_PASSWORD:
+            enc_path = encrypt_backup_file(path)
+            path, name = enc_path, name + ".enc"
         caption = (f"💾 Baza zaxira nusxasi ({reason})\n"
                    f"👥 {s['total']} foydalanuvchi · 📄 {s['slides_total']} slayd · 💳 {s['credits']} kredit\n\n"
                    "Tiklash: shu faylga reply qilib /restore yozing.")
@@ -4453,6 +4532,8 @@ def send_backup(chat_ids=None, reason: str = "avtomatik") -> int:
         _remove_db(tmp)
         if zpath:
             _remove_db(zpath)
+        if enc_path:
+            _remove_db(enc_path)
     if ok:
         set_setting("last_backup", str(int(time.time())))
     return ok
@@ -4474,6 +4555,7 @@ def backup_loop():
 def prepare_restore_file(data: bytes) -> str:
     """Yuborilgan fayl (.db yoki ichida bitta .db bor .zip) ni vaqtinchalik faylga yozadi."""
     path = f"restore_{uuid.uuid4().hex[:10]}.db"
+    data = decrypt_backup_bytes(data)
     try:
         if data[:2] == b"PK":
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
