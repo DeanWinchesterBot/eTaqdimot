@@ -434,104 +434,6 @@ def analytics_data(days: int) -> dict:
     return out
 
 
-def _an_font(size: int):
-    from PIL import ImageFont
-    for name in ("DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "Arial.ttf"):
-        try:
-            return ImageFont.truetype(name, size)
-        except Exception:
-            continue
-    return _font_for_preview(size)
-
-
-def render_analytics(metric: str, days: int):
-    """Analitika rasmi (PNG, BytesIO) va qisqa matn."""
-    from PIL import Image, ImageDraw
-    data = analytics_data(days)
-    SC = 2
-    W, H = 1080 * SC, 1180 * SC
-    img = Image.new("RGB", (W, H), (255, 255, 255))
-    d = ImageDraw.Draw(img, "RGBA")
-    f = lambda px: _an_font(px * SC)
-    INK, MUTED, LINE, ACC = (24, 28, 38), (112, 120, 134), (226, 229, 236), (37, 99, 235)
-    GREEN, RED = (22, 163, 74), (220, 38, 38)
-    P = 48 * SC
-
-    d.text((P, 44 * SC), "Analitika", fill=INK, font=f(54))
-    d.text((P, 112 * SC), f"So'nggi {days} kun · oldingi {days} kun bilan solishtirilgan", fill=MUTED, font=f(28))
-
-    # ko'rsatkich kartalari
-    tile_w = (W - 2 * P - 2 * 20 * SC) // 3
-    for i, key in enumerate(("n", "s", "a")):
-        x0 = P + i * (tile_w + 20 * SC)
-        y0, y1 = 170 * SC, 392 * SC
-        sel = key == metric
-        d.rounded_rectangle((x0, y0, x0 + tile_w, y1), radius=18 * SC, fill=(244, 247, 255) if sel else (248, 249, 251),
-                            outline=ACC if sel else LINE, width=(3 if sel else 1) * SC)
-        d.text((x0 + 22 * SC, y0 + 20 * SC), {"n": "Yangi", "s": "Slaydlar", "a": "Faol"}[key], fill=MUTED, font=f(27))
-        d.text((x0 + 22 * SC, y0 + 62 * SC), f"{data['sum'][key]:,}".replace(",", " "), fill=INK, font=f(62))
-        cur, prev = data["sum"][key], data["prev"][key]
-        if prev:
-            ch = (cur - prev) / prev * 100
-            txt, col = f"{'+' if ch >= 0 else '−'}{abs(ch):.0f}%", GREEN if ch >= 0 else RED
-        else:
-            txt, col = ("yangi" if cur else "—"), MUTED
-        d.text((x0 + 22 * SC, y0 + 146 * SC), txt, fill=col, font=f(30))
-        d.text((x0 + 22 * SC + 130 * SC, y0 + 152 * SC), f"oldin {prev}", fill=MUTED, font=f(22))
-
-    # grafik
-    series = data[metric]
-    title = _AN_METRICS[metric]
-    d.text((P, 430 * SC), title, fill=INK, font=f(36))
-    cx0, cy0, cx1, cy1 = P + 70 * SC, 520 * SC, W - P, 1040 * SC
-    top = max(max(series), 1)
-    step = 1
-    for cand in (1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000):
-        step = cand
-        if top / cand <= 4:
-            break
-    ymax = step * (int(top / step) + (1 if top % step else 0)) or step
-    for i in range(0, ymax + 1, step):
-        y = cy1 - (cy1 - cy0) * i / ymax
-        d.line((cx0, y, cx1, y), fill=LINE, width=SC)
-        d.text((P, y - 14 * SC), str(i), fill=MUTED, font=f(24))
-    n = len(series)
-    xs = [cx0 + (cx1 - cx0) * (i / max(1, n - 1)) for i in range(n)]
-    ys = [cy1 - (cy1 - cy0) * v / ymax for v in series]
-    poly = [(xs[0], cy1)] + list(zip(xs, ys)) + [(xs[-1], cy1)]
-    d.polygon(poly, fill=ACC + (38,))
-    d.line(list(zip(xs, ys)), fill=ACC, width=4 * SC, joint="curve")
-    if n <= 31:
-        for x, y in zip(xs, ys):
-            d.ellipse((x - 5 * SC, y - 5 * SC, x + 5 * SC, y + 5 * SC), fill=ACC)
-    # eng yuqori nuqta
-    pk = max(range(n), key=lambda i: series[i])
-    if series[pk] > 0:
-        lab = str(series[pk])
-        tw = d.textlength(lab, font=f(26))
-        bx = min(max(xs[pk] - tw / 2 - 12 * SC, cx0), cx1 - tw - 24 * SC)
-        d.rounded_rectangle((bx, ys[pk] - 52 * SC, bx + tw + 24 * SC, ys[pk] - 14 * SC), radius=10 * SC, fill=INK)
-        d.text((bx + 12 * SC, ys[pk] - 49 * SC), lab, fill=(255, 255, 255), font=f(26))
-    # sanalar
-    ticks = list(range(n)) if n <= 10 else sorted({0, n - 1, *(round(i * (n - 1) / 4) for i in range(1, 4))})
-    for i in ticks:
-        dt = data["dates"][i]
-        lab = f"{dt.day:02d}.{dt.month:02d}"
-        tw = d.textlength(lab, font=f(24))
-        x = min(max(xs[i] - tw / 2, cx0 - 10 * SC), cx1 - tw)
-        d.text((x, cy1 + 16 * SC), lab, fill=MUTED, font=f(24))
-    d.line((P, 1110 * SC, W - P, 1110 * SC), fill=LINE, width=SC)
-    d.text((P, 1126 * SC), f"Jami foydalanuvchilar: {data['total_users']}", fill=MUTED, font=f(26))
-
-    img = img.resize((W // SC, H // SC), Image.LANCZOS)
-    buf = io.BytesIO()
-    img.save(buf, "PNG", optimize=True)
-    buf.seek(0)
-    cur, prev = data["sum"][metric], data["prev"][metric]
-    cap = f"📈 {title}: {cur} (oldingi {days} kun: {prev})"
-    return buf, cap
-
-
 def _b36(n: int) -> str:
     n = max(0, int(n))
     chars = "0123456789abcdefghijklmnopqrstuvwxyz"
@@ -574,38 +476,21 @@ def analytics_webapp_url():
     return url
 
 
-def analytics_keyboard(metric: str, days: int):
-    B = telebot.types.InlineKeyboardButton
-    kb = telebot.types.InlineKeyboardMarkup()
-    kb.row(*[B(("✅ " if m == metric else "") + lab, callback_data=f"an:{m}:{days}")
-             for m, lab in (("n", "👥 Yangi"), ("s", "📄 Slayd"), ("a", "🔥 Faol"))])
-    kb.row(*[B(("✅ " if dd == days else "") + f"{dd} kun", callback_data=f"an:{metric}:{dd}") for dd in (7, 28, 90)])
-    try:
-        url = analytics_webapp_url()
-    except Exception as e:
-        print("Analitika Mini App manzili tayyorlanmadi:", safe_err(e, 100))
-        url = None
-    if url:
-        kb.row(B("📊 Mini appda ochish", web_app=telebot.types.WebAppInfo(url=url)))
-    return kb
-
-
 def daily_report_loop():
-    """Har kuni REPORT_HOUR da adminlarga oxirgi 7 kunlik analitikani yuboradi."""
+    """Har kuni REPORT_HOUR da adminlarga qisqa matnli hisobot yuboradi (klaviatura ham yangilanadi, shunda Analitika yangi ma'lumot oladi)."""
     while True:
         try:
             now = local_now()
             today = time.strftime("%Y-%m-%d", now)
             if now.tm_hour >= REPORT_HOUR and get_setting("last_report") != today:
                 set_setting("last_report", today)
-                buf, cap = render_analytics("s", 7)
                 st = stats_summary()
-                cap = (f"📊 Kunlik hisobot\n👥 Bugun yangi: {st['new_today']} · jami {st['total']}\n"
-                       f"📄 Bugun slayd: {st['slides_today']} · faol: {st['active_today']}\n" + cap)
+                text = (f"📊 Kunlik hisobot\n👥 Bugun yangi: {st['new_today']} · jami {st['total']}\n"
+                        f"📄 Bugun slayd: {st['slides_today']} · faol: {st['active_today']}\n"
+                        "Grafiklar: «📈 Analitika» tugmasida.")
                 for aid in ADMIN_IDS:
                     try:
-                        buf.seek(0)
-                        bot.send_photo(aid, buf, caption=cap, reply_markup=analytics_keyboard("s", 7))
+                        bot.send_message(aid, text, reply_markup=main_menu_keyboard(aid))
                     except Exception as e:
                         print("Hisobot yuborilmadi:", safe_err(e, 100))
         except Exception as e:
@@ -853,7 +738,7 @@ ADMIN_HELP = (
     "/clearnews — yangilikni o'chirish\n"
     "/users — foydalanuvchilar ro'yxati (sahifalar bilan)\n"
     "/blocked — botni bloklaganlar ro'yxati\n"
-    "/analytics — kunlik grafik va solishtirish (7/28/90 kun)"
+    "/analytics — Analitika tugmasini yangilash"
 )
 pending_actions = {}
 
@@ -1977,6 +1862,7 @@ BTN_ADMIN = "🛠 Admin panel"
 
 # Admin uchun alohida menyu (oddiy foydalanuvchi tugmalari adminga ko'rsatilmaydi)
 BTN_A_STATS = "📊 Statistika"
+BTN_A_ANALYTICS = "📈 Analitika"
 BTN_A_USERS = "👥 Foydalanuvchilar"
 BTN_A_PROMOS = "🎟 Promokodlar"
 BTN_A_NEWS = "📢 Yangilik"
@@ -2019,9 +1905,19 @@ def templates_button(uid: int):
 def main_menu_keyboard(uid: int):
     kb = telebot.types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
     if uid in ADMIN_IDS:   # admin: faqat admin tugmalari
-        kb.row(BTN_A_STATS, BTN_A_USERS)
-        kb.row(BTN_A_PROMOS, BTN_A_NEWS)
-        kb.row(BTN_A_MODE, BTN_A_HELP)
+        an_url = None
+        if MINIAPP_URL:
+            try:
+                an_url = analytics_webapp_url()
+            except Exception as e:
+                print("Analitika tugmasi tayyorlanmadi:", safe_err(e, 100))
+        if an_url:   # grafiklar faqat Mini App'da: har safar klaviatura yuborilganda yangi ma'lumot bilan
+            kb.row(BTN_A_STATS, telebot.types.KeyboardButton(BTN_A_ANALYTICS, web_app=telebot.types.WebAppInfo(url=an_url)))
+        else:
+            kb.row(BTN_A_STATS)
+        kb.row(BTN_A_USERS, BTN_A_PROMOS)
+        kb.row(BTN_A_NEWS, BTN_A_MODE)
+        kb.row(BTN_A_HELP)
         if MINIAPP_URL:   # shablonlarni boshqarish Mini App'da ochiladi
             kb.row(telebot.types.KeyboardButton(BTN_A_TPL_APP, web_app=telebot.types.WebAppInfo(url=miniapp_url(uid, admin=True))))
         else:
@@ -4366,30 +4262,8 @@ if bot:
     def cmd_analytics(message):
         if not is_admin_msg(message):
             return
-        delete_quietly(message.chat.id, message.message_id)
-        key = f"lastan:{message.chat.id}"
-        old = get_setting(key)
-        if old.isdigit():
-            delete_quietly(message.chat.id, int(old))
-        buf, cap = render_analytics("n", 28)
-        sent = bot.send_photo(message.chat.id, buf, caption=cap, reply_markup=analytics_keyboard("n", 28))
-        set_setting(key, str(sent.message_id))
-
-    @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("an:"))
-    def cb_analytics(call):
-        ack(call)
-        if call.from_user.id not in ADMIN_IDS:
-            return
-        try:
-            _, m, dd = call.data.split(":")
-            dd = int(dd)
-            if m not in _AN_METRICS or dd not in (7, 28, 90):
-                return
-            buf, cap = render_analytics(m, dd)
-            bot.edit_message_media(telebot.types.InputMediaPhoto(buf, caption=cap), call.message.chat.id,
-                                   call.message.message_id, reply_markup=analytics_keyboard(m, dd))
-        except Exception as e:
-            print("Analitika yangilanmadi:", safe_err(e, 100))
+        bot.send_message(message.chat.id, "📈 Analitika Mini App'da ochiladi: pastdagi «📈 Analitika» tugmasini bosing.",
+                         reply_markup=main_menu_keyboard(message.from_user.id))
 
     @bot.message_handler(commands=["blocked", "bloklaganlar"])
     def cmd_blocked(message):
@@ -5338,6 +5212,9 @@ def admin_webapp_action(message, obj: dict):
         bot.reply_to(message, "❌ Bu amal faqat admin uchun.")
         return
     act = str(obj.get("a"))
+    if act == "an":   # Analitika Mini App'idagi «Yangilash»: klaviatura yangi ma'lumot bilan qayta yuboriladi
+        bot.send_message(chat_id, "🔄 Ma'lumot yangilandi. «📈 Analitika» tugmasini qayta bosing.", reply_markup=main_menu_keyboard(uid))
+        return
     if act == "add":
         spec, err = validate_template_spec(obj.get("spec") or {})
         if err:
