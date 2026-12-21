@@ -7,6 +7,7 @@ import math
 import glob
 import uuid
 import hashlib
+import zlib
 import random
 import time
 import sqlite3
@@ -390,6 +391,245 @@ def banner_all(admin_chat: int, remove: bool):
     bot.send_message(admin_chat, "✅ Banner o'chirildi." if remove else "✅ Banner yangilandi.")
 
 
+
+# ---------------------------------------------------------------- analitika (YouTube Studio uslubida)
+REPORT_HOUR = int(os.environ.get("REPORT_HOUR", "9"))   # kunlik hisobot yuboriladigan soat (TZ_OFFSET bo'yicha)
+_AN_METRICS = {"n": "Yangi foydalanuvchilar", "s": "Slaydlar", "a": "Faol foydalanuvchilar"}
+_AN_NOT_ADMIN = NOT_ADMIN.replace("id NOT IN", "uid NOT IN", 1)
+
+
+def analytics_data(days: int) -> dict:
+    """Oxirgi `days` kun va undan oldingi `days` kun uchun kunlik ma'lumot."""
+    today = local_now()
+    import datetime as _dt
+    end = _dt.date(today.tm_year, today.tm_mon, today.tm_mday)
+    dates = [end - _dt.timedelta(days=days - 1 - i) for i in range(days)]
+    first_prev = end - _dt.timedelta(days=2 * days - 1)
+    split = dates[0]
+    out = {"dates": dates}
+    with db_lock:
+        users = dict(_db.execute(
+            f"SELECT {_SQL_DAY} d, COUNT(*) FROM users WHERE {NOT_ADMIN} AND created_at IS NOT NULL "
+            f"AND d >= ? GROUP BY d", (first_prev.isoformat(),)).fetchall())
+        slides = dict(_db.execute(
+            f"SELECT {_SQL_DAY} d, COUNT(*) FROM slides_log WHERE {_AN_NOT_ADMIN} AND d >= ? GROUP BY d",
+            (first_prev.isoformat(),)).fetchall())
+        active = dict(_db.execute(
+            f"SELECT {_SQL_DAY} d, COUNT(DISTINCT uid) FROM slides_log WHERE {_AN_NOT_ADMIN} AND d >= ? GROUP BY d",
+            (first_prev.isoformat(),)).fetchall())
+        def uniq(a, b):
+            return _db.execute(
+                f"SELECT COUNT(DISTINCT uid) FROM slides_log WHERE {_AN_NOT_ADMIN} AND {_SQL_DAY} >= ? AND {_SQL_DAY} <= ?",
+                (a.isoformat(), b.isoformat())).fetchone()[0] or 0
+        act_now = uniq(split, end)
+        act_prev = uniq(first_prev, split - _dt.timedelta(days=1))
+        out["total_users"] = _db.execute(f"SELECT COUNT(*) FROM users WHERE blocked=0 AND {NOT_ADMIN}").fetchone()[0]
+    d_iso = [d.isoformat() for d in dates]
+    p_iso = [(first_prev + _dt.timedelta(days=i)).isoformat() for i in range(days)]
+    out["n"] = [users.get(d, 0) for d in d_iso]
+    out["s"] = [slides.get(d, 0) for d in d_iso]
+    out["a"] = [active.get(d, 0) for d in d_iso]
+    out["prev"] = {"n": sum(users.get(d, 0) for d in p_iso), "s": sum(slides.get(d, 0) for d in p_iso), "a": act_prev}
+    out["sum"] = {"n": sum(out["n"]), "s": sum(out["s"]), "a": act_now}
+    return out
+
+
+def _an_font(size: int):
+    from PIL import ImageFont
+    for name in ("DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "Arial.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
+        except Exception:
+            continue
+    return _font_for_preview(size)
+
+
+def render_analytics(metric: str, days: int):
+    """Analitika rasmi (PNG, BytesIO) va qisqa matn."""
+    from PIL import Image, ImageDraw
+    data = analytics_data(days)
+    SC = 2
+    W, H = 1080 * SC, 1180 * SC
+    img = Image.new("RGB", (W, H), (255, 255, 255))
+    d = ImageDraw.Draw(img, "RGBA")
+    f = lambda px: _an_font(px * SC)
+    INK, MUTED, LINE, ACC = (24, 28, 38), (112, 120, 134), (226, 229, 236), (37, 99, 235)
+    GREEN, RED = (22, 163, 74), (220, 38, 38)
+    P = 48 * SC
+
+    d.text((P, 44 * SC), "Analitika", fill=INK, font=f(54))
+    d.text((P, 112 * SC), f"So'nggi {days} kun · oldingi {days} kun bilan solishtirilgan", fill=MUTED, font=f(28))
+
+    # ko'rsatkich kartalari
+    tile_w = (W - 2 * P - 2 * 20 * SC) // 3
+    for i, key in enumerate(("n", "s", "a")):
+        x0 = P + i * (tile_w + 20 * SC)
+        y0, y1 = 170 * SC, 392 * SC
+        sel = key == metric
+        d.rounded_rectangle((x0, y0, x0 + tile_w, y1), radius=18 * SC, fill=(244, 247, 255) if sel else (248, 249, 251),
+                            outline=ACC if sel else LINE, width=(3 if sel else 1) * SC)
+        d.text((x0 + 22 * SC, y0 + 20 * SC), {"n": "Yangi", "s": "Slaydlar", "a": "Faol"}[key], fill=MUTED, font=f(27))
+        d.text((x0 + 22 * SC, y0 + 62 * SC), f"{data['sum'][key]:,}".replace(",", " "), fill=INK, font=f(62))
+        cur, prev = data["sum"][key], data["prev"][key]
+        if prev:
+            ch = (cur - prev) / prev * 100
+            txt, col = f"{'+' if ch >= 0 else '−'}{abs(ch):.0f}%", GREEN if ch >= 0 else RED
+        else:
+            txt, col = ("yangi" if cur else "—"), MUTED
+        d.text((x0 + 22 * SC, y0 + 146 * SC), txt, fill=col, font=f(30))
+        d.text((x0 + 22 * SC + 130 * SC, y0 + 152 * SC), f"oldin {prev}", fill=MUTED, font=f(22))
+
+    # grafik
+    series = data[metric]
+    title = _AN_METRICS[metric]
+    d.text((P, 430 * SC), title, fill=INK, font=f(36))
+    cx0, cy0, cx1, cy1 = P + 70 * SC, 520 * SC, W - P, 1040 * SC
+    top = max(max(series), 1)
+    step = 1
+    for cand in (1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000):
+        step = cand
+        if top / cand <= 4:
+            break
+    ymax = step * (int(top / step) + (1 if top % step else 0)) or step
+    for i in range(0, ymax + 1, step):
+        y = cy1 - (cy1 - cy0) * i / ymax
+        d.line((cx0, y, cx1, y), fill=LINE, width=SC)
+        d.text((P, y - 14 * SC), str(i), fill=MUTED, font=f(24))
+    n = len(series)
+    xs = [cx0 + (cx1 - cx0) * (i / max(1, n - 1)) for i in range(n)]
+    ys = [cy1 - (cy1 - cy0) * v / ymax for v in series]
+    poly = [(xs[0], cy1)] + list(zip(xs, ys)) + [(xs[-1], cy1)]
+    d.polygon(poly, fill=ACC + (38,))
+    d.line(list(zip(xs, ys)), fill=ACC, width=4 * SC, joint="curve")
+    if n <= 31:
+        for x, y in zip(xs, ys):
+            d.ellipse((x - 5 * SC, y - 5 * SC, x + 5 * SC, y + 5 * SC), fill=ACC)
+    # eng yuqori nuqta
+    pk = max(range(n), key=lambda i: series[i])
+    if series[pk] > 0:
+        lab = str(series[pk])
+        tw = d.textlength(lab, font=f(26))
+        bx = min(max(xs[pk] - tw / 2 - 12 * SC, cx0), cx1 - tw - 24 * SC)
+        d.rounded_rectangle((bx, ys[pk] - 52 * SC, bx + tw + 24 * SC, ys[pk] - 14 * SC), radius=10 * SC, fill=INK)
+        d.text((bx + 12 * SC, ys[pk] - 49 * SC), lab, fill=(255, 255, 255), font=f(26))
+    # sanalar
+    ticks = list(range(n)) if n <= 10 else sorted({0, n - 1, *(round(i * (n - 1) / 4) for i in range(1, 4))})
+    for i in ticks:
+        dt = data["dates"][i]
+        lab = f"{dt.day:02d}.{dt.month:02d}"
+        tw = d.textlength(lab, font=f(24))
+        x = min(max(xs[i] - tw / 2, cx0 - 10 * SC), cx1 - tw)
+        d.text((x, cy1 + 16 * SC), lab, fill=MUTED, font=f(24))
+    d.line((P, 1110 * SC, W - P, 1110 * SC), fill=LINE, width=SC)
+    d.text((P, 1126 * SC), f"Jami foydalanuvchilar: {data['total_users']}", fill=MUTED, font=f(26))
+
+    img = img.resize((W // SC, H // SC), Image.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, "PNG", optimize=True)
+    buf.seek(0)
+    cur, prev = data["sum"][metric], data["prev"][metric]
+    cap = f"📈 {title}: {cur} (oldingi {days} kun: {prev})"
+    return buf, cap
+
+
+def _b36(n: int) -> str:
+    n = max(0, int(n))
+    chars = "0123456789abcdefghijklmnopqrstuvwxyz"
+    out = ""
+    while True:
+        n, r = divmod(n, 36)
+        out = chars[r] + out
+        if not n:
+            return out
+
+
+def analytics_webapp_url():
+    """Admin uchun analitika Mini App manzili: so'nggi 90 kunlik ma'lumot manzil parametrlarida uzatiladi."""
+    if not MINIAPP_URL:
+        return None
+    base = MINIAPP_URL.split("?")[0]
+    base = base.rsplit("/", 1)[0] + "/" if base.endswith(".html") else base.rstrip("/") + "/"
+    data = analytics_data(90)
+    st = stats_summary()
+    import datetime as _dt
+    end = data["dates"][-1]
+    with db_lock:
+        def act(days):
+            a = (end - _dt.timedelta(days=days - 1)).isoformat()
+            return _db.execute(
+                f"SELECT COUNT(DISTINCT uid) FROM slides_log WHERE {_AN_NOT_ADMIN} AND {_SQL_DAY} >= ?", (a,)).fetchone()[0] or 0
+        ap = [act(7), act(28), act(90)]
+    now = local_now()
+    for n in (90, 60, 28):   # manzil juda uzun bo'lmasligi uchun
+        q = ("e=" + end.strftime("%Y%m%d")
+             + "&n=" + ",".join(_b36(v) for v in data["n"][-n:])
+             + "&s=" + ",".join(_b36(v) for v in data["s"][-n:])
+             + "&a=" + ",".join(_b36(v) for v in data["a"][-n:])
+             + "&ap=" + ",".join(_b36(v) for v in ap)
+             + f"&t={st['total']}&b={st['blocked']}&c={st['credits']}&r={st['referrals']}&ts={st['slides_total']}"
+             + "&z=" + time.strftime("%H%M", now) + "&v=" + str(MINIAPP_VERSION))
+        url = base + "stats.html?" + q
+        if len(url) <= 1900:
+            return url
+    return url
+
+
+def analytics_keyboard(metric: str, days: int):
+    B = telebot.types.InlineKeyboardButton
+    kb = telebot.types.InlineKeyboardMarkup()
+    kb.row(*[B(("✅ " if m == metric else "") + lab, callback_data=f"an:{m}:{days}")
+             for m, lab in (("n", "👥 Yangi"), ("s", "📄 Slayd"), ("a", "🔥 Faol"))])
+    kb.row(*[B(("✅ " if dd == days else "") + f"{dd} kun", callback_data=f"an:{metric}:{dd}") for dd in (7, 28, 90)])
+    try:
+        url = analytics_webapp_url()
+    except Exception as e:
+        print("Analitika Mini App manzili tayyorlanmadi:", safe_err(e, 100))
+        url = None
+    if url:
+        kb.row(B("📊 Mini appda ochish", web_app=telebot.types.WebAppInfo(url=url)))
+    return kb
+
+
+def daily_report_loop():
+    """Har kuni REPORT_HOUR da adminlarga oxirgi 7 kunlik analitikani yuboradi."""
+    while True:
+        try:
+            now = local_now()
+            today = time.strftime("%Y-%m-%d", now)
+            if now.tm_hour >= REPORT_HOUR and get_setting("last_report") != today:
+                set_setting("last_report", today)
+                buf, cap = render_analytics("s", 7)
+                st = stats_summary()
+                cap = (f"📊 Kunlik hisobot\n👥 Bugun yangi: {st['new_today']} · jami {st['total']}\n"
+                       f"📄 Bugun slayd: {st['slides_today']} · faol: {st['active_today']}\n" + cap)
+                for aid in ADMIN_IDS:
+                    try:
+                        buf.seek(0)
+                        bot.send_photo(aid, buf, caption=cap, reply_markup=analytics_keyboard("s", 7))
+                    except Exception as e:
+                        print("Hisobot yuborilmadi:", safe_err(e, 100))
+        except Exception as e:
+            print("Kunlik hisobot xatosi:", safe_err(e, 100))
+        time.sleep(300)
+
+
+def warm_file_previews():
+    """Ishga tushganda barcha fayl shablonlarining haqiqiy ko'rinishini tayyorlaydi."""
+    global _sheet_bytes, _sheet_file_id
+    changed = False
+    for t in list(TEMPLATES):
+        if t.get("kind") == "pptx" and not os.path.exists(_prev_path(t["id"], "title")):
+            try:
+                changed = bool(file_template_images(t)) or changed
+            except Exception as e:
+                print("Ko'rinish tayyorlanmadi:", safe_err(e, 100))
+    if changed:
+        _sheet_bytes = None
+        _sheet_file_id = None
+        _single_cache.clear()
+        _single_file_ids.clear()
+
+
 def check_blocked_loop():
     """Botni bloklaganlarni aniqlaydi: ishga tushganda va har 24 soatda."""
     while True:
@@ -611,7 +851,9 @@ ADMIN_HELP = (
     "/close = /mode test, /open = /mode live\n"
     "/setnews <matn> — yangilikni saqlash (yangi foydalanuvchilarga /start da ko'rsatiladi)\n"
     "/clearnews — yangilikni o'chirish\n"
-    "/users — oxirgi 50 ta foydalanuvchi"
+    "/users — foydalanuvchilar ro'yxati (sahifalar bilan)\n"
+    "/blocked — botni bloklaganlar ro'yxati\n"
+    "/analytics — kunlik grafik va solishtirish (7/28/90 kun)"
 )
 pending_actions = {}
 
@@ -2142,7 +2384,10 @@ def ensure_template_file(t: dict) -> str:
     with _tpl_fetch_lock:
         if os.path.exists(path) and os.path.getsize(path) > 1000:
             return path
-        if t.get("src_type") == "url":
+        if t.get("src_type") == "repo":
+            with open(_repo_tpl_file(t["src"]), "rb") as f:
+                data = f.read()
+        elif t.get("src_type") == "url":
             data = download_template_url(t["src"])
         elif t.get("src_type") == "tg" and bot:
             data = bot.download_file(bot.get_file(t["src"]).file_path)
@@ -2330,6 +2575,88 @@ def _build_miniapp_qs() -> str:
     return fit("c", styles, qs)
 
 
+def load_extra_designs():
+    """templates/designs.json dagi qo'shimcha o'rnatilgan shablonlarni (raqami 16 dan) ro'yxatga qo'shadi."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates", "designs.json")
+    if not os.path.exists(path):
+        return 0
+    try:
+        with open(path, encoding="utf-8") as f:
+            specs = json.load(f)
+    except Exception as e:
+        print("templates/designs.json o'qilmadi:", safe_err(e, 120))
+        return 0
+    have = {t["name"].lower() for t in BUILTIN_TEMPLATES}
+    added, tid = 0, 16
+    for spec in specs:
+        try:
+            if str(spec["name"]).lower() not in have:
+                t = make_custom_template(tid, spec)
+                t["custom"] = False   # o'rnatilgan: admin shablon limitiga kirmaydi
+                BUILTIN_TEMPLATES.append(t)
+                have.add(t["name"].lower())
+                added += 1
+        except Exception as e:
+            print(f"Qo'shimcha shablon ({spec.get('name')}) yaratilmadi:", safe_err(e, 100))
+        tid += 1
+    return added
+
+
+load_extra_designs()
+
+
+def _repo_tpl_file(fname: str) -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates", os.path.basename(fname))
+
+
+def repo_template_id(fname: str) -> int:
+    """Fayl nomidan barqaror raqam (docs/files.js ni yasaydigan skript ham xuddi shunday hisoblaydi)."""
+    return 100000 + zlib.crc32(fname.encode("utf-8")) % 900000
+
+
+def load_repo_templates():
+    """templates/ papkasiga qo'yilgan .pptx / .potx fayllarni o'rnatilgan fayl shablonlari sifatida qo'shadi."""
+    folder = os.path.dirname(_repo_tpl_file("x"))
+    if not os.path.isdir(folder):
+        return 0
+    added = 0
+    have = {t["name"].lower() for t in BUILTIN_TEMPLATES}
+    for fname in sorted(os.listdir(folder)):
+        if not fname.lower().endswith((".pptx", ".potx")):
+            continue
+        tid = repo_template_id(fname)
+        try:
+            with open(_repo_tpl_file(fname), "rb") as f:
+                data = validate_pptx_bytes(f.read())
+            os.makedirs(TPL_DIR, exist_ok=True)
+            path = tpl_path(tid)
+            with open(path, "wb") as f:
+                f.write(data)
+            info = analyze_pptx(path)
+            stem = os.path.splitext(fname)[0]
+            if " - " in stem:   # "Talim - Nom": kategoriya nomga kirmaydi
+                stem = stem.split(" - ", 1)[1]
+            base = clean_tpl_text(stem, 20) or "Shablon"
+            nm, k = base, 2
+            while nm.lower() in have:
+                nm = f"{base[:17]} {k}"
+                k += 1
+            spec = {"kind": "pptx", "name": nm, "emoji": "📄", "src_type": "repo", "src": fname, "orig": fname[:80],
+                    "dark": list(info["dark"]), "accent": list(info["accent"]), "bg": list(info["bg"]),
+                    "font": info["font"], "title_layout": info["title_layout"], "content_layout": info["content_layout"]}
+            t = make_file_template(tid, spec)
+            t["custom"] = False   # o'rnatilgan: admin shablon limitiga kirmaydi
+            BUILTIN_TEMPLATES.append(t)
+            have.add(nm.lower())
+            added += 1
+        except Exception as e:
+            print(f"templates/{fname} qo'shilmadi:", safe_err(e, 120))
+    return added
+
+
+load_repo_templates()
+
+
 def reload_templates():
     """Faol shablonlar ro'yxatini (o'rnatilgan - o'chirilgan + admin qo'shgan) bazadan qayta yig'adi."""
     global _sheet_bytes, _sheet_file_id, _miniapp_qs
@@ -2383,7 +2710,7 @@ def delete_template(tid: int) -> str:
         return "none"
     if len(TEMPLATES) <= 1:
         return "last"
-    if tid >= CUSTOM_ID_START:
+    if tid >= CUSTOM_ID_START and TEMPLATE_BY_ID[tid].get("custom"):
         with db_lock:
             _db.execute("DELETE FROM custom_templates WHERE id=?", (tid,))
             _db.commit()
@@ -2414,10 +2741,240 @@ def _font_for_preview(size):
         return ImageFont.load_default()
 
 
+
+# ---------------------------------------------------------------- fayl shablonlarining HAQIQIY ko'rinishi
+import shutil
+import subprocess
+
+_PREV_SAMPLE = [
+    {"title": "Taqdimot mavzusi", "points": ["Kirish: qisqa tavsif"], "highlight": ""},
+    {"title": "Asosiy g'oyalar", "points": ["Birinchi nuqta: izoh matni", "Ikkinchi nuqta: izoh matni",
+                                              "Uchinchi nuqta: izoh matni"], "highlight": "Muhim xulosa shu yerda"},
+]
+_prev_lock = threading.Lock()
+
+
+def _prev_path(tid: int, kind: str) -> str:
+    return os.path.join(TPL_DIR, f"prev_{tid}_{kind}.jpg")
+
+
+def _render_with_office(t: dict):
+    """LibreOffice bor bo'lsa: shablon bilan 2 slaydli namuna yasab, rasmga aylantiradi (eng aniq usul)."""
+    office = shutil.which("soffice") or shutil.which("libreoffice")
+    if not office or not shutil.which("pdftoppm"):
+        return None
+    from PIL import Image
+    work = os.path.join(TPL_DIR, f"rend_{uuid.uuid4().hex[:8]}")
+    os.makedirs(work, exist_ok=True)
+    try:
+        src = os.path.join(work, "p.pptx")
+        build_pptx_file(_PREV_SAMPLE, src, t)
+        subprocess.run([office, "--headless", f"-env:UserInstallation=file://{work}/lo", "--convert-to", "pdf",
+                        "--outdir", work, src], check=True, timeout=120, capture_output=True)
+        subprocess.run(["pdftoppm", "-jpeg", "-r", "60", os.path.join(work, "p.pdf"), os.path.join(work, "pg")],
+                       check=True, timeout=60, capture_output=True)
+        pages = sorted(glob.glob(os.path.join(work, "pg*.jpg")))
+        if len(pages) < 2:
+            return None
+        return {"title": Image.open(pages[0]).convert("RGB"), "content": Image.open(pages[1]).convert("RGB")}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _theme_rgb(prs):
+    """Mavzu (theme) ranglari: {'dk1': (r,g,b), ...}"""
+    out = {}
+    try:
+        from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+        xml = prs.slide_masters[0].part.part_related_by(RT.THEME).blob.decode("utf8", "ignore")
+        for tag in ("dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6"):
+            m = re.search(r"<a:" + tag + r">\s*<a:(?:srgbClr\s+val|sysClr\s+val=\"[^\"]*\"\s+lastClr)=\"([0-9A-Fa-f]{6})\"", xml)
+            if m:
+                h = m.group(1)
+                out[tag] = tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+    except Exception:
+        pass
+    alias = {"bg1": "lt1", "tx1": "dk1", "bg2": "lt2", "tx2": "dk2"}
+    for a, b in alias.items():
+        if b in out:
+            out[a] = out[b]
+    return out
+
+
+def _fill_rgb(el, theme):
+    """XML elementidagi birinchi to'ldirish rangi (srgbClr / schemeClr) -> (rgb, alpha 0..1) yoki None."""
+    ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
+    for c in el.xpath(".//a:srgbClr | .//a:schemeClr")[:1]:
+        if c.tag.endswith("srgbClr"):
+            h = c.get("val", "000000")
+            rgb = tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+        else:
+            rgb = theme.get(c.get("val"))
+            if rgb is None:
+                return None
+        alpha = 1.0
+        for a in c.xpath("a:alpha"):
+            alpha = int(a.get("val", "100000")) / 100000
+        for a in c.xpath("a:lumMod"):
+            rgb = tuple(int(v * int(a.get("val", "100000")) / 100000) for v in rgb)
+        for a in c.xpath("a:lumOff"):
+            off = int(a.get("val", "0")) / 100000
+            rgb = tuple(min(255, int(v + 255 * off)) for v in rgb)
+        return rgb, alpha
+    return None
+
+
+def _render_python(t: dict):
+    """LibreOffice bo'lmasa: shablon maketining fon, rasm va shakllarini o'zimiz chizamiz."""
+    from PIL import Image, ImageDraw
+    from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+    prs = Presentation(ensure_template_file(t))
+    theme = _theme_rgb(prs)
+    SW, SH = prs.slide_width, prs.slide_height
+    W = 800
+    H = max(1, int(W * SH / SW))
+    k = W / SW
+    ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main", "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+          "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships"}
+    master = prs.slide_masters[0]
+    layouts = list(prs.slide_layouts)
+
+    def background(img, owner):
+        el = owner._element
+        bgs = el.xpath(".//p:bg")
+        if not bgs:
+            return False
+        bg = bgs[0]
+        blip = bg.xpath(".//a:blip")
+        if blip:
+            try:
+                part = owner.part.related_part(blip[0].get("{%s}embed" % ns["r"]))
+                pic = Image.open(io.BytesIO(part.blob)).convert("RGB").resize((W, H))
+                img.paste(pic)
+                return True
+            except Exception:
+                pass
+        stops = bg.xpath(".//a:gs")
+        if len(stops) >= 2:
+            c1, c2 = _fill_rgb(stops[0], theme), _fill_rgb(stops[-1], theme)
+            if c1 and c2:
+                d = ImageDraw.Draw(img)
+                for y in range(H):
+                    f = y / max(1, H - 1)
+                    d.line([(0, y), (W, y)], fill=tuple(int(c1[0][i] + (c2[0][i] - c1[0][i]) * f) for i in range(3)))
+                return True
+        c = _fill_rgb(bg, theme)
+        if c:
+            img.paste(c[0], (0, 0, W, H))
+            return True
+        return False
+
+    def shapes(img, owner):
+        d = ImageDraw.Draw(img, "RGBA")
+        for sh in owner.shapes:
+            try:
+                if sh.is_placeholder or sh.width is None:
+                    continue
+                box = (int(sh.left * k), int(sh.top * k), int((sh.left + sh.width) * k), int((sh.top + sh.height) * k))
+                if box[2] <= box[0] or box[3] <= box[1]:
+                    continue
+                if sh.shape_type == 13:   # rasm
+                    pic = Image.open(io.BytesIO(sh.image.blob)).convert("RGBA").resize((box[2] - box[0], box[3] - box[1]))
+                    img.paste(pic, box[:2], pic)
+                    d = ImageDraw.Draw(img, "RGBA")
+                    continue
+                c = _fill_rgb(sh._element.xpath("./p:spPr")[0], theme) if sh._element.xpath("./p:spPr/a:solidFill") else None
+                if not c:
+                    continue
+                fill = c[0] + (int(255 * c[1]),)
+                if "ellipse" in sh._element.xml[:3000]:
+                    d.ellipse(box, fill=fill)
+                else:
+                    d.rectangle(box, fill=fill)
+            except Exception:
+                continue
+
+    def make(layout, kind):
+        img = Image.new("RGB", (W, H), (255, 255, 255))
+        if not background(img, layout):
+            background(img, master)
+        show_master = layout._element.get("showMasterSp", "1") != "0"
+        if show_master:
+            shapes(img, master)
+        shapes(img, layout)
+        # sarlavha va matn o'rnini ko'rsatuvchi namuna matn
+        lum_bg = sum(img.resize((1, 1)).getpixel((0, 0))) / 3
+        ink = (255, 255, 255) if lum_bg < 110 else (30, 30, 40)
+        d = ImageDraw.Draw(img)
+        font = _font_for_preview(int(H * 0.09))
+        small = _font_for_preview(int(H * 0.045))
+        placed = False
+        for ph in layout.placeholders:
+            try:
+                typ = ph.placeholder_format.type
+                if ph.width is None:
+                    continue
+                x, y = int(ph.left * k), int(ph.top * k)
+                if "TITLE" in str(typ) and not placed:
+                    d.text((x + 6, y + 4), "Taqdimot mavzusi" if kind == "title" else "Asosiy g'oyalar", fill=ink, font=font)
+                    placed = True
+                elif kind == "content" and ("BODY" in str(typ) or "OBJECT" in str(typ)):
+                    for i, line in enumerate(("Birinchi nuqta", "Ikkinchi nuqta", "Uchinchi nuqta")):
+                        d.text((x + 6, y + 6 + i * int(H * 0.075)), "- " + line, fill=ink, font=small)
+            except Exception:
+                continue
+        if not placed:
+            d.text((int(W * 0.08), int(H * 0.12)), "Taqdimot mavzusi" if kind == "title" else "Asosiy g'oyalar", fill=ink, font=font)
+        return img
+
+    tl = layouts[min(t.get("title_layout", 0), len(layouts) - 1)]
+    cl = layouts[min(t.get("content_layout", 1), len(layouts) - 1)]
+    return {"title": make(tl, "title"), "content": make(cl, "content")}
+
+
+def file_template_images(t: dict):
+    """Fayl shabloni uchun haqiqiy ko'rinish: {'title': Image, 'content': Image} yoki None. Diskda saqlanadi."""
+    from PIL import Image
+    tid = t["id"]
+    pt, pc = _prev_path(tid, "title"), _prev_path(tid, "content")
+    if os.path.exists(pt) and os.path.exists(pc):
+        try:
+            return {"title": Image.open(pt).convert("RGB"), "content": Image.open(pc).convert("RGB")}
+        except Exception:
+            pass
+    with _prev_lock:
+        imgs = None
+        for fn in (_render_with_office, _render_python):
+            try:
+                imgs = fn(t)
+            except Exception as e:
+                print(f"Shablon ko'rinishi ({fn.__name__}):", safe_err(e, 150))
+                imgs = None
+            if imgs:
+                break
+        if imgs:
+            try:
+                os.makedirs(TPL_DIR, exist_ok=True)
+                imgs["title"].save(pt, "JPEG", quality=85)
+                imgs["content"].save(pc, "JPEG", quality=85)
+            except Exception as e:
+                print("Ko'rinish saqlanmadi:", safe_err(e, 100))
+        return imgs
+
+
+
 def _thumb(t, kind, w):
     """Slaydning kichik nusxasi: kind='content' yoki 'title'."""
     from PIL import Image, ImageDraw
     h = int(w * 7.5 / 13.333)
+    if t.get("kind") == "pptx":   # fayl shabloni: asl ko'rinishi
+        real = file_template_images(t)
+        if real:
+            im = real[kind].copy()
+            im.thumbnail((w, h))
+            canvas = Image.new("RGB", (w, h), (240, 242, 246))
+            canvas.paste(im, ((w - im.width) // 2, (h - im.height) // 2))
+            return canvas
     k = w / 13.333
     img = Image.new("RGB", (w, h), t["bg"])
     d = ImageDraw.Draw(img)
@@ -2489,7 +3046,7 @@ def _thumb(t, kind, w):
 
 
 def build_template_sheet() -> bytes:
-    """15 shablonning umumiy ko'rinishi: har biri uchun (kontent slayd + titul slayd)."""
+    """Barcha shablonlarning umumiy ko'rinishi: har biri uchun (kontent slayd + titul slayd)."""
     from PIL import Image, ImageDraw
     cols, cw = 3, 330
     ch = int(cw * 7.5 / 13.333)
@@ -3030,9 +3587,10 @@ pending_tplfile: dict = {}
 USERS_PER_PAGE = 10
 
 
-def users_page(page: int = 0):
+def users_page(page: int = 0, blocked: int = 0):
     """(matn, klaviatura): foydalanuvchilar ro'yxatining bitta sahifasi."""
-    where = "blocked=0 AND " + NOT_ADMIN
+    where = f"blocked={1 if blocked else 0} AND " + NOT_ADMIN
+    cb = "blkd" if blocked else "users"
     with db_lock:
         total = _db.execute(f"SELECT COUNT(*) FROM users WHERE {where}").fetchone()[0]
         pages = max(1, (total + USERS_PER_PAGE - 1) // USERS_PER_PAGE)
@@ -3041,26 +3599,26 @@ def users_page(page: int = 0):
             f"SELECT id, username, credits, invited_count, created_at FROM users WHERE {where} "
             "ORDER BY created_at DESC, id LIMIT ? OFFSET ?", (USERS_PER_PAGE, page * USERS_PER_PAGE)
         ).fetchall()
-    lines = [f"👥 <b>Foydalanuvchilar: {total}</b>"]
+    lines = [f"🚫 <b>Botni bloklaganlar: {total}</b>" if blocked else f"👥 <b>Foydalanuvchilar: {total}</b>"]
     for i, (uid_, uname, credits, invited, created) in enumerate(rows, page * USERS_PER_PAGE + 1):
         name = f"@{uname}" if uname else "username yo'q"
         lines.append(f"<b>{i}. {name}</b>\n<code>{uid_}</code> · 💳 {credits} · 👥 {invited} · {(created or '—')[:10]}")
     B = telebot.types.InlineKeyboardButton
     kb = telebot.types.InlineKeyboardMarkup()
-    kb.row(B("⬅️", callback_data=f"users:{(page - 1) % pages}"),
-           B(f"{page + 1}/{pages} 🔄", callback_data=f"users:{page}"),
-           B("➡️", callback_data=f"users:{(page + 1) % pages}"))
+    kb.row(B("⬅️", callback_data=f"{cb}:{(page - 1) % pages}"),
+           B(f"{page + 1}/{pages} 🔄", callback_data=f"{cb}:{page}"),
+           B("➡️", callback_data=f"{cb}:{(page + 1) % pages}"))
     return "\n\n".join(lines), kb
 
 
-def send_users(chat_id: int, delete_msg_id=None):
+def send_users(chat_id: int, delete_msg_id=None, blocked: int = 0):
     """Oldingi ro'yxatni (va buyruq xabarini) o'chirib, yangisini yuboradi."""
-    key = f"lastusers:{chat_id}"
+    key = f"lastusers:{chat_id}:{blocked}"
     old = get_setting(key)
     if old.isdigit():
         delete_quietly(chat_id, int(old))
     delete_quietly(chat_id, delete_msg_id)
-    text, kb = users_page()
+    text, kb = users_page(0, blocked)
     sent = bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=kb)
     set_setting(key, str(sent.message_id))
 
@@ -3535,12 +4093,13 @@ if bot:
         elif text == BTN_A_HELP:
             bot.send_message(chat_id, ADMIN_HELP, reply_markup=kb)
 
-    @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("users:"))
+    @bot.callback_query_handler(func=lambda c: (c.data or "").split(":")[0] in ("users", "blkd"))
     def cb_users_page(call):
         ack(call)
         if call.from_user.id not in ADMIN_IDS:
             return
-        text, kb = users_page(int(call.data.split(":")[1]))
+        kind, num = call.data.split(":")
+        text, kb = users_page(int(num), 1 if kind == "blkd" else 0)
         try:
             bot.edit_message_text(text, call.message.chat.id, call.message.message_id,
                                   parse_mode="HTML", reply_markup=kb)
@@ -3802,6 +4361,41 @@ if bot:
         # "... xabarni qadadi" degan xizmat yozuvini o'chiradi
         if message.chat.type == "private":
             delete_quietly(message.chat.id, message.message_id)
+
+    @bot.message_handler(commands=["analytics", "tahlil"])
+    def cmd_analytics(message):
+        if not is_admin_msg(message):
+            return
+        delete_quietly(message.chat.id, message.message_id)
+        key = f"lastan:{message.chat.id}"
+        old = get_setting(key)
+        if old.isdigit():
+            delete_quietly(message.chat.id, int(old))
+        buf, cap = render_analytics("n", 28)
+        sent = bot.send_photo(message.chat.id, buf, caption=cap, reply_markup=analytics_keyboard("n", 28))
+        set_setting(key, str(sent.message_id))
+
+    @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("an:"))
+    def cb_analytics(call):
+        ack(call)
+        if call.from_user.id not in ADMIN_IDS:
+            return
+        try:
+            _, m, dd = call.data.split(":")
+            dd = int(dd)
+            if m not in _AN_METRICS or dd not in (7, 28, 90):
+                return
+            buf, cap = render_analytics(m, dd)
+            bot.edit_message_media(telebot.types.InputMediaPhoto(buf, caption=cap), call.message.chat.id,
+                                   call.message.message_id, reply_markup=analytics_keyboard(m, dd))
+        except Exception as e:
+            print("Analitika yangilanmadi:", safe_err(e, 100))
+
+    @bot.message_handler(commands=["blocked", "bloklaganlar"])
+    def cmd_blocked(message):
+        if not is_admin_msg(message):
+            return
+        send_users(message.chat.id, message.message_id, blocked=1)
 
     @bot.message_handler(commands=["banner"])
     def cmd_banner(message):
@@ -4726,6 +5320,10 @@ def run_import(chat_id: int, uid: int, kind: str, src: str, name: str = "", emoj
                 raise ValueError("Telegram bot 20 MB dan katta faylni yuklab ola olmaydi")
             data = bot.download_file(bot.get_file(src).file_path)
         tid = import_template(data, name, kind, src, orig=orig, emoji=emoji)
+        try:
+            file_template_images(TEMPLATE_BY_ID[tid])   # haqiqiy ko'rinishni oldindan tayyorlab qo'yamiz
+        except Exception as e:
+            print("Ko'rinishni tayyorlab bo'lmadi:", safe_err(e, 100))
         text = _import_ok_text(tid)
     except Exception as e:
         text = _import_error_text(e)
@@ -4846,6 +5444,8 @@ def run_bot():
     print(f"Yuklama: {BOT_THREADS} ta qabul oqimi, {SLIDE_WORKERS} ta slayd ishchisi, navbat {SLIDE_QUEUE_MAX} gacha, bir so'rov {JOB_TIMEOUT_SEC} soniyagacha")
     print(f"Fayl limitlari: kuniga {FILE_DAILY_LIMIT} ta, {FILE_TTL_MIN} daqiqa saqlanadi, ZIP qismi {ZIP_PART_MB} MB, umumiy {FILE_GLOBAL_MB} MB")
     threading.Thread(target=check_blocked_loop, daemon=True).start()
+    threading.Thread(target=warm_file_previews, daemon=True).start()
+    threading.Thread(target=daily_report_loop, daemon=True).start()
     print("Telegram bot polling boshlandi...")
     while True:
         try:
