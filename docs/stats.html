@@ -63,6 +63,7 @@
   .tot span { display: block; font-size: 12px; color: var(--hint); }
   .tot b { font-size: 20px; }
   .empty { text-align: center; color: var(--hint); padding: 60px 10px; font-size: 15px; line-height: 1.5; }
+  .refresh { display: block; width: 100%; margin-top: 12px; border: 0; border-radius: 12px; background: var(--btn); color: var(--btnfg); font: inherit; font-size: 15px; padding: 13px; }
   .foot { text-align: center; color: var(--hint); font-size: 12px; margin-top: 16px; }
 </style>
 </head>
@@ -92,8 +93,9 @@
 
   <div class="tot" id="tot"></div>
   <div class="foot" id="foot"></div>
+  <button class="refresh" id="refresh" type="button" hidden>🔄 Yangilash</button>
 </div>
-<div class="empty" id="empty" hidden>📊<br>Ma'lumot topilmadi.<br>Botda <b>/analytics</b> yozib, «📊 Mini appda ochish» tugmasini bosing.</div>
+<div class="empty" id="empty" hidden>📊<br>Ma'lumot topilmadi.<br>Botdagi <b>📈 Analitika</b> tugmasi orqali oching.</div>
 
 <script>
 (function () {
@@ -275,7 +277,11 @@
     var items = [["Jami foydalanuvchilar", T.total], ["Jami slaydlar", T.slides], ["Foydalanuvchilardagi kredit", T.credits], ["Takliflar", T.refs]];
     $("tot").innerHTML = items.map(function (it) { return "<div><span>" + it[0] + "</span><b>" + fmt(it[1]) + "</b></div>"; }).join("");
     var ts = Q.get("z");
-    $("foot").textContent = "Ma'lumot botdan olingan paytda" + (ts ? " (" + ts.slice(0, 2) + ":" + ts.slice(2) + ")" : "") + ". Yangilash uchun botdagi «🔄» ni bosing.";
+    $("foot").textContent = "Ma'lumot botdan olingan paytda" + (ts ? " (" + ts.slice(0, 2) + ":" + ts.slice(2) + ")" : "") + ".";
+    if (tg && tg.sendData) {
+      $("refresh").hidden = false;
+      $("refresh").onclick = function () { tg.sendData(JSON.stringify({ a: "an" })); };   // bot yangi ma'lumot bilan tugmani qayta yuboradi
+    }
   }
 
   function renderAll() {
