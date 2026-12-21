@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>eTaqdimot: analitika</title>
+<meta name="description" content="eTaqdimot Telegram boti uchun admin analitika oynasi: foydalanuvchilar, slaydlar va faollik grafiklari.">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #ffffff);
+    --fg: var(--tg-theme-text-color, #14171f);
+    --hint: var(--tg-theme-hint-color, #7a808c);
+    --sec: var(--tg-theme-secondary-bg-color, #f3f5f9);
+    --btn: var(--tg-theme-button-color, #2563eb);
+    --btnfg: var(--tg-theme-button-text-color, #ffffff);
+    --line: rgba(128, 134, 148, 0.25);
+    --up: #16a34a; --down: #dc2626;
+    --c1: #2563eb; --c2: #10b981; --c3: #f59e0b; --c4: #94a3b8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: var(--tg-theme-bg-color, #14161c); --fg: var(--tg-theme-text-color, #eef0f4);
+      --hint: var(--tg-theme-hint-color, #9aa1ad); --sec: var(--tg-theme-secondary-bg-color, #1e2128);
+      --up: #4ade80; --down: #f87171; }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  body { padding: calc(10px + env(safe-area-inset-top, 0px)) 14px calc(28px + env(safe-area-inset-bottom, 0px)); max-width: 720px; margin: 0 auto; }
+  header { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; margin: 6px 0 12px; }
+  h1 { font-size: 24px; margin: 0; letter-spacing: -.3px; }
+  .sub { font-size: 12px; color: var(--hint); margin-top: 2px; }
+  .seg { display: inline-flex; background: var(--sec); border-radius: 10px; padding: 3px; flex: none; }
+  .seg button { border: 0; background: transparent; color: var(--hint); font: inherit; font-size: 13px; padding: 6px 11px; border-radius: 8px; }
+  .seg button.on { background: var(--bg); color: var(--fg); box-shadow: 0 1px 3px rgba(0, 0, 0, .18); font-weight: 600; }
+  .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .kpi { background: var(--sec); border: 2px solid transparent; border-radius: 14px; padding: 11px 11px 8px; text-align: left;
+    color: var(--fg); font: inherit; min-width: 0; }
+  .kpi.on { border-color: var(--c1); }
+  .kpi .l { font-size: 12px; color: var(--hint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kpi .v { font-size: 25px; font-weight: 700; margin-top: 2px; letter-spacing: -.5px; }
+  .kpi .d { font-size: 12px; font-weight: 600; }
+  .kpi .d.up { color: var(--up); } .kpi .d.down { color: var(--down); } .kpi .d.flat { color: var(--hint); }
+  .kpi canvas { display: block; width: 100%; height: 26px; margin-top: 4px; }
+  .card { background: var(--sec); border-radius: 16px; padding: 14px 12px 10px; margin-top: 12px; }
+  .card h2 { font-size: 15px; margin: 0 4px 8px; font-weight: 600; display: flex; justify-content: space-between; align-items: baseline; }
+  .card h2 small { font-weight: 400; color: var(--hint); font-size: 12px; }
+  .chart { position: relative; touch-action: pan-y; }
+  .chart canvas { display: block; width: 100%; }
+  .tip { position: absolute; pointer-events: none; background: var(--fg); color: var(--bg); font-size: 12px; padding: 5px 9px;
+    border-radius: 8px; white-space: nowrap; transform: translate(-50%, -100%); opacity: 0; transition: opacity .12s; }
+  .tip.on { opacity: 1; }
+  .two { display: grid; grid-template-columns: 1fr; gap: 0; }
+  .donutbox { display: flex; align-items: center; gap: 14px; }
+  .donutbox canvas { width: 130px; height: 130px; flex: none; }
+  .legend { font-size: 13px; line-height: 1.9; min-width: 0; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 7px; }
+  .legend b { float: right; margin-left: 14px; }
+  .legend div { min-width: 150px; }
+  .tot { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 12px; }
+  .tot div { background: var(--sec); border-radius: 14px; padding: 11px 13px; }
+  .tot span { display: block; font-size: 12px; color: var(--hint); }
+  .tot b { font-size: 20px; }
+  .empty { text-align: center; color: var(--hint); padding: 60px 10px; font-size: 15px; line-height: 1.5; }
+  .foot { text-align: center; color: var(--hint); font-size: 12px; margin-top: 16px; }
+</style>
+</head>
+<body>
+<div id="app" hidden>
+  <header>
+    <div><h1>Analitika</h1><div class="sub" id="range"></div></div>
+    <div class="seg" id="periods"><button data-d="7">7 kun</button><button data-d="28" class="on">28 kun</button><button data-d="90">90 kun</button></div>
+  </header>
+
+  <div class="kpis" id="kpis"></div>
+
+  <div class="card">
+    <h2><span id="chTitle"></span><small id="chSub"></small></h2>
+    <div class="chart" id="chart"><canvas id="cMain"></canvas><div class="tip" id="tip"></div></div>
+  </div>
+
+  <div class="card">
+    <h2><span>Hafta kunlari bo'yicha slaydlar</span><small>o'rtacha</small></h2>
+    <canvas id="cWeek" style="width:100%;display:block"></canvas>
+  </div>
+
+  <div class="card">
+    <h2><span>Foydalanuvchilar holati</span><small id="dSub"></small></h2>
+    <div class="donutbox"><canvas id="cDonut"></canvas><div class="legend" id="legend"></div></div>
+  </div>
+
+  <div class="tot" id="tot"></div>
+  <div class="foot" id="foot"></div>
+</div>
+<div class="empty" id="empty" hidden>📊<br>Ma'lumot topilmadi.<br>Botda <b>/analytics</b> yozib, «📊 Mini appda ochish» tugmasini bosing.</div>
+
+<script>
+(function () {
+  "use strict";
+  var tg = window.Telegram && window.Telegram.WebApp;
+  if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
+  var $ = function (id) { return document.getElementById(id); };
+  var Q = new URLSearchParams(location.search);
+  var dec = function (s) { return (s || "").split(",").filter(function (x) { return x !== ""; }).map(function (x) { return parseInt(x, 36) || 0; }); };
+  var int = function (k) { return parseInt(Q.get(k) || "0", 10) || 0; };
+
+  var D = { n: dec(Q.get("n")), s: dec(Q.get("s")), a: dec(Q.get("a")) };
+  var N = Math.min(D.n.length, D.s.length, D.a.length);
+  if (!N) { $("empty").hidden = false; return; }
+  ["n", "s", "a"].forEach(function (k) { D[k] = D[k].slice(-N); });
+  var ENDS = Q.get("e") || "";
+  var endDate = ENDS.length === 8 ? new Date(+ENDS.slice(0, 4), +ENDS.slice(4, 6) - 1, +ENDS.slice(6, 8)) : new Date();
+  var AP = (Q.get("ap") || "").split(",").map(function (x) { return parseInt(x, 36) || 0; });
+  var T = { total: int("t"), blocked: int("b"), credits: int("c"), refs: int("r"), slides: int("ts") };
+
+  var NAMES = { n: "Yangi foydalanuvchilar", s: "Slaydlar", a: "Faol foydalanuvchilar" };
+  var SHORT = { n: "Yangi", s: "Slaydlar", a: "Faol (kunlik)" };
+  var COLORS = { n: "#2563eb", s: "#10b981", a: "#f59e0b" };
+  var days = 28, metric = "s";
+  if (N < 28) days = N >= 7 ? 7 : N;
+
+  function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+  function fmt(n) { return String(Math.round(n * 10) / 10).replace(/\B(?=(\d{3})+(?!\d))/g, " "); }
+  function dateAt(i) { var d = new Date(endDate); d.setDate(d.getDate() - (N - 1 - i)); return d; }
+  function dm(d) { return ("0" + d.getDate()).slice(-2) + "." + ("0" + (d.getMonth() + 1)).slice(-2); }
+  function slice(k, d) { return D[k].slice(N - d); }
+  function prevSlice(k, d) { return N >= 2 * d ? D[k].slice(N - 2 * d, N - d) : null; }
+  function sum(a) { return a.reduce(function (x, y) { return x + y; }, 0); }
+  // kunlik faol uchun: o'rtacha; qolganlari: yig'indi
+  function value(k, d) { var s = sum(slice(k, d)); return k === "a" ? s / d : s; }
+  function prevValue(k, d) { var p = prevSlice(k, d); if (!p) return null; var s = sum(p); return k === "a" ? s / d : s; }
+
+  function setup(c, h) {
+    var w = c.clientWidth, r = window.devicePixelRatio || 1;
+    c.width = Math.round(w * r); c.height = Math.round(h * r); c.style.height = h + "px";
+    var x = c.getContext("2d"); x.setTransform(r, 0, 0, r, 0, 0); x.clearRect(0, 0, w, h);
+    return { x: x, w: w, h: h };
+  }
+  function niceMax(v) {
+    if (v <= 4) return 4;
+    var p = Math.pow(10, Math.floor(Math.log10(v))), m = v / p;
+    return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 4 ? 4 : m <= 5 ? 5 : 10) * p;
+  }
+
+  /* ---------- KPI kartalari ---------- */
+  function renderKpis() {
+    var box = $("kpis"); box.innerHTML = "";
+    ["n", "s", "a"].forEach(function (k) {
+      var cur = value(k, days), prev = prevValue(k, days);
+      var b = document.createElement("button");
+      b.type = "button"; b.className = "kpi" + (k === metric ? " on" : ""); b.dataset.k = k;
+      var dTxt = "—", dCls = "flat";
+      if (prev !== null && prev > 0) {
+        var ch = (cur - prev) / prev * 100;
+        dTxt = (ch >= 0 ? "▲ " : "▼ ") + Math.abs(Math.round(ch)) + "%"; dCls = ch > 0 ? "up" : ch < 0 ? "down" : "flat";
+      } else if (prev !== null && cur > 0) { dTxt = "yangi"; dCls = "up"; }
+      b.innerHTML = '<div class="l">' + SHORT[k] + '</div><div class="v">' + fmt(cur) + '</div><div class="d ' + dCls + '">' + dTxt + '</div><canvas></canvas>';
+      box.appendChild(b);
+      spark(b.querySelector("canvas"), slice(k, days), COLORS[k]);
+    });
+  }
+  function spark(c, arr, col) {
+    var s = setup(c, 26), x = s.x, mx = Math.max.apply(null, arr.concat([1])), n = arr.length;
+    x.beginPath();
+    arr.forEach(function (v, i) { var px = n < 2 ? 0 : i / (n - 1) * s.w, py = s.h - 3 - (s.h - 6) * v / mx; i ? x.lineTo(px, py) : x.moveTo(px, py); });
+    x.strokeStyle = col; x.lineWidth = 1.8; x.lineJoin = "round"; x.stroke();
+  }
+
+  /* ---------- asosiy grafik (barmoq bilan surilsa, qiymat ko'rsatadi) ---------- */
+  var hoverIdx = -1, geo = null, anim = 1;
+  function drawMain() {
+    var s = setup($("cMain"), 230), x = s.x, arr = slice(metric, days), n = arr.length, col = COLORS[metric];
+    var L = 30, R = 6, Tp = 12, B = 24, cw = s.w - L - R, ch = s.h - Tp - B;
+    var mx = niceMax(Math.max.apply(null, arr.concat([1])));
+    x.font = "11px -apple-system, Roboto, sans-serif"; x.textBaseline = "middle"; x.fillStyle = css("--hint"); x.strokeStyle = css("--line"); x.lineWidth = 1;
+    for (var g = 0; g <= 4; g++) {
+      var y = Tp + ch - ch * g / 4;
+      x.beginPath(); x.moveTo(L, y); x.lineTo(s.w - R, y); x.stroke();
+      x.textAlign = "right"; x.fillText(fmt(mx * g / 4), L - 5, y);
+    }
+    var xs = [], ys = [];
+    for (var i = 0; i < n; i++) { xs.push(L + (n < 2 ? cw / 2 : cw * i / (n - 1))); ys.push(Tp + ch - ch * arr[i] / mx * anim); }
+    x.beginPath(); x.moveTo(xs[0], Tp + ch);
+    for (i = 0; i < n; i++) x.lineTo(xs[i], ys[i]);
+    x.lineTo(xs[n - 1], Tp + ch); x.closePath();
+    var gr = x.createLinearGradient(0, Tp, 0, Tp + ch); gr.addColorStop(0, col + "55"); gr.addColorStop(1, col + "05");
+    x.fillStyle = gr; x.fill();
+    x.beginPath();
+    for (i = 0; i < n; i++) i ? x.lineTo(xs[i], ys[i]) : x.moveTo(xs[i], ys[i]);
+    x.strokeStyle = col; x.lineWidth = 2.6; x.lineJoin = "round"; x.stroke();
+    if (n <= 31) { x.fillStyle = col; for (i = 0; i < n; i++) { x.beginPath(); x.arc(xs[i], ys[i], 2.6, 0, 7); x.fill(); } }
+    x.fillStyle = css("--hint"); x.textBaseline = "top"; x.textAlign = "center";
+    var ticks = n <= 8 ? arr.map(function (_, j) { return j; }) : [0, Math.round((n - 1) / 4), Math.round((n - 1) / 2), Math.round(3 * (n - 1) / 4), n - 1];
+    ticks.forEach(function (j) {
+      var lx = Math.min(Math.max(xs[j], L + 14), s.w - R - 14);
+      x.fillText(dm(dateAt(N - n + j)), lx, Tp + ch + 8);
+    });
+    if (hoverIdx >= 0 && hoverIdx < n) {
+      x.strokeStyle = col; x.setLineDash([4, 4]); x.beginPath(); x.moveTo(xs[hoverIdx], Tp); x.lineTo(xs[hoverIdx], Tp + ch); x.stroke(); x.setLineDash([]);
+      x.fillStyle = css("--bg"); x.beginPath(); x.arc(xs[hoverIdx], ys[hoverIdx], 5.5, 0, 7); x.fill();
+      x.strokeStyle = col; x.lineWidth = 2.6; x.stroke();
+    }
+    geo = { xs: xs, ys: ys, arr: arr, n: n, w: s.w };
+  }
+  function tipAt(clientX) {
+    if (!geo) return;
+    var r = $("cMain").getBoundingClientRect(), px = clientX - r.left, best = 0, bd = 1e9;
+    geo.xs.forEach(function (v, i) { var dd = Math.abs(v - px); if (dd < bd) { bd = dd; best = i; } });
+    hoverIdx = best; drawMain();
+    var tip = $("tip"), wd = ["Yak", "Dush", "Sesh", "Chor", "Pay", "Jum", "Shan"], d = dateAt(N - geo.n + best);
+    tip.textContent = wd[d.getDay()] + " " + dm(d) + " · " + fmt(geo.arr[best]);
+    tip.style.left = Math.min(Math.max(geo.xs[best], 50), geo.w - 50) + "px";
+    tip.style.top = Math.max(geo.ys[best] - 12, 24) + "px";
+    tip.classList.add("on");
+  }
+  function endTip() { hoverIdx = -1; $("tip").classList.remove("on"); drawMain(); }
+  var ch = $("chart");
+  ch.addEventListener("pointerdown", function (e) { tipAt(e.clientX); });
+  ch.addEventListener("pointermove", function (e) { if (e.buttons || e.pointerType === "touch") tipAt(e.clientX); });
+  ch.addEventListener("pointerleave", function () { setTimeout(endTip, 900); });
+
+  function renderTitle() {
+    $("chTitle").textContent = NAMES[metric];
+    var a = slice(metric, days), tot = sum(a), best = Math.max.apply(null, a.concat([0]));
+    $("chSub").textContent = "eng ko'p: " + fmt(best) + (metric === "a" ? "" : " · jami " + fmt(tot));
+    var d0 = dateAt(N - days), d1 = dateAt(N - 1);
+    $("range").textContent = dm(d0) + " – " + dm(d1) + "." + d1.getFullYear();
+  }
+  function animateMain() {
+    anim = 0; var t0 = performance.now();
+    (function step(t) { anim = Math.min(1, (t - t0) / 450); anim = 1 - Math.pow(1 - anim, 3); drawMain(); if (anim < 1) requestAnimationFrame(step); })(t0);
+  }
+
+  /* ---------- hafta kunlari (o'rtacha slayd) ---------- */
+  function drawWeek() {
+    var s = setup($("cWeek"), 150), x = s.x, arr = slice("s", days);
+    var sums = [0, 0, 0, 0, 0, 0, 0], cnt = [0, 0, 0, 0, 0, 0, 0];
+    arr.forEach(function (v, i) { var wd = (dateAt(N - days + i).getDay() + 6) % 7; sums[wd] += v; cnt[wd]++; });
+    var avg = sums.map(function (v, i) { return cnt[i] ? v / cnt[i] : 0; }), mx = Math.max.apply(null, avg.concat([0.5])), best = avg.indexOf(Math.max.apply(null, avg));
+    var names = ["Du", "Se", "Ch", "Pa", "Ju", "Sh", "Ya"], bw = s.w / 7, base = s.h - 22, top = 18;
+    x.textAlign = "center";
+    for (var i = 0; i < 7; i++) {
+      var h = (base - top) * avg[i] / mx, bx = i * bw + bw * 0.18, ww = bw * 0.64;
+      x.fillStyle = i === best && avg[i] > 0 ? COLORS.s : COLORS.s + "66";
+      var r = 6; x.beginPath(); x.moveTo(bx, base); x.lineTo(bx, base - h + r); x.quadraticCurveTo(bx, base - h, bx + r, base - h);
+      x.lineTo(bx + ww - r, base - h); x.quadraticCurveTo(bx + ww, base - h, bx + ww, base - h + r); x.lineTo(bx + ww, base); x.closePath(); x.fill();
+      x.fillStyle = css("--hint"); x.font = "11px -apple-system, Roboto, sans-serif"; x.textBaseline = "top"; x.fillText(names[i], bx + ww / 2, base + 6);
+      x.fillStyle = css("--fg"); x.textBaseline = "bottom"; x.font = "600 11px -apple-system, Roboto, sans-serif";
+      if (avg[i] > 0) x.fillText(fmt(avg[i]), bx + ww / 2, base - h - 3);
+    }
+  }
+
+  /* ---------- donut: foydalanuvchilar holati ---------- */
+  function drawDonut() {
+    var s = setup($("cDonut"), 130), x = s.x, cx = 65, cy = 65, R0 = 58, R1 = 38;
+    var di = days === 7 ? 0 : days === 28 ? 1 : 2;
+    var act = Math.min(AP[di] || 0, T.total), blocked = T.blocked, idle = Math.max(T.total - act, 0);
+    var parts = [["Faol", act, COLORS.s], ["Nofaol", idle, COLORS.n], ["Bloklagan", blocked, "#94a3b8"]], tot = sum(parts.map(function (p) { return p[1]; })) || 1, a0 = -Math.PI / 2;
+    parts.forEach(function (p) {
+      if (!p[1]) return;
+      var a1 = a0 + p[1] / tot * Math.PI * 2;
+      x.beginPath(); x.arc(cx, cy, R0, a0, a1); x.arc(cx, cy, R1, a1, a0, true); x.closePath(); x.fillStyle = p[2]; x.fill(); a0 = a1;
+    });
+    x.fillStyle = css("--fg"); x.font = "700 20px -apple-system, Roboto, sans-serif"; x.textAlign = "center"; x.textBaseline = "middle";
+    x.fillText(fmt(T.total), cx, cy - 6);
+    x.fillStyle = css("--hint"); x.font = "11px -apple-system, Roboto, sans-serif"; x.fillText("faol bazada", cx, cy + 12);
+    $("legend").innerHTML = parts.map(function (p) {
+      return '<div><i style="background:' + p[2] + '"></i>' + p[0] + '<b>' + fmt(p[1]) + "</b></div>";
+    }).join("");
+    $("dSub").textContent = "oxirgi " + days + " kun";
+  }
+
+  function renderTot() {
+    var items = [["Jami foydalanuvchilar", T.total], ["Jami slaydlar", T.slides], ["Foydalanuvchilardagi kredit", T.credits], ["Takliflar", T.refs]];
+    $("tot").innerHTML = items.map(function (it) { return "<div><span>" + it[0] + "</span><b>" + fmt(it[1]) + "</b></div>"; }).join("");
+    var ts = Q.get("z");
+    $("foot").textContent = "Ma'lumot botdan olingan paytda" + (ts ? " (" + ts.slice(0, 2) + ":" + ts.slice(2) + ")" : "") + ". Yangilash uchun botdagi «🔄» ni bosing.";
+  }
+
+  function renderAll() {
+    renderTitle(); renderKpis(); animateMain(); drawWeek(); drawDonut();
+    document.querySelectorAll("#periods button").forEach(function (b) { b.classList.toggle("on", +b.dataset.d === days); });
+  }
+  $("periods").addEventListener("click", function (e) {
+    var b = e.target.closest("button[data-d]"); if (!b) return;
+    days = Math.min(+b.dataset.d, N); hoverIdx = -1; $("tip").classList.remove("on"); renderAll();
+    try { tg && tg.HapticFeedback && tg.HapticFeedback.selectionChanged(); } catch (er) {}
+  });
+  $("kpis").addEventListener("click", function (e) {
+    var b = e.target.closest(".kpi"); if (!b) return;
+    metric = b.dataset.k; hoverIdx = -1; $("tip").classList.remove("on"); renderTitle(); renderKpis(); animateMain();
+    try { tg && tg.HapticFeedback && tg.HapticFeedback.selectionChanged(); } catch (er) {}
+  });
+  var rt = null;
+  window.addEventListener("resize", function () { clearTimeout(rt); rt = setTimeout(function () { anim = 1; renderKpis(); drawMain(); drawWeek(); drawDonut(); }, 120); });
+
+  $("app").hidden = false;
+  document.querySelectorAll("#periods button").forEach(function (b) { b.hidden = +b.dataset.d > N && +b.dataset.d !== 7; });
+  renderAll();
+  renderTot();
+})();
+</script>
+</body>
+</html>
