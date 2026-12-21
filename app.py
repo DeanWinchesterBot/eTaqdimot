@@ -7,6 +7,8 @@ import math
 import glob
 import uuid
 import hashlib
+import urllib.parse
+import hmac
 import zlib
 import random
 import time
@@ -445,15 +447,11 @@ def _b36(n: int) -> str:
             return out
 
 
-def analytics_webapp_url():
-    """Admin uchun analitika Mini App manzili: so'nggi 90 kunlik ma'lumot manzil parametrlarida uzatiladi."""
-    if not MINIAPP_URL:
-        return None
-    base = MINIAPP_URL.split("?")[0]
-    base = base.rsplit("/", 1)[0] + "/" if base.endswith(".html") else base.rstrip("/") + "/"
+def dash_data() -> dict:
+    """Mini App paneli uchun barcha ma'lumot (analitika + statistika)."""
+    import datetime as _dt
     data = analytics_data(90)
     st = stats_summary()
-    import datetime as _dt
     end = data["dates"][-1]
     with db_lock:
         def act(days):
@@ -461,19 +459,127 @@ def analytics_webapp_url():
             return _db.execute(
                 f"SELECT COUNT(DISTINCT uid) FROM slides_log WHERE {_AN_NOT_ADMIN} AND {_SQL_DAY} >= ?", (a,)).fetchone()[0] or 0
         ap = [act(7), act(28), act(90)]
-    now = local_now()
-    for n in (90, 60, 28):   # manzil juda uzun bo'lmasligi uchun
-        q = ("e=" + end.strftime("%Y%m%d")
-             + "&n=" + ",".join(_b36(v) for v in data["n"][-n:])
-             + "&s=" + ",".join(_b36(v) for v in data["s"][-n:])
-             + "&a=" + ",".join(_b36(v) for v in data["a"][-n:])
-             + "&ap=" + ",".join(_b36(v) for v in ap)
-             + f"&t={st['total']}&b={st['blocked']}&c={st['credits']}&r={st['referrals']}&ts={st['slides_total']}"
-             + "&z=" + time.strftime("%H%M", now) + "&v=" + str(MINIAPP_VERSION))
+    return {"e": end.strftime("%Y%m%d"), "n": data["n"], "s": data["s"], "a": data["a"], "ap": ap,
+            "t": st["total"], "b": st["blocked"], "c": st["credits"], "r": st["referrals"], "ts": st["slides_total"],
+            "nt": st["new_today"], "sd": st["slides_today"], "ad": st["active_today"],
+            "z": time.strftime("%H%M", local_now())}
+
+
+def users_query(page: int = 0, size: int = 20, q: str = "", blocked: int = 0) -> dict:
+    """Foydalanuvchilar ro'yxatining bir sahifasi (qidiruv: username yoki ID)."""
+    size = max(1, min(int(size), 50))
+    where, args = f"blocked=? AND {NOT_ADMIN}", [1 if blocked else 0]
+    q = (q or "").strip().lstrip("@")[:40]
+    if q:
+        if q.isdigit():
+            where += " AND (id=? OR username LIKE ?)"
+            args += [int(q), f"%{q}%"]
+        else:
+            where += " AND username LIKE ? ESCAPE '\\'"
+            args.append("%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+    with db_lock:
+        total = _db.execute(f"SELECT COUNT(*) FROM users WHERE {where}", args).fetchone()[0]
+        rows = _db.execute(
+            f"SELECT id, username, credits, invited_count, created_at FROM users WHERE {where} "
+            "ORDER BY created_at DESC, id LIMIT ? OFFSET ?", args + [size, max(0, int(page)) * size]).fetchall()
+    return {"total": total, "items": [
+        {"id": r[0], "u": r[1] or "", "c": r[2], "i": r[3], "d": (r[4] or "")[:10]} for r in rows]}
+
+
+def analytics_webapp_url():
+    """Admin paneli (Mini App) manzili. API bo'lmasa, ma'lumot manzil parametrlarida uzatiladi (snapshot)."""
+    if not MINIAPP_URL:
+        return None
+    base = MINIAPP_URL.split("?")[0]
+    base = base.rsplit("/", 1)[0] + "/" if base.endswith(".html") else base.rstrip("/") + "/"
+    d = dash_data()
+    head = "&api=" + urllib.parse.quote(API_URL, safe="") if API_URL else ""
+    users = users_query(0, 20)["items"]
+    for n, nu in ((90, 20), (60, 12), (28, 6)):   # manzil juda uzun bo'lmasligi uchun
+        q = ("e=" + d["e"]
+             + "&n=" + ",".join(_b36(v) for v in d["n"][-n:])
+             + "&s=" + ",".join(_b36(v) for v in d["s"][-n:])
+             + "&a=" + ",".join(_b36(v) for v in d["a"][-n:])
+             + "&ap=" + ",".join(_b36(v) for v in d["ap"])
+             + f"&t={d['t']}&b={d['b']}&c={d['c']}&r={d['r']}&ts={d['ts']}&nt={d['nt']}&sd={d['sd']}&ad={d['ad']}"
+             + "&z=" + d["z"] + "&v=" + str(MINIAPP_VERSION) + head)
+        if not API_URL:
+            q += "&u=" + "~".join(f"{u['id']}.{u['u']}.{u['c']}.{u['i']}.{u['d'].replace('-', '')}" for u in users[:nu])
         url = base + "stats.html?" + q
         if len(url) <= 1900:
             return url
     return url
+
+
+# ---------------------------------------------------------------- Mini App uchun kichik API (ixtiyoriy)
+API_URL = (os.environ.get("API_URL") or "").strip().rstrip("/")   # tashqaridan ochiladigan https manzil
+API_PORT = int(os.environ.get("PORT") or os.environ.get("API_PORT") or 0)
+
+
+def verify_init_data(init: str):
+    """Telegram Mini App initData imzosini tekshiradi; adminning ID sini qaytaradi (yoki None)."""
+    try:
+        data = dict(urllib.parse.parse_qsl(init, keep_blank_values=True))
+        got = data.pop("hash")
+        check = "\n".join(f"{k}={v}" for k, v in sorted(data.items()))
+        secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+        if not hmac.compare_digest(hmac.new(secret, check.encode(), hashlib.sha256).hexdigest(), got):
+            return None
+        if time.time() - int(data.get("auth_date", "0")) > 86400:
+            return None
+        uid = int(json.loads(data["user"])["id"])
+        return uid if uid in ADMIN_IDS else None
+    except Exception:
+        return None
+
+
+def start_api_server():
+    import http.server
+    origin = ""
+    if MINIAPP_URL:
+        p = urllib.parse.urlparse(MINIAPP_URL)
+        origin = f"{p.scheme}://{p.netloc}"
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, obj=None):
+            body = json.dumps(obj, ensure_ascii=False).encode() if obj is not None else b""
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Access-Control-Allow-Origin", origin or "null")
+            self.send_header("Access-Control-Allow-Headers", "X-Init-Data")
+            self.send_header("Vary", "Origin")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_OPTIONS(self):
+            self._send(204)
+
+        def do_GET(self):
+            u = urllib.parse.urlparse(self.path)
+            if u.path == "/api/ping":
+                return self._send(200, {"ok": True})
+            if verify_init_data(self.headers.get("X-Init-Data", "")) is None:
+                return self._send(403, {"error": "ruxsat yo'q"})
+            qs = dict(urllib.parse.parse_qsl(u.query))
+            try:
+                if u.path == "/api/dash":
+                    return self._send(200, dash_data())
+                if u.path == "/api/users":
+                    return self._send(200, users_query(int(qs.get("page", 0)), int(qs.get("size", 20)),
+                                                       qs.get("q", ""), int(qs.get("blocked", 0))))
+            except Exception as e:
+                print("API xatosi:", safe_err(e, 100))
+                return self._send(500, {"error": "xato"})
+            self._send(404, {"error": "topilmadi"})
+
+    srv = http.server.ThreadingHTTPServer(("0.0.0.0", API_PORT), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    print("Mini App API ishga tushdi, port:", API_PORT)
 
 
 def daily_report_loop():
@@ -487,7 +593,7 @@ def daily_report_loop():
                 st = stats_summary()
                 text = (f"📊 Kunlik hisobot\n👥 Bugun yangi: {st['new_today']} · jami {st['total']}\n"
                         f"📄 Bugun slayd: {st['slides_today']} · faol: {st['active_today']}\n"
-                        "Grafiklar: «📈 Analitika» tugmasida.")
+                        "Grafiklar va ro'yxat: «📊 Statistika» tugmasida.")
                 for aid in ADMIN_IDS:
                     try:
                         bot.send_message(aid, text, reply_markup=main_menu_keyboard(aid))
@@ -1911,13 +2017,13 @@ def main_menu_keyboard(uid: int):
                 an_url = analytics_webapp_url()
             except Exception as e:
                 print("Analitika tugmasi tayyorlanmadi:", safe_err(e, 100))
-        if an_url:   # grafiklar faqat Mini App'da: har safar klaviatura yuborilganda yangi ma'lumot bilan
-            kb.row(BTN_A_STATS, telebot.types.KeyboardButton(BTN_A_ANALYTICS, web_app=telebot.types.WebAppInfo(url=an_url)))
+        if an_url:   # statistika, analitika va foydalanuvchilar: bitta Mini App'da
+            kb.row(telebot.types.KeyboardButton(BTN_A_STATS, web_app=telebot.types.WebAppInfo(url=an_url)))
+            kb.row(BTN_A_PROMOS, BTN_A_NEWS)
         else:
-            kb.row(BTN_A_STATS)
-        kb.row(BTN_A_USERS, BTN_A_PROMOS)
-        kb.row(BTN_A_NEWS, BTN_A_MODE)
-        kb.row(BTN_A_HELP)
+            kb.row(BTN_A_STATS, BTN_A_USERS)
+            kb.row(BTN_A_PROMOS, BTN_A_NEWS)
+        kb.row(BTN_A_MODE, BTN_A_HELP)
         if MINIAPP_URL:   # shablonlarni boshqarish Mini App'da ochiladi
             kb.row(telebot.types.KeyboardButton(BTN_A_TPL_APP, web_app=telebot.types.WebAppInfo(url=miniapp_url(uid, admin=True))))
         else:
@@ -4262,7 +4368,7 @@ if bot:
     def cmd_analytics(message):
         if not is_admin_msg(message):
             return
-        bot.send_message(message.chat.id, "📈 Analitika Mini App'da ochiladi: pastdagi «📈 Analitika» tugmasini bosing.",
+        bot.send_message(message.chat.id, "📊 Statistika, analitika va foydalanuvchilar Mini App'da: pastdagi «📊 Statistika» tugmasini bosing.",
                          reply_markup=main_menu_keyboard(message.from_user.id))
 
     @bot.message_handler(commands=["blocked", "bloklaganlar"])
@@ -5213,7 +5319,7 @@ def admin_webapp_action(message, obj: dict):
         return
     act = str(obj.get("a"))
     if act == "an":   # Analitika Mini App'idagi «Yangilash»: klaviatura yangi ma'lumot bilan qayta yuboriladi
-        bot.send_message(chat_id, "🔄 Ma'lumot yangilandi. «📈 Analitika» tugmasini qayta bosing.", reply_markup=main_menu_keyboard(uid))
+        bot.send_message(chat_id, "🔄 Ma'lumot yangilandi. «📊 Statistika» tugmasini qayta bosing.", reply_markup=main_menu_keyboard(uid))
         return
     if act == "add":
         spec, err = validate_template_spec(obj.get("spec") or {})
@@ -5323,6 +5429,11 @@ def run_bot():
     threading.Thread(target=check_blocked_loop, daemon=True).start()
     threading.Thread(target=warm_file_previews, daemon=True).start()
     threading.Thread(target=daily_report_loop, daemon=True).start()
+    if API_PORT and API_URL and MINIAPP_URL:
+        try:
+            start_api_server()
+        except Exception as e:
+            print("API ishga tushmadi:", safe_err(e, 100))
     print("Telegram bot polling boshlandi...")
     while True:
         try:
