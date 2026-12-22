@@ -64,6 +64,14 @@
   .tot b { font-size: 20px; }
   .empty { text-align: center; color: var(--hint); padding: 60px 10px; font-size: 15px; line-height: 1.5; }
   .refresh { display: block; width: 100%; margin-top: 12px; border: 0; border-radius: 12px; background: var(--btn); color: var(--btnfg); font: inherit; font-size: 15px; padding: 13px; }
+  .seg.wide { display: flex; width: 100%; }
+  .seg.wide button { flex: 1; font-size: 14px; padding: 9px 6px; }
+  .chtop { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin: 12px 2px 8px; }
+  .chtop b { font-size: 16px; }
+  .fbrow { display: flex; align-items: center; gap: 10px; margin: 8px 2px; font-size: 14px; }
+  .fbrow span:first-child { width: 124px; flex: none; }
+  .fbrow .bar { flex: 1; margin: 0; }
+  .fbrow b { width: 28px; text-align: right; }
   .foot { text-align: center; color: var(--hint); font-size: 12px; margin-top: 16px; }
 
   body { padding-bottom: calc(86px + env(safe-area-inset-bottom, 0px)); }
@@ -109,38 +117,18 @@
 <body>
 <div id="app" hidden>
   <section id="pgA">
-    <header>
-      <div><h1>Analitika<span class="live off" id="live"><i></i><span id="liveTxt"></span></span></h1><div class="sub" id="range"></div></div>
-      <div class="seg" id="periods"><button data-d="7">7 kun</button><button data-d="28" class="on">28 kun</button><button data-d="90">90 kun</button></div>
-    </header>
-    <div class="kpis" id="kpis"></div>
-    <div class="card">
-      <h2><span id="chTitle"></span><small id="chSub"></small></h2>
-      <div class="chart" id="chart"><canvas id="cMain"></canvas><div class="tip" id="tip"></div></div>
-    </div>
-    <div class="card">
-      <h2><span>Hafta kunlari bo'yicha slaydlar</span><small>o'rtacha</small></h2>
-      <canvas id="cWeek" style="width:100%;display:block"></canvas>
-    </div>
-    <div class="card">
-      <h2><span>Foydalanuvchilar holati</span><small id="dSub"></small></h2>
-      <div class="donutbox"><canvas id="cDonut"></canvas><div class="legend" id="legend"></div></div>
-    </div>
-  </section>
-
-  <section id="pgS" hidden>
-    <header><div><h1>Statistika</h1><div class="sub" id="sSub"></div></div></header>
+    <header><div><h1>Umumiy<span class="live off" id="live"><i></i><span id="liveTxt"></span></span></h1><div class="sub" id="sSub"></div></div></header>
     <div class="hero"><div class="l">Jami foydalanuvchilar</div><div class="v" id="hT">0</div><span class="pill" id="hNew"></span></div>
     <div class="grid2" id="sGrid"></div>
     <div class="card">
-      <h2><span>Faollik (7 kun)</span><small id="actTxt"></small></h2>
-      <div class="bar"><i id="actBar"></i></div>
-      <div class="barrow"><span>Faol</span><span>Nofaol</span></div>
+      <div class="seg wide" id="kpis"></div>
+      <div class="chtop"><div><b id="chTitle"></b><div class="sub" id="chSub"></div></div>
+        <div class="seg" id="periods"><button data-d="7">7 kun</button><button data-d="28" class="on">28 kun</button></div></div>
+      <div class="chart" id="chart"><canvas id="cMain"></canvas><div class="tip" id="tip"></div></div>
     </div>
-    <div class="card">
-      <h2><span>Botni bloklaganlar</span><small id="blkTxt"></small></h2>
-      <div class="bar red"><i id="blkBar"></i></div>
-      <div class="barrow"><span>Bloklagan</span><span>Qolganlar</span></div>
+    <div class="card" id="fbCard" hidden>
+      <h2><span>Foydalanuvchilar bahosi</span><small id="fbSub"></small></h2>
+      <div id="fbBody"></div>
     </div>
   </section>
 
@@ -157,8 +145,7 @@
   <button class="refresh" id="refresh" type="button" hidden>🔄 Yangilash</button>
   <div class="foot" id="foot"></div>
   <nav id="nav">
-    <button data-p="pgA" class="on"><span>📈</span>Analitika</button>
-    <button data-p="pgS"><span>📊</span>Statistika</button>
+    <button data-p="pgA" class="on"><span>📊</span>Umumiy</button>
     <button data-p="pgU"><span>👥</span>Foydalanuvchilar</button>
   </nav>
 </div>
@@ -179,6 +166,7 @@
 
   /* ---------- ma'lumot: manzil (snapshot) yoki API ---------- */
   var D = { n: [], s: [], a: [] }, N = 0, endDate = new Date(), AP = [0, 0, 0];
+  var FB = [0, 0, 0, 0, 0, 0, 0];
   var T = { total: 0, blocked: 0, credits: 0, refs: 0, slides: 0, newToday: 0, slidesToday: 0, activeToday: 0 }, Z = "";
   function applyDash(o) {   // o: {e,n,s,a,ap,t,b,c,r,ts,nt,sd,ad,z} (massivlar tayyor sonlar)
     N = Math.min(o.n.length, o.s.length, o.a.length);
@@ -188,10 +176,11 @@
     AP = o.ap || [0, 0, 0];
     T = { total: o.t | 0, blocked: o.b | 0, credits: o.c | 0, refs: o.r | 0, slides: o.ts | 0, newToday: o.nt | 0, slidesToday: o.sd | 0, activeToday: o.ad | 0 };
     Z = o.z || "";
+    FB = (o.fb || []).concat([0, 0, 0, 0, 0, 0, 0]).slice(0, 7);
   }
   function fromUrl() {
     return { e: Q.get("e"), n: dec(Q.get("n")), s: dec(Q.get("s")), a: dec(Q.get("a")), ap: dec(Q.get("ap")),
-             t: qi("t"), b: qi("b"), c: qi("c"), r: qi("r"), ts: qi("ts"), nt: qi("nt"), sd: qi("sd"), ad: qi("ad"), z: Q.get("z") || "" };
+             t: qi("t"), b: qi("b"), c: qi("c"), r: qi("r"), ts: qi("ts"), nt: qi("nt"), sd: qi("sd"), ad: qi("ad"), z: Q.get("z") || "", fb: dec(Q.get("fb")) };
   }
   var snapUsers = (Q.get("u") || "").split("~").filter(Boolean).map(function (x) {
     var f = x.split("."); return { id: +f[0], u: f[1] || "", c: +f[2] || 0, i: +f[3] || 0, d: f[4] || "" };
@@ -235,25 +224,12 @@
   /* ---------- Analitika ---------- */
   function renderKpis() {
     var box = $("kpis"); box.innerHTML = "";
-    ["n", "s", "a"].forEach(function (k) {
-      var cur = value(k, days), prev = prevValue(k, days);
+    ["s", "n", "a"].forEach(function (k) {
       var b = document.createElement("button");
-      b.type = "button"; b.className = "kpi" + (k === metric ? " on" : ""); b.dataset.k = k;
-      var dTxt = "—", dCls = "flat";
-      if (prev !== null && prev > 0) {
-        var ch = (cur - prev) / prev * 100;
-        dTxt = (ch >= 0 ? "▲ " : "▼ ") + Math.abs(Math.round(ch)) + "%"; dCls = ch > 0 ? "up" : ch < 0 ? "down" : "flat";
-      } else if (prev !== null && cur > 0) { dTxt = "yangi"; dCls = "up"; }
-      b.innerHTML = '<div class="l">' + SHORT[k] + '</div><div class="v">' + fmt(cur) + '</div><div class="d ' + dCls + '">' + dTxt + '</div><canvas></canvas>';
+      b.type = "button"; b.dataset.k = k; b.className = k === metric ? "on" : "";
+      b.textContent = { s: "Slaydlar", n: "Yangi userlar", a: "Faol" }[k];
       box.appendChild(b);
-      spark(b.querySelector("canvas"), slice(k, days), COLORS[k]);
     });
-  }
-  function spark(c, arr, col) {
-    var s = setup(c, 26), x = s.x, mx = Math.max.apply(null, arr.concat([1])), n = arr.length;
-    x.beginPath();
-    arr.forEach(function (v, i) { var px = n < 2 ? 0 : i / (n - 1) * s.w, py = s.h - 3 - (s.h - 6) * v / mx; i ? x.lineTo(px, py) : x.moveTo(px, py); });
-    x.strokeStyle = col; x.lineWidth = 1.8; x.lineJoin = "round"; x.stroke();
   }
   var hoverIdx = -1, geo = null, anim = 1;
   function drawMain() {
@@ -309,51 +285,15 @@
 
   function renderTitle() {
     $("chTitle").textContent = NAMES[metric];
-    var a = slice(metric, days), tot = sum(a), best = Math.max.apply(null, a.concat([0]));
-    $("chSub").textContent = "eng ko'p: " + fmt(best) + (metric === "a" ? "" : " · jami " + fmt(tot));
-    var d0 = dateAt(N - days), d1 = dateAt(N - 1);
-    $("range").textContent = dm(d0) + " – " + dm(d1) + "." + d1.getFullYear();
+    var cur = value(metric, days), prev = prevValue(metric, days), ch = "";
+    if (prev !== null && prev > 0) { var p = Math.round((cur - prev) / prev * 100); ch = "  " + (p >= 0 ? "▲ " : "▼ ") + Math.abs(p) + "%"; }
+    $("chSub").textContent = (metric === "a" ? "kuniga o'rtacha " : "jami ") + fmt(cur) + ch;
   }
   function animateMain() {
     anim = 0; var t0 = performance.now();
     (function step(t) { anim = Math.min(1, (t - t0) / 450); anim = 1 - Math.pow(1 - anim, 3); drawMain(); if (anim < 1) requestAnimationFrame(step); })(t0);
   }
-  function drawWeek() {
-    var s = setup($("cWeek"), 150), x = s.x, arr = slice("s", days);
-    var sums = [0, 0, 0, 0, 0, 0, 0], cnt = [0, 0, 0, 0, 0, 0, 0];
-    arr.forEach(function (v, i) { var wd = (dateAt(N - days + i).getDay() + 6) % 7; sums[wd] += v; cnt[wd]++; });
-    var avg = sums.map(function (v, i) { return cnt[i] ? v / cnt[i] : 0; }), mx = Math.max.apply(null, avg.concat([0.5])), best = avg.indexOf(Math.max.apply(null, avg));
-    var names = ["Du", "Se", "Ch", "Pa", "Ju", "Sh", "Ya"], bw = s.w / 7, base = s.h - 22, top = 18;
-    x.textAlign = "center";
-    for (var i = 0; i < 7; i++) {
-      var h = (base - top) * avg[i] / mx, bx = i * bw + bw * 0.18, ww = bw * 0.64;
-      x.fillStyle = i === best && avg[i] > 0 ? COLORS.s : COLORS.s + "66";
-      var r = 6; x.beginPath(); x.moveTo(bx, base); x.lineTo(bx, base - h + r); x.quadraticCurveTo(bx, base - h, bx + r, base - h);
-      x.lineTo(bx + ww - r, base - h); x.quadraticCurveTo(bx + ww, base - h, bx + ww, base - h + r); x.lineTo(bx + ww, base); x.closePath(); x.fill();
-      x.fillStyle = css("--hint"); x.font = "11px -apple-system, Roboto, sans-serif"; x.textBaseline = "top"; x.fillText(names[i], bx + ww / 2, base + 6);
-      x.fillStyle = css("--fg"); x.textBaseline = "bottom"; x.font = "600 11px -apple-system, Roboto, sans-serif";
-      if (avg[i] > 0) x.fillText(fmt(avg[i]), bx + ww / 2, base - h - 3);
-    }
-  }
-  function drawDonut() {
-    var s = setup($("cDonut"), 130), x = s.x, cx = 65, cy = 65, R0 = 58, R1 = 38;
-    var di = days === 7 ? 0 : days === 28 ? 1 : 2;
-    var act = Math.min(AP[di] || 0, T.total), blocked = T.blocked, idle = Math.max(T.total - act, 0);
-    var parts = [["Faol", act, COLORS.s], ["Nofaol", idle, COLORS.n], ["Bloklagan", blocked, "#94a3b8"]], tot = sum(parts.map(function (p) { return p[1]; })) || 1, a0 = -Math.PI / 2;
-    parts.forEach(function (p) {
-      if (!p[1]) return;
-      var a1 = a0 + p[1] / tot * Math.PI * 2;
-      x.beginPath(); x.arc(cx, cy, R0, a0, a1); x.arc(cx, cy, R1, a1, a0, true); x.closePath(); x.fillStyle = p[2]; x.fill(); a0 = a1;
-    });
-    x.fillStyle = css("--fg"); x.font = "700 20px -apple-system, Roboto, sans-serif"; x.textAlign = "center"; x.textBaseline = "middle";
-    x.fillText(fmt(T.total), cx, cy - 6);
-    x.fillStyle = css("--hint"); x.font = "11px -apple-system, Roboto, sans-serif"; x.fillText("faol bazada", cx, cy + 12);
-    $("legend").innerHTML = parts.map(function (p) {
-      return '<div><i style="background:' + p[2] + '"></i>' + p[0] + '<b>' + fmt(p[1]) + "</b></div>";
-    }).join("");
-    $("dSub").textContent = "oxirgi " + days + " kun";
-  }
-  function renderAnalytics() { renderTitle(); renderKpis(); animateMain(); drawWeek(); drawDonut();
+  function renderAnalytics() { renderTitle(); renderKpis(); animateMain();
     document.querySelectorAll("#periods button").forEach(function (b) { b.classList.toggle("on", +b.dataset.d === days); }); }
 
   /* ---------- Statistika ---------- */
@@ -361,18 +301,20 @@
     $("hT").textContent = fmt(T.total);
     $("hNew").textContent = "bugun +" + fmt(T.newToday) + " yangi";
     $("sSub").textContent = "bugungi holat";
-    var cells = [["📄", "Bugun slayd", T.slidesToday, ""], ["🔥", "Bugun faol", T.activeToday, "foydalanuvchi"],
-                 ["📚", "Jami slaydlar", T.slides, ""], ["🤝", "Takliflar", T.refs, "jami"],
-                 ["💳", "Kredit", T.credits, "foydalanuvchilarda"], ["🚫", "Bloklaganlar", T.blocked, ""]];
+    var cells = [["📄", "Bugun slayd", T.slidesToday], ["🔥", "Bugun faol", T.activeToday],
+                 ["📚", "Jami slaydlar", T.slides], ["🚫", "Bloklaganlar", T.blocked]];
     $("sGrid").innerHTML = cells.map(function (c) {
-      return '<div class="st"><div class="ic">' + c[0] + '</div><div class="l">' + c[1] + '</div><div class="v">' + fmt(c[2]) + '</div><div class="s">' + c[3] + "</div></div>";
+      return '<div class="st"><div class="ic">' + c[0] + '</div><div class="l">' + c[1] + '</div><div class="v">' + fmt(c[2]) + "</div></div>";
     }).join("");
-    var a7 = Math.min(AP[0] || 0, T.total), pa = T.total ? a7 / T.total * 100 : 0;
-    $("actTxt").textContent = fmt(a7) + " / " + fmt(T.total) + " (" + Math.round(pa) + "%)";
-    $("actBar").style.width = pa + "%";
-    var all = T.total + T.blocked, pb = all ? T.blocked / all * 100 : 0;
-    $("blkTxt").textContent = fmt(T.blocked) + " (" + Math.round(pb * 10) / 10 + "%)";
-    $("blkBar").style.width = pb + "%";
+    var up = FB[0], down = FB[1], tot = up + down, card = $("fbCard");
+    card.hidden = !tot;
+    if (tot) {
+      $("fbSub").textContent = "👍 " + up + " · 👎 " + down + " · " + Math.round(up / tot * 100) + "% yoqgan";
+      var names = ["🎨 Dizayn", "📝 Matn sifati", "⏳ Uzoq kutish", "💳 Narx/kredit", "✍️ Boshqa"], rs = FB.slice(2), mx = Math.max.apply(null, rs.concat([1]));
+      $("fbBody").innerHTML = down ? names.map(function (n, i) {
+        return '<div class="fbrow"><span>' + n + '</span><div class="bar red"><i style="width:' + (rs[i] / mx * 100) + '%"></i></div><b>' + rs[i] + "</b></div>";
+      }).join("") : '<div class="note2">Hali yoqmaganlar yo\'q 🎉</div>';
+    }
   }
 
   /* ---------- Foydalanuvchilar ---------- */
@@ -384,8 +326,15 @@
     av.textContent = u.u ? u.u.charAt(0).toUpperCase() : "#";
     var info = document.createElement("div"); info.className = "ui";
     var nm = document.createElement("div"); nm.className = "un" + (u.u ? "" : " none"); nm.textContent = u.u ? "@" + u.u : "username yo'q";
-    var meta = document.createElement("div"); meta.className = "um"; meta.textContent = "ID " + u.id + " · 💳 " + u.c + " · 👥 " + u.i + (ds ? " · " + ds : "");
-    info.appendChild(nm); info.appendChild(meta); el.appendChild(av); el.appendChild(info);
+    var meta = document.createElement("div"); meta.className = "um";
+    var parts = ["ID " + u.id];
+    if (u.s !== undefined) parts.push("📄 " + u.s + " slayd");
+    parts.push("💳 " + u.c);
+    if (ds) parts.push(ds);
+    meta.textContent = parts.join(" · ");
+    if (u.bk !== undefined && u.bk !== null) { var bl = document.createElement("div"); bl.className = "um"; bl.textContent = "🚫 " + u.bk + " kundan keyin bloklagan" + (u.bd ? " (" + u.bd.split("-").reverse().join(".") + ")" : ""); }
+    else if (u.bd) { var bl = document.createElement("div"); bl.className = "um"; bl.textContent = "🚫 bloklagan: " + u.bd.split("-").reverse().join("."); }
+    info.appendChild(nm); info.appendChild(meta); if (typeof bl !== "undefined" && bl) info.appendChild(bl); el.appendChild(av); el.appendChild(info);
     el.addEventListener("click", function () {
       try { navigator.clipboard.writeText(String(u.id)); toast("ID nusxalandi"); } catch (e) { toast("ID " + u.id); }
       haptic();
@@ -441,10 +390,10 @@
   }
   function showPage(p) {
     page = p;
-    ["pgA", "pgS", "pgU"].forEach(function (id) { $(id).hidden = id !== p; });
+    ["pgA", "pgU"].forEach(function (id) { $(id).hidden = id !== p; });
     document.querySelectorAll("#nav button").forEach(function (b) { b.classList.toggle("on", b.dataset.p === p); });
     window.scrollTo(0, 0);
-    if (p === "pgA") { renderAnalytics(); } else if (p === "pgS") { renderStats(); } else { paintUsers(); }
+    if (p === "pgA") { renderStats(); renderAnalytics(); } else { paintUsers(); }
     haptic();
   }
   $("nav").addEventListener("click", function (e) { var b = e.target.closest("button[data-p]"); if (b) showPage(b.dataset.p); });
@@ -453,27 +402,27 @@
     days = Math.min(+b.dataset.d, N); hoverIdx = -1; $("tip").classList.remove("on"); renderAnalytics(); haptic();
   });
   $("kpis").addEventListener("click", function (e) {
-    var b = e.target.closest(".kpi"); if (!b) return;
+    var b = e.target.closest("button[data-k]"); if (!b) return;
     metric = b.dataset.k; hoverIdx = -1; $("tip").classList.remove("on"); renderTitle(); renderKpis(); animateMain(); haptic();
   });
-  function redrawAll() { if (page === "pgA") { anim = 1; renderKpis(); drawMain(); drawWeek(); drawDonut(); } }
+  function redrawAll() { if (page === "pgA") { anim = 1; drawMain(); } }
   var rt = null;
   window.addEventListener("resize", function () { clearTimeout(rt); rt = setTimeout(redrawAll, 120); });
 
   function refreshLive(manual) {
     return apiGet("/api/dash").then(function (o) {
       applyDash(o); setLive(true);
-      if (page === "pgA") { renderTitle(); renderKpis(); drawMain(); drawWeek(); drawDonut(); } else if (page === "pgS") renderStats();
+      if (page === "pgA") { renderStats(); renderTitle(); drawMain(); }
       renderFoot(); if (manual) { toast("Yangilandi"); }
     }).catch(function () { if (manual) toast("Yangilab bo'lmadi"); });
   }
 
   $("app").hidden = false;
   document.querySelectorAll("#periods button").forEach(function (b) { b.hidden = +b.dataset.d > N && +b.dataset.d !== 7; });
-  setLive(false); renderAnalytics(); renderStats(); loadUsers(true); renderFoot();
+  setLive(false); renderStats(); renderAnalytics(); loadUsers(true); renderFoot();
   if (API && tg && tg.initData) {   // API bor bo'lsa: jonli rejim
     apiGet("/api/dash").then(function (o) {
-      applyDash(o); setLive(true); renderAnalytics(); renderStats(); loadUsers(true); renderFoot();
+      applyDash(o); setLive(true); renderStats(); renderAnalytics(); loadUsers(true); renderFoot();
       setInterval(function () { if (!document.hidden) refreshLive(false); }, 30000);
     }).catch(function () { /* snapshot bilan davom etadi */ });
   }
