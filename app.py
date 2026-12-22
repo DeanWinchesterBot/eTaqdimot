@@ -597,30 +597,32 @@ def start_api_server():
     print("Mini App API ishga tushdi, port:", API_PORT)
 
 
-FB_REASONS = [("design", "🎨 Dizayn yoqmadi"), ("quality", "📝 Matn sifati"), ("slow", "⏳ Uzoq kutdim"),
-              ("credit", "💳 Narx / kredit"), ("other", "✍️ Boshqa")]
+# «Yoqmadi» bosilganda: ayblamasdan, qanday bo'lishini xohlagani so'raladi; javobda esa aniq yordam beriladi
+FB_REASONS = [("design", "🎨 Dizayn chiroyliroq bo'lsa"), ("quality", "📝 Matn aniqroq bo'lsa"), ("slow", "⏳ Tezroq tayyor bo'lsa"),
+              ("credit", "💳 Narx qulayroq bo'lsa"), ("other", "✍️ Boshqa narsa")]
+FB_ASK = "\n\n💬 Kutganingizdek chiqmagan ekan, kechirasiz. Fikringiz biz uchun muhim: nima yaxshiroq bo'lsa, ko'proq yoqardi?"
+FB_REPLY = {
+    "design": "Rahmat, tushundim 🙏 Shablonlar bo'limida boshqa uslublar ko'p: biriga o'tib, qayta urinib ko'ring.",
+    "quality": "Rahmat, tushundim 🙏 Mavzuni aniqroq yozsangiz yoki «qo'shimcha ma'lumot» qo'shsangiz, matn sizga moslashadi.",
+    "slow": "Rahmat va kutdirganimiz uchun uzr 🙏 Tezlikni yaxshilash ustida ishlaymiz.",
+    "credit": "Rahmat, tushundim 🙏 Do'stlaringizni taklif qilib, bepul slaydlar olishingiz mumkin.",
+    "other": "Rahmat 🙏 Fikringiz albatta o'qiladi va hisobga olinadi.",
+}
 
 
-def ask_feedback(chat_id: int, uid: int):
-    """1-chi va 3-chi taqdimotdan keyin bir marta qisqa baho so'raydi (ko'p so'rash ham bezovta qiladi)."""
-    if uid in ADMIN_IDS:
-        return
-    with db_lock:
-        n = _db.execute("SELECT COUNT(*) FROM slides_log WHERE uid=?", (uid,)).fetchone()[0]
-        asked = _db.execute("SELECT COUNT(*) FROM feedback WHERE uid=?", (uid,)).fetchone()[0]
-    if n not in (1, 3) or asked >= n:
-        return
+def rating_keyboard():
+    """Taqdimot faylining tagida turadigan minimal baho tugmalari."""
     B = telebot.types.InlineKeyboardButton
     kb = telebot.types.InlineKeyboardMarkup()
-    kb.row(B("👍 Yoqdi", callback_data="fb:1"), B("👎 Yoqmadi", callback_data="fb:0"))
-    bot.send_message(chat_id, "Taqdimot sizga yoqdimi?", reply_markup=kb)
+    kb.row(B("👍", callback_data="fb:1"), B("👎", callback_data="fb:0"))
+    return kb
 
 
 def dash_feedback() -> list:
     with db_lock:
-        up = _db.execute("SELECT COUNT(*) FROM feedback WHERE rating=1").fetchone()[0]
-        down = _db.execute("SELECT COUNT(*) FROM feedback WHERE rating=0").fetchone()[0]
-        rs = dict(_db.execute("SELECT reason, COUNT(*) FROM feedback WHERE rating=0 AND reason IS NOT NULL GROUP BY reason").fetchall())
+        up = _db.execute("SELECT COUNT(*) FROM feedback WHERE rating=1 AND " + _AN_NOT_ADMIN).fetchone()[0]
+        down = _db.execute("SELECT COUNT(*) FROM feedback WHERE rating=0 AND " + _AN_NOT_ADMIN).fetchone()[0]
+        rs = dict(_db.execute("SELECT reason, COUNT(*) FROM feedback WHERE rating=0 AND reason IS NOT NULL AND " + _AN_NOT_ADMIN + " GROUP BY reason").fetchall())
     return [up, down] + [rs.get(k, 0) for k, _ in FB_REASONS]
 
 
@@ -1221,6 +1223,32 @@ def _topic_matches(topic: str, title: str, text: str) -> bool:
     return any(w[:5] in haystack for w in tokens)
 
 
+_WIKI_STOP = {"va", "bilan", "haqida", "and", "the", "of", "in", "history"}
+
+
+def _wiki_tokens(text: str):
+    return [w for w in re.findall(r"\w+", text.lower()) if len(w) >= 3 and w not in _WIKI_STOP]
+
+
+def pick_wiki_title(topic: str, titles):
+    """Mavzuga aniq mos maqolani tanlaydi: mavzudagi barcha so'zlar sarlavhada bo'lishi va ortiqcha so'z kam bo'lishi kerak.
+    Mos maqola topilmasa None qaytaradi (shunda model o'z bilimidan foydalanadi, begona maqola olinmaydi)."""
+    want = _wiki_tokens(topic)
+    if not want:
+        return None
+    best, best_score = None, -9.0
+    for t in titles:
+        have = _wiki_tokens(t)
+        cover = sum(1 for w in want if any(h[:5] == w[:5] for h in have)) / len(want)
+        extra = sum(1 for h in have if not any(h[:5] == w[:5] for w in want))
+        if cover < 0.999 or extra > 2:
+            continue
+        score = cover - 0.3 * extra
+        if score > best_score:
+            best, best_score = t, score
+    return best
+
+
 def wiki_research(topic: str, deadline=None) -> str:
     if os.environ.get("USE_WIKI", "1") != "1":
         return ""
@@ -1232,12 +1260,13 @@ def wiki_research(topic: str, deadline=None) -> str:
         try:
             api = f"https://{lang}.wikipedia.org/w/api.php"
             r = requests.get(api, headers=headers, timeout=15, params={
-                "action": "query", "format": "json", "list": "search", "srsearch": topic, "srlimit": 1})
+                "action": "query", "format": "json", "list": "search", "srsearch": topic, "srlimit": 8})
             r.raise_for_status()
             hits = (r.json().get("query") or {}).get("search") or []
-            if not hits:
+            title = pick_wiki_title(topic, [h["title"] for h in hits])
+            if not title:
+                print(f"Vikipediya ({lang}): '{topic}' uchun mos maqola topilmadi")
                 continue
-            title = hits[0]["title"]
             r2 = requests.get(api, headers=headers, timeout=20, params={
                 "action": "query", "format": "json", "prop": "extracts", "explaintext": 1,
                 "exsectionformat": "plain", "titles": title, "redirects": 1})
@@ -1379,7 +1408,8 @@ def generate_slide_data(topic: str, count: int, extra_info: str = "", deadline=N
             source = (
                 f"Quyida \"{topic}\" mavzusi bo'yicha manba matn berilgan. U FAQAT faktlar (sana, ism, joy, voqea) uchun "
                 f"yordamchi material. Undan jumlalarni so'zma-so'z ko'chirma, uslubini ham olma. Manba to'liq bo'lmasligi yoki "
-                f"mavzuga qisman mos kelishi mumkin: mos faktlarni ol, yetishmaganini o'z bilimingdan to'ldir:\n\n"
+                f"mavzuga qisman mos kelishi mumkin: mos faktlarni ol, yetishmaganini o'z bilimingdan to'ldir. "
+                f"Agar manba aslida boshqa mavzu haqida bo'lsa (masalan, ikki davlat munosabatlari yoki boshqa shaxs yoki voqea), uni butunlay e'tiborsiz qoldir:\n\n"
                 f"{res}\n\n"
             )
             task = "Shu faktlar va o'z bilimingdan foydalanib, hammasini O'Z SO'ZLARING BILAN, sodda va tushunarli tilda yozib"
@@ -3391,15 +3421,11 @@ def process_slide_job(chat_id: int, uid: int, topic: str, count: int, wait_msg, 
         caption += f"\n💳 Qolgan balans: {left}"
         pretty_name = safe_filename(topic)[:60].strip(" .") or "taqdimot"
         with open(out_file, "rb") as f:
-            bot.send_document(chat_id, f, caption=caption, reply_markup=main_menu_keyboard(uid),
+            bot.send_document(chat_id, f, caption=caption, reply_markup=rating_keyboard(),
                               visible_file_name=f"{pretty_name}.pptx")
         delivered = True   # fayl yetkazildi: shundan keyin xato bo'lsa ham kredit qaytarilmaydi
         log_slide(uid, topic, len(data))   # statistikaga faqat yetkazilgan taqdimotlar kiradi
         delete_quietly(chat_id, wait_msg.message_id)
-        try:
-            ask_feedback(chat_id, uid)
-        except Exception as e:
-            print("Baho so'ralmadi:", safe_err(e, 100))
     except Exception as e:
         print("Xato:", safe_err(e, 300))
         if not delivered:
@@ -4152,16 +4178,18 @@ if bot:
 
     @bot.callback_query_handler(func=lambda c: (c.data or "").startswith(("fb:", "fbr:")))
     def cb_feedback(call):
-        ack(call)
         uid, chat_id, mid = call.from_user.id, call.message.chat.id, call.message.message_id
         kind, val = call.data.split(":", 1)
+        base = (call.message.caption or "").split("\n\n💬")[0]
         try:
             if kind == "fb" and val == "1":
+                bot.answer_callback_query(call.id, "Rahmat 🙏")
                 with db_lock:
                     _db.execute("INSERT INTO feedback (uid, rating, created_at) VALUES (?,1,datetime('now'))", (uid,))
                     _db.commit()
-                bot.edit_message_text("Rahmat! 🙏", chat_id, mid)
+                bot.edit_message_reply_markup(chat_id, mid, reply_markup=None)
             elif kind == "fb":
+                bot.answer_callback_query(call.id)
                 with db_lock:
                     _db.execute("INSERT INTO feedback (uid, rating, created_at) VALUES (?,0,datetime('now'))", (uid,))
                     _db.commit()
@@ -4169,12 +4197,13 @@ if bot:
                 kb = telebot.types.InlineKeyboardMarkup()
                 for code, label in FB_REASONS:
                     kb.row(B(label, callback_data=f"fbr:{code}"))
-                bot.edit_message_text("Nima yoqmadi? Bitta tanlang, biz yaxshilaymiz:", chat_id, mid, reply_markup=kb)
-            elif val in dict(FB_REASONS):
+                bot.edit_message_caption(base + FB_ASK, chat_id, mid, reply_markup=kb)
+            elif val in FB_REPLY:
+                bot.answer_callback_query(call.id)
                 with db_lock:
                     _db.execute("UPDATE feedback SET reason=? WHERE id=(SELECT MAX(id) FROM feedback WHERE uid=? AND rating=0)", (val, uid))
                     _db.commit()
-                bot.edit_message_text("Fikringiz uchun rahmat! Yaxshilashga harakat qilamiz 🙏", chat_id, mid)
+                bot.edit_message_caption(base + "\n\n" + FB_REPLY[val], chat_id, mid, reply_markup=None)
         except Exception as e:
             print("Baho saqlanmadi:", safe_err(e, 100))
 
