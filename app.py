@@ -201,6 +201,11 @@ def ensure_schema():
         _db.execute("ALTER TABLE users ADD COLUMN template INTEGER NOT NULL DEFAULT 0")
     except sqlite3.OperationalError:
         pass
+    try:
+        _db.execute("ALTER TABLE users ADD COLUMN blocked_at TEXT")
+    except sqlite3.OperationalError:
+        pass
+    _db.execute("CREATE TABLE IF NOT EXISTS feedback (id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, rating INTEGER, reason TEXT, created_at TEXT)")
     _db.execute("CREATE INDEX IF NOT EXISTS idx_slides_uid ON slides_log(uid)")
     _db.execute("CREATE INDEX IF NOT EXISTS idx_slides_created ON slides_log(created_at)")
     _db.execute("CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at)")
@@ -345,7 +350,7 @@ def list_user_ids():
 
 def mark_blocked(uid: int):
     with db_lock:
-        _db.execute("UPDATE users SET blocked=1 WHERE id=?", (uid,))
+        _db.execute("UPDATE users SET blocked=1, blocked_at=COALESCE(blocked_at, datetime('now')) WHERE id=?", (uid,))
         _db.commit()
 
 
@@ -461,7 +466,7 @@ def dash_data() -> dict:
         ap = [act(7), act(28), act(90)]
     return {"e": end.strftime("%Y%m%d"), "n": data["n"], "s": data["s"], "a": data["a"], "ap": ap,
             "t": st["total"], "b": st["blocked"], "c": st["credits"], "r": st["referrals"], "ts": st["slides_total"],
-            "nt": st["new_today"], "sd": st["slides_today"], "ad": st["active_today"],
+            "nt": st["new_today"], "sd": st["slides_today"], "ad": st["active_today"], "fb": dash_feedback(),
             "z": time.strftime("%H%M", local_now())}
 
 
@@ -480,10 +485,20 @@ def users_query(page: int = 0, size: int = 20, q: str = "", blocked: int = 0) ->
     with db_lock:
         total = _db.execute(f"SELECT COUNT(*) FROM users WHERE {where}", args).fetchone()[0]
         rows = _db.execute(
-            f"SELECT id, username, credits, invited_count, created_at FROM users WHERE {where} "
-            "ORDER BY created_at DESC, id LIMIT ? OFFSET ?", args + [size, max(0, int(page)) * size]).fetchall()
+            "SELECT id, username, credits, invited_count, created_at, blocked_at, "
+            "(SELECT COUNT(*) FROM slides_log WHERE uid=users.id) FROM users "
+            f"WHERE {where} ORDER BY " + ("blocked_at DESC, " if blocked else "") + "created_at DESC, id LIMIT ? OFFSET ?",
+            args + [size, max(0, int(page)) * size]).fetchall()
+    def days_between(a, b):
+        try:
+            import datetime as _dt
+            fmt_ = "%Y-%m-%d %H:%M:%S"
+            return max(0, (_dt.datetime.strptime(b, fmt_) - _dt.datetime.strptime(a, fmt_)).days)
+        except Exception:
+            return None
     return {"total": total, "items": [
-        {"id": r[0], "u": r[1] or "", "c": r[2], "i": r[3], "d": (r[4] or "")[:10]} for r in rows]}
+        {"id": r[0], "u": r[1] or "", "c": r[2], "i": r[3], "d": (r[4] or "")[:10], "s": r[6],
+         "bd": (r[5] or "")[:10], "bk": days_between(r[4], r[5]) if r[5] and r[4] else None} for r in rows]}
 
 
 def analytics_webapp_url():
@@ -501,7 +516,7 @@ def analytics_webapp_url():
              + "&s=" + ",".join(_b36(v) for v in d["s"][-n:])
              + "&a=" + ",".join(_b36(v) for v in d["a"][-n:])
              + "&ap=" + ",".join(_b36(v) for v in d["ap"])
-             + f"&t={d['t']}&b={d['b']}&c={d['c']}&r={d['r']}&ts={d['ts']}&nt={d['nt']}&sd={d['sd']}&ad={d['ad']}"
+             + f"&t={d['t']}&b={d['b']}&c={d['c']}&r={d['r']}&ts={d['ts']}&nt={d['nt']}&sd={d['sd']}&ad={d['ad']}&fb=" + ",".join(_b36(v) for v in d["fb"])
              + "&z=" + d["z"] + "&v=" + str(MINIAPP_VERSION) + head)
         if not API_URL:
             q += "&u=" + "~".join(f"{u['id']}.{u['u']}.{u['c']}.{u['i']}.{u['d'].replace('-', '')}" for u in users[:nu])
@@ -580,6 +595,33 @@ def start_api_server():
     srv = http.server.ThreadingHTTPServer(("0.0.0.0", API_PORT), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     print("Mini App API ishga tushdi, port:", API_PORT)
+
+
+FB_REASONS = [("design", "🎨 Dizayn yoqmadi"), ("quality", "📝 Matn sifati"), ("slow", "⏳ Uzoq kutdim"),
+              ("credit", "💳 Narx / kredit"), ("other", "✍️ Boshqa")]
+
+
+def ask_feedback(chat_id: int, uid: int):
+    """1-chi va 3-chi taqdimotdan keyin bir marta qisqa baho so'raydi (ko'p so'rash ham bezovta qiladi)."""
+    if uid in ADMIN_IDS:
+        return
+    with db_lock:
+        n = _db.execute("SELECT COUNT(*) FROM slides_log WHERE uid=?", (uid,)).fetchone()[0]
+        asked = _db.execute("SELECT COUNT(*) FROM feedback WHERE uid=?", (uid,)).fetchone()[0]
+    if n not in (1, 3) or asked >= n:
+        return
+    B = telebot.types.InlineKeyboardButton
+    kb = telebot.types.InlineKeyboardMarkup()
+    kb.row(B("👍 Yoqdi", callback_data="fb:1"), B("👎 Yoqmadi", callback_data="fb:0"))
+    bot.send_message(chat_id, "Taqdimot sizga yoqdimi?", reply_markup=kb)
+
+
+def dash_feedback() -> list:
+    with db_lock:
+        up = _db.execute("SELECT COUNT(*) FROM feedback WHERE rating=1").fetchone()[0]
+        down = _db.execute("SELECT COUNT(*) FROM feedback WHERE rating=0").fetchone()[0]
+        rs = dict(_db.execute("SELECT reason, COUNT(*) FROM feedback WHERE rating=0 AND reason IS NOT NULL GROUP BY reason").fetchall())
+    return [up, down] + [rs.get(k, 0) for k, _ in FB_REASONS]
 
 
 def daily_report_loop():
@@ -3354,6 +3396,10 @@ def process_slide_job(chat_id: int, uid: int, topic: str, count: int, wait_msg, 
         delivered = True   # fayl yetkazildi: shundan keyin xato bo'lsa ham kredit qaytarilmaydi
         log_slide(uid, topic, len(data))   # statistikaga faqat yetkazilgan taqdimotlar kiradi
         delete_quietly(chat_id, wait_msg.message_id)
+        try:
+            ask_feedback(chat_id, uid)
+        except Exception as e:
+            print("Baho so'ralmadi:", safe_err(e, 100))
     except Exception as e:
         print("Xato:", safe_err(e, 300))
         if not delivered:
@@ -3598,13 +3644,22 @@ def users_page(page: int = 0, blocked: int = 0):
         pages = max(1, (total + USERS_PER_PAGE - 1) // USERS_PER_PAGE)
         page = max(0, min(page, pages - 1))
         rows = _db.execute(
-            f"SELECT id, username, credits, invited_count, created_at FROM users WHERE {where} "
+            "SELECT id, username, credits, invited_count, created_at, blocked_at, "
+            f"(SELECT COUNT(*) FROM slides_log WHERE uid=users.id) FROM users WHERE {where} "
             "ORDER BY created_at DESC, id LIMIT ? OFFSET ?", (USERS_PER_PAGE, page * USERS_PER_PAGE)
         ).fetchall()
     lines = [f"🚫 <b>Botni bloklaganlar: {total}</b>" if blocked else f"👥 <b>Foydalanuvchilar: {total}</b>"]
-    for i, (uid_, uname, credits, invited, created) in enumerate(rows, page * USERS_PER_PAGE + 1):
+    for i, (uid_, uname, credits, invited, created, bat, sl) in enumerate(rows, page * USERS_PER_PAGE + 1):
         name = f"@{uname}" if uname else "username yo'q"
-        lines.append(f"<b>{i}. {name}</b>\n<code>{uid_}</code> · 💳 {credits} · 👥 {invited} · {(created or '—')[:10]}")
+        extra = ""
+        if blocked and bat and created:
+            try:
+                import datetime as _dt
+                f_ = "%Y-%m-%d %H:%M:%S"
+                extra = f" · {max(0, (_dt.datetime.strptime(bat, f_) - _dt.datetime.strptime(created, f_)).days)} kunda bloklagan"
+            except Exception:
+                pass
+        lines.append(f"<b>{i}. {name}</b>\n<code>{uid_}</code> · 📄 {sl} slayd · 💳 {credits} · {(created or '—')[:10]}{extra}")
     B = telebot.types.InlineKeyboardButton
     kb = telebot.types.InlineKeyboardMarkup()
     kb.row(B("⬅️", callback_data=f"{cb}:{(page - 1) % pages}"),
@@ -4095,6 +4150,34 @@ if bot:
         elif text == BTN_A_HELP:
             bot.send_message(chat_id, ADMIN_HELP, reply_markup=kb)
 
+    @bot.callback_query_handler(func=lambda c: (c.data or "").startswith(("fb:", "fbr:")))
+    def cb_feedback(call):
+        ack(call)
+        uid, chat_id, mid = call.from_user.id, call.message.chat.id, call.message.message_id
+        kind, val = call.data.split(":", 1)
+        try:
+            if kind == "fb" and val == "1":
+                with db_lock:
+                    _db.execute("INSERT INTO feedback (uid, rating, created_at) VALUES (?,1,datetime('now'))", (uid,))
+                    _db.commit()
+                bot.edit_message_text("Rahmat! 🙏", chat_id, mid)
+            elif kind == "fb":
+                with db_lock:
+                    _db.execute("INSERT INTO feedback (uid, rating, created_at) VALUES (?,0,datetime('now'))", (uid,))
+                    _db.commit()
+                B = telebot.types.InlineKeyboardButton
+                kb = telebot.types.InlineKeyboardMarkup()
+                for code, label in FB_REASONS:
+                    kb.row(B(label, callback_data=f"fbr:{code}"))
+                bot.edit_message_text("Nima yoqmadi? Bitta tanlang, biz yaxshilaymiz:", chat_id, mid, reply_markup=kb)
+            elif val in dict(FB_REASONS):
+                with db_lock:
+                    _db.execute("UPDATE feedback SET reason=? WHERE id=(SELECT MAX(id) FROM feedback WHERE uid=? AND rating=0)", (val, uid))
+                    _db.commit()
+                bot.edit_message_text("Fikringiz uchun rahmat! Yaxshilashga harakat qilamiz 🙏", chat_id, mid)
+        except Exception as e:
+            print("Baho saqlanmadi:", safe_err(e, 100))
+
     @bot.callback_query_handler(func=lambda c: (c.data or "").split(":")[0] in ("users", "blkd"))
     def cb_users_page(call):
         ack(call)
@@ -4355,7 +4438,7 @@ if bot:
             mark_blocked(update.chat.id)
         elif status == "member":
             with db_lock:
-                _db.execute("UPDATE users SET blocked=0 WHERE id=?", (update.chat.id,))
+                _db.execute("UPDATE users SET blocked=0, blocked_at=NULL WHERE id=?", (update.chat.id,))
                 _db.commit()
 
     @bot.message_handler(content_types=["pinned_message"])
