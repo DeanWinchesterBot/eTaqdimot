@@ -501,6 +501,45 @@ def users_query(page: int = 0, size: int = 20, q: str = "", blocked: int = 0) ->
          "bd": (r[5] or "")[:10], "bk": days_between(r[4], r[5]) if r[5] and r[4] else None} for r in rows]}
 
 
+def detail_query(kind: str, page: int = 0, size: int = 20) -> dict:
+    """Statistika kartalarining ichi: {total, items:[{a: asosiy matn, b: qo'shimcha, c: o'ng tomonda, i: belgi}]}."""
+    size = max(1, min(int(size), 50))
+    off = max(0, int(page)) * size
+    today = time.strftime("%Y-%m-%d", local_now())
+    hh = f"strftime('%H:%M', datetime(s.created_at,'{TZ_OFFSET:+d} hours'))"
+    dd = f"strftime('%d.%m', datetime(s.created_at,'{TZ_OFFSET:+d} hours'))"
+    who = "COALESCE('@'||u.username, 'ID '||s.uid)"
+    na = _AN_NOT_ADMIN.replace("uid NOT IN", "s.uid NOT IN", 1)
+    with db_lock:
+        if kind in ("slides_today", "slides_all"):
+            cond = f"{na}" + (f" AND date(s.created_at,'{TZ_OFFSET:+d} hours')=?" if kind == "slides_today" else "")
+            args = [today] if kind == "slides_today" else []
+            total = _db.execute(f"SELECT COUNT(*) FROM slides_log s WHERE {cond}", args).fetchone()[0]
+            rows = _db.execute(
+                f"SELECT s.topic, s.slides, {who}, {hh}, {dd} FROM slides_log s LEFT JOIN users u ON u.id=s.uid "
+                f"WHERE {cond} ORDER BY s.id DESC LIMIT ? OFFSET ?", args + [size, off]).fetchall()
+            items = [{"a": r[0] or "—", "b": f"{r[2]} · {r[1]} bet", "c": r[3] if kind == "slides_today" else f"{r[4]} {r[3]}", "i": "📄"} for r in rows]
+        elif kind == "active_today":
+            cond = f"{na} AND date(s.created_at,'{TZ_OFFSET:+d} hours')=?"
+            total = _db.execute(f"SELECT COUNT(DISTINCT s.uid) FROM slides_log s WHERE {cond}", [today]).fetchone()[0]
+            rows = _db.execute(
+                f"SELECT {who}, COUNT(*), SUM(s.slides), MAX({hh}) FROM slides_log s LEFT JOIN users u ON u.id=s.uid "
+                f"WHERE {cond} GROUP BY s.uid ORDER BY MAX(s.id) DESC LIMIT ? OFFSET ?", [today, size, off]).fetchall()
+            items = [{"a": r[0], "b": f"{r[1]} ta taqdimot · {r[2] or 0} bet", "c": f"oxirgi {r[3]}", "i": "🔥"} for r in rows]
+        elif kind == "feedback":
+            cond = na
+            total = _db.execute(f"SELECT COUNT(*) FROM feedback s WHERE {cond}").fetchone()[0]
+            rows = _db.execute(
+                f"SELECT s.rating, s.reason, {who}, {dd}, {hh} FROM feedback s LEFT JOIN users u ON u.id=s.uid "
+                f"WHERE {cond} ORDER BY s.id DESC LIMIT ? OFFSET ?", [size, off]).fetchall()
+            names = {"design": "Dizayn", "quality": "Matn", "slow": "Tezlik", "credit": "Narx", "other": "Boshqa"}
+            items = [{"a": r[2], "b": ("Yoqdi" if r[0] == 1 else "Yoqmadi" + (f": {names.get(r[1], r[1])}" if r[1] else "")),
+                      "c": f"{r[3]} {r[4]}", "i": "👍" if r[0] == 1 else "👎"} for r in rows]
+        else:
+            return {"total": 0, "items": []}
+    return {"total": total, "items": items}
+
+
 def analytics_webapp_url():
     """Admin paneli (Mini App) manzili. API bo'lmasa, ma'lumot manzil parametrlarida uzatiladi (snapshot)."""
     if not MINIAPP_URL:
@@ -584,6 +623,8 @@ def start_api_server():
             try:
                 if u.path == "/api/dash":
                     return self._send(200, dash_data())
+                if u.path == "/api/detail":
+                    return self._send(200, detail_query(qs.get("kind", ""), int(qs.get("page", 0)), int(qs.get("size", 20))))
                 if u.path == "/api/users":
                     return self._send(200, users_query(int(qs.get("page", 0)), int(qs.get("size", 20)),
                                                        qs.get("q", ""), int(qs.get("blocked", 0))))
@@ -598,15 +639,14 @@ def start_api_server():
 
 
 # «Yoqmadi» bosilganda: ayblamasdan, qanday bo'lishini xohlagani so'raladi; javobda esa aniq yordam beriladi
-FB_REASONS = [("design", "🎨 Dizayn chiroyliroq bo'lsa"), ("quality", "📝 Matn aniqroq bo'lsa"), ("slow", "⏳ Tezroq tayyor bo'lsa"),
-              ("credit", "💳 Narx qulayroq bo'lsa"), ("other", "✍️ Boshqa narsa")]
-FB_ASK = "\n\n💬 Kutganingizdek chiqmagan ekan, kechirasiz. Fikringiz biz uchun muhim: nima yaxshiroq bo'lsa, ko'proq yoqardi?"
+FB_REASONS = [("design", "🎨 Dizayn"), ("quality", "📝 Matn"), ("slow", "⏳ Tezlik"), ("credit", "💳 Narx"), ("other", "✍️ Boshqa")]
+FB_ASK = "\n\n💬 Nima yaxshiroq bo'lsa, ko'proq yoqardi?"
 FB_REPLY = {
-    "design": "Rahmat, tushundim 🙏 Shablonlar bo'limida boshqa uslublar ko'p: biriga o'tib, qayta urinib ko'ring.",
-    "quality": "Rahmat, tushundim 🙏 Mavzuni aniqroq yozsangiz yoki «qo'shimcha ma'lumot» qo'shsangiz, matn sizga moslashadi.",
-    "slow": "Rahmat va kutdirganimiz uchun uzr 🙏 Tezlikni yaxshilash ustida ishlaymiz.",
-    "credit": "Rahmat, tushundim 🙏 Do'stlaringizni taklif qilib, bepul slaydlar olishingiz mumkin.",
-    "other": "Rahmat 🙏 Fikringiz albatta o'qiladi va hisobga olinadi.",
+    "design": "Rahmat 🙏 Boshqa shablonni sinab ko'ring: Shablonlar bo'limida uslublar ko'p.",
+    "quality": "Rahmat 🙏 Mavzuni aniqroq yozsangiz yoki «Qo'shimcha ma'lumot» qo'shsangiz, matn sizga moslashadi.",
+    "slow": "Rahmat, kutdirganimiz uchun uzr 🙏 Tezlikni yaxshilayapmiz.",
+    "credit": "Rahmat 🙏 Do'st taklif qilsangiz, bepul slayd olasiz.",
+    "other": "Rahmat 🙏 Fikringiz o'qiladi.",
 }
 
 
@@ -2056,7 +2096,7 @@ CLOSED_TEXT = "🛠 Bot hozir yangilanmoqda va sinovdan o'tmoqda. Tez orada hamm
 HELP_TEXT = (
     "ℹ️ <b>Yordam</b>\n\n"
     "📊 <b>Taqdimot yaratish:</b> mavzu va slaydlar sonini yozing (masalan: <i>Menejment asoslari 12 ta slayd</i>). "
-    "Keyin xohlasangiz Ism familiya va Qo'shimcha ma'lumot kiritasiz, yoki ⏭ Tashlab ketasiz.\n\n"
+    "Keyin xohlasangiz Ism familiya va Qo'shimcha ma'lumot kiritasiz, yoki ▶️ Davom etasiz.\n\n"
     "🎨 <b>Shablonlar:</b> 15 xil dizayn, har birini alohida ko'rib tanlash mumkin.\n"
     "💳 <b>Balans:</b> qolgan bepul slaydlaringiz.\n"
     "👥 <b>Do'st taklif qilish:</b> do'stingiz qo'shilsa, sizga +1 bepul slayd.\n"
@@ -3315,7 +3355,7 @@ def draft_summary_text(d: dict, uid: int) -> str:
         f"👤 Ism familiya: {author}\n"
         f"ℹ️ Qo'shimcha ma'lumot: {extra}\n"
         f"🎨 Shablon: {h_esc(tpl)}\n\n"
-        "Ma'lumotlarni kiritishingiz yoki ⏭ <b>Tashlab ketib</b>, darhol boshlashingiz mumkin."
+        "Ma'lumotlarni kiritishingiz yoki ▶️ <b>Davom etish</b> tugmasini bosib, darhol boshlashingiz mumkin."
     )
 
 
@@ -3326,7 +3366,7 @@ def draft_keyboard(d: dict):
     kb.row(B("📝 Qo'shimcha ma'lumotlar" + (" ✅" if d.get("extra") else ""), callback_data="draft:extra"))
     kb.row(B("🎨 Shablonni tanlash", callback_data="draft:tpl"))
     has_info = bool(d.get("author") or d.get("extra"))
-    kb.row(B("🚀 Boshlash" if has_info else "⏭ Tashlab ketish", callback_data="draft:go"),
+    kb.row(B("🚀 Boshlash" if has_info else "▶️ Davom etish", callback_data="draft:go"),
            B("❌ Bekor qilish", callback_data="draft:cancel"))
     return kb
 
@@ -3707,19 +3747,17 @@ def send_users(chat_id: int, delete_msg_id=None, blocked: int = 0):
 
 
 def admin_keyboard():
+    """«Rejim» paneli: faqat rejim va zaxira (qolganlari pastdagi tugmalarda)."""
     B = telebot.types.InlineKeyboardButton
     kb = telebot.types.InlineKeyboardMarkup()
-    kb.row(B("📊 Statistika", callback_data="adm:stats"), B("👥 Foydalanuvchilar", callback_data="adm:users"))
-    kb.row(B("🎟 Promokodlar", callback_data="adm:promos"), B("📢 Yangilik", callback_data="adm:news"))
     kb.row(B("🌐 Hammaga ochish (LIVE)" if get_mode() == "test" else "🔒 Yopish (TEST rejimi)", callback_data="adm:mode"))
     kb.row(B("💾 Zaxira nusxa", callback_data="adm:backup"))
-    kb.row(B("❓ Admin buyruqlari", callback_data="adm:help"))
     return kb
 
 
 def admin_panel_text() -> str:
     mode = "🔒 TEST (faqat adminlar)" if get_mode() == "test" else "🌐 LIVE (hamma uchun)"
-    return f"🛠 <b>Admin panel</b>\n\nHozirgi rejim: {mode}\nNavbat: {jobs_running} ishlayapti, {jobs_waiting} kutmoqda"
+    return f"🔁 <b>Rejim</b>\n\nHozirgi rejim: {mode}\nNavbat: {jobs_running} ishlayapti, {jobs_waiting} kutmoqda"
 
 
 if bot:
@@ -3828,7 +3866,7 @@ if bot:
         bot.reply_to(
             message,
             "✍️ Mavzu va slaydlar sonini yozib yuboring.\n\nMasalan: <i>Menejment asoslari 12 ta slayd</i>\n\n"
-            "Keyin xohlasangiz Ism familiya va qo'shimcha ma'lumot kiritasiz, yoki ⏭ Tashlab ketasiz.",
+            "Keyin xohlasangiz Ism familiya va qo'shimcha ma'lumot kiritasiz, yoki ▶️ Davom etasiz.",
             parse_mode="HTML", reply_markup=main_menu_keyboard(uid),
         )
 
@@ -4189,21 +4227,20 @@ if bot:
                     _db.commit()
                 bot.edit_message_reply_markup(chat_id, mid, reply_markup=None)
             elif kind == "fb":
-                bot.answer_callback_query(call.id)
+                bot.answer_callback_query(call.id, "Kechirasiz, kutganingizdek chiqmabdi")
                 with db_lock:
                     _db.execute("INSERT INTO feedback (uid, rating, created_at) VALUES (?,0,datetime('now'))", (uid,))
                     _db.commit()
                 B = telebot.types.InlineKeyboardButton
-                kb = telebot.types.InlineKeyboardMarkup()
-                for code, label in FB_REASONS:
-                    kb.row(B(label, callback_data=f"fbr:{code}"))
+                kb = telebot.types.InlineKeyboardMarkup(row_width=3)
+                kb.add(*[B(label, callback_data=f"fbr:{code}") for code, label in FB_REASONS])
                 bot.edit_message_caption(base + FB_ASK, chat_id, mid, reply_markup=kb)
             elif val in FB_REPLY:
-                bot.answer_callback_query(call.id)
+                bot.answer_callback_query(call.id, FB_REPLY[val], show_alert=True)
                 with db_lock:
                     _db.execute("UPDATE feedback SET reason=? WHERE id=(SELECT MAX(id) FROM feedback WHERE uid=? AND rating=0)", (val, uid))
                     _db.commit()
-                bot.edit_message_caption(base + "\n\n" + FB_REPLY[val], chat_id, mid, reply_markup=None)
+                bot.edit_message_caption(base, chat_id, mid, reply_markup=None)   # sarlavha toza qoladi
         except Exception as e:
             print("Baho saqlanmadi:", safe_err(e, 100))
 
@@ -4217,8 +4254,9 @@ if bot:
         try:
             bot.edit_message_text(text, call.message.chat.id, call.message.message_id,
                                   parse_mode="HTML", reply_markup=kb)
-        except Exception as e:   # matn o'zgarmagan bo'lsa Telegram xato qaytaradi
-            print("Ro'yxatni yangilab bo'lmadi:", safe_err(e, 100))
+        except Exception as e:   # matn o'zgarmagan bo'lsa Telegram xato qaytaradi: bu normal
+            if "not modified" not in str(e):
+                print("Ro'yxatni yangilab bo'lmadi:", safe_err(e, 100))
 
     @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("adm:"))
     def cb_admin_panel(call):
@@ -4844,6 +4882,7 @@ if bot:
         uid = message.from_user.id
         if not guard(message) or not flood_ok(uid):
             return
+        delete_quietly(message.chat.id, message.message_id)   # «ma'lumotlar botga uzatildi» xizmat xabari
         raw = getattr(getattr(message, "web_app_data", None), "data", "") or ""
         try:
             obj = json.loads(raw) if len(raw) <= 6000 else None
@@ -4859,7 +4898,7 @@ if bot:
             if tid != 0 and tid not in TEMPLATE_BY_ID:
                 raise ValueError("noma'lum shablon")
         except Exception:
-            bot.reply_to(message, "❌ Tanlovni o'qib bo'lmadi. Shablonlar oynasini qayta oching.",
+            bot.send_message(message.chat.id, "❌ Tanlovni o'qib bo'lmadi. Shablonlar oynasini qayta oching.",
                          reply_markup=main_menu_keyboard(uid))
             return
         set_template(uid, tid)
@@ -4867,7 +4906,7 @@ if bot:
         has_draft = bool(d and "topic" in d)
         name = TEMPLATE_BY_ID[tid]["name"] if tid else "Tasodifiy (har safar boshqa)"
         # klaviatura qayta yuboriladi: Mini App tugmasi yangi tanlovni (?cur=) biladigan bo'ladi
-        bot.reply_to(message, f"✅ Shablon tanlandi: {name}", reply_markup=main_menu_keyboard(uid))
+        bot.send_message(message.chat.id, f"✅ Shablon tanlandi: {name}", reply_markup=main_menu_keyboard(uid))
         if has_draft:   # qoralama oynasi chatning pastiga qayta chiqariladi
             delete_quietly(d.get("chat_id"), d.get("prompt_msg_id"))
             delete_quietly(d.get("chat_id"), d.get("panel_msg_id"))
@@ -5427,20 +5466,24 @@ def admin_webapp_action(message, obj: dict):
     """Admin Mini App'idan kelgan amal: add / del / restore / import."""
     uid, chat_id = message.from_user.id, message.chat.id
     if uid not in ADMIN_IDS:
-        bot.reply_to(message, "❌ Bu amal faqat admin uchun.")
+        bot.send_message(chat_id, "❌ Bu amal faqat admin uchun.")
         return
     act = str(obj.get("a"))
-    if act == "an":   # Analitika Mini App'idagi «Yangilash»: klaviatura yangi ma'lumot bilan qayta yuboriladi
-        bot.send_message(chat_id, "🔄 Ma'lumot yangilandi. «📊 Statistika» tugmasini qayta bosing.", reply_markup=main_menu_keyboard(uid))
+    if act == "an":   # Panelning «Yangilash» tugmasi: klaviatura yangi ma'lumot bilan qayta yuboriladi
+        old = get_setting(f"anmsg:{chat_id}")
+        if old.isdigit():
+            delete_quietly(chat_id, int(old))   # eski «yangilandi» xabari to'planib qolmasin
+        sent = bot.send_message(chat_id, "🔄 Yangilandi. «📊 Statistika» tugmasini qayta bosing.", reply_markup=main_menu_keyboard(uid))
+        set_setting(f"anmsg:{chat_id}", str(sent.message_id))
         return
     if act == "add":
         spec, err = validate_template_spec(obj.get("spec") or {})
         if err:
-            bot.reply_to(message, f"❌ Shablon qo'shilmadi: {err}", reply_markup=main_menu_keyboard(uid))
+            bot.send_message(chat_id, f"❌ Shablon qo'shilmadi: {err}", reply_markup=main_menu_keyboard(uid))
             return
         tid = add_custom_template(spec)
         t = TEMPLATE_BY_ID[tid]
-        bot.reply_to(message, f"✅ Shablon qo'shildi: {t['emoji']} {t['name']}\nJami shablonlar: {len(TEMPLATES)} ta. "
+        bot.send_message(chat_id, f"✅ Shablon qo'shildi: {t['emoji']} {t['name']}\nJami shablonlar: {len(TEMPLATES)} ta. "
                               "Foydalanuvchilar uni darhol ko'radi.", reply_markup=main_menu_keyboard(uid))
     elif act == "del":
         ids = [i for i in (obj.get("ids") or []) if isinstance(i, int)][:40]
@@ -5454,19 +5497,19 @@ def admin_webapp_action(message, obj: dict):
         text = (f"🗑 O'chirildi: {', '.join(done)}." if done else "Hech narsa o'chirilmadi.")
         if skipped:
             text += f"\n⚠️ {skipped} tasi o'chirilmadi (oxirgi shablonni o'chirib bo'lmaydi yoki topilmadi)."
-        bot.reply_to(message, text + f"\nHozir {len(TEMPLATES)} ta shablon bor.", reply_markup=main_menu_keyboard(uid))
+        bot.send_message(chat_id, text + f"\nHozir {len(TEMPLATES)} ta shablon bor.", reply_markup=main_menu_keyboard(uid))
     elif act == "restore":
         restore_default_templates()
-        bot.reply_to(message, f"♻️ Standart shablonlar qaytarildi. Jami: {len(TEMPLATES)} ta.", reply_markup=main_menu_keyboard(uid))
+        bot.send_message(chat_id, f"♻️ Standart shablonlar qaytarildi. Jami: {len(TEMPLATES)} ta.", reply_markup=main_menu_keyboard(uid))
     elif act == "import":
         url = str(obj.get("url") or "").strip()[:600]
         if not url:
-            bot.reply_to(message, "❌ Havola kiritilmagan.", reply_markup=main_menu_keyboard(uid))
+            bot.send_message(chat_id, "❌ Havola kiritilmagan.", reply_markup=main_menu_keyboard(uid))
             return
         threading.Thread(target=run_import, args=(chat_id, uid, "url", url, str(obj.get("name") or ""),
                                                   str(obj.get("emoji") or "📄")), daemon=True).start()
     else:
-        bot.reply_to(message, "❌ Noma'lum amal.", reply_markup=main_menu_keyboard(uid))
+        bot.send_message(chat_id, "❌ Noma'lum amal.", reply_markup=main_menu_keyboard(uid))
 
 
 def run_bot():
