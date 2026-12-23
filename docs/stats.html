@@ -72,6 +72,22 @@
   .fbrow span:first-child { width: 124px; flex: none; }
   .fbrow .bar { flex: 1; margin: 0; }
   .fbrow b { width: 28px; text-align: right; }
+  .tap { cursor: pointer; }
+  .tap:active, .st:active { transform: scale(.985); }
+  .st { position: relative; }
+  .st::after { content: "›"; position: absolute; top: 10px; right: 13px; color: var(--hint); font-size: 18px; }
+  #sheet { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, .55); display: flex; align-items: flex-end; }
+  .sh-box { background: var(--bg); width: 100%; max-width: 720px; margin: 0 auto; max-height: 88%; overflow-y: auto; border-radius: 20px 20px 0 0;
+    padding: 14px 14px calc(18px + env(safe-area-inset-bottom, 0px)); }
+  .sh-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; position: sticky; top: 0; background: var(--bg); padding: 2px 0 8px; }
+  .sh-head b { font-size: 18px; }
+  .sh-head button { border: 0; background: var(--sec); color: var(--fg); width: 32px; height: 32px; border-radius: 50%; font-size: 15px; }
+  .drow { display: flex; gap: 11px; padding: 11px 4px; border-bottom: 1px solid var(--line); align-items: flex-start; }
+  .drow .di { font-size: 20px; width: 26px; text-align: center; flex: none; }
+  .drow .dm { min-width: 0; flex: 1; }
+  .drow .da { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+  .drow .db { font-size: 12px; color: var(--hint); margin-top: 2px; }
+  .drow .dc { font-size: 12px; color: var(--hint); flex: none; white-space: nowrap; }
   .foot { text-align: center; color: var(--hint); font-size: 12px; margin-top: 16px; }
 
   body { padding-bottom: calc(86px + env(safe-area-inset-bottom, 0px)); }
@@ -118,7 +134,7 @@
 <div id="app" hidden>
   <section id="pgA">
     <header><div><h1>Umumiy<span class="live off" id="live"><i></i><span id="liveTxt"></span></span></h1><div class="sub" id="sSub"></div></div></header>
-    <div class="hero"><div class="l">Jami foydalanuvchilar</div><div class="v" id="hT">0</div><span class="pill" id="hNew"></span></div>
+    <div class="hero tap" data-k="users"><div class="l">Jami foydalanuvchilar ›</div><div class="v" id="hT">0</div><span class="pill" id="hNew"></span></div>
     <div class="grid2" id="sGrid"></div>
     <div class="card">
       <div class="seg wide" id="kpis"></div>
@@ -126,7 +142,7 @@
         <div class="seg" id="periods"><button data-d="7">7 kun</button><button data-d="28" class="on">28 kun</button></div></div>
       <div class="chart" id="chart"><canvas id="cMain"></canvas><div class="tip" id="tip"></div></div>
     </div>
-    <div class="card" id="fbCard" hidden>
+    <div class="card tap" id="fbCard" data-k="feedback" hidden>
       <h2><span>Foydalanuvchilar bahosi</span><small id="fbSub"></small></h2>
       <div id="fbBody"></div>
     </div>
@@ -148,6 +164,14 @@
     <button data-p="pgA" class="on"><span>📊</span>Umumiy</button>
     <button data-p="pgU"><span>👥</span>Foydalanuvchilar</button>
   </nav>
+</div>
+<div id="sheet" hidden>
+  <div class="sh-box">
+    <div class="sh-head"><b id="shTitle"></b><button id="shX" type="button" aria-label="Yopish">✕</button></div>
+    <div id="shList"></div>
+    <button class="more" id="shMore" type="button" hidden>Yana yuklash</button>
+    <div class="note2" id="shNote" hidden></div>
+  </div>
 </div>
 <div class="toast" id="toast"></div>
 <div class="empty" id="empty" hidden>📊<br>Ma'lumot topilmadi.<br>Botdagi <b>📊 Statistika</b> tugmasi orqali oching.</div>
@@ -301,10 +325,10 @@
     $("hT").textContent = fmt(T.total);
     $("hNew").textContent = "bugun +" + fmt(T.newToday) + " yangi";
     $("sSub").textContent = "bugungi holat";
-    var cells = [["📄", "Bugun slayd", T.slidesToday], ["🔥", "Bugun faol", T.activeToday],
-                 ["📚", "Jami slaydlar", T.slides], ["🚫", "Bloklaganlar", T.blocked]];
+    var cells = [["📄", "Bugun slayd", T.slidesToday, "slides_today"], ["🔥", "Bugun faol", T.activeToday, "active_today"],
+                 ["📚", "Jami slaydlar", T.slides, "slides_all"], ["🚫", "Bloklaganlar", T.blocked, "blocked"]];
     $("sGrid").innerHTML = cells.map(function (c) {
-      return '<div class="st"><div class="ic">' + c[0] + '</div><div class="l">' + c[1] + '</div><div class="v">' + fmt(c[2]) + "</div></div>";
+      return '<div class="st tap" data-k="' + c[3] + '"><div class="ic">' + c[0] + '</div><div class="l">' + c[1] + '</div><div class="v">' + fmt(c[2]) + "</div></div>";
     }).join("");
     var up = FB[0], down = FB[1], tot = up + down, card = $("fbCard");
     card.hidden = !tot;
@@ -375,6 +399,52 @@
   $("more").addEventListener("click", function () { loadUsers(false); });
 
   /* ---------- umumiy ---------- */
+  /* ---------- kartalarning ichi ---------- */
+  var SH = { kind: "", page: 0, total: 0, busy: false };
+  var SH_TITLES = { slides_today: "Bugungi slaydlar", active_today: "Bugun faol foydalanuvchilar", slides_all: "So'nggi taqdimotlar", feedback: "Foydalanuvchilar bahosi" };
+  function shRow(it) {
+    var r = document.createElement("div"); r.className = "drow";
+    var i = document.createElement("div"); i.className = "di"; i.textContent = it.i || "•";
+    var m = document.createElement("div"); m.className = "dm";
+    var a = document.createElement("div"); a.className = "da"; a.textContent = it.a;
+    var b = document.createElement("div"); b.className = "db"; b.textContent = it.b || "";
+    m.appendChild(a); m.appendChild(b);
+    var c = document.createElement("div"); c.className = "dc"; c.textContent = it.c || "";
+    r.appendChild(i); r.appendChild(m); r.appendChild(c);
+    return r;
+  }
+  function shLoad(reset) {
+    if (SH.busy) return;
+    if (reset) { SH.page = 0; $("shList").innerHTML = ""; }
+    SH.busy = true;
+    apiGet("/api/detail?kind=" + SH.kind + "&page=" + SH.page + "&size=20").then(function (r) {
+      SH.total = r.total; SH.page++;
+      r.items.forEach(function (it) { $("shList").appendChild(shRow(it)); });
+      var shown = $("shList").children.length;
+      $("shMore").hidden = shown >= SH.total;
+      $("shNote").hidden = shown > 0; $("shNote").textContent = "Hozircha ma'lumot yo'q.";
+      $("shTitle").textContent = SH_TITLES[SH.kind] + " (" + SH.total + ")";
+    }).catch(function () { $("shNote").hidden = false; $("shNote").textContent = "Ulanishda xato. Keyinroq urinib ko'ring."; })
+      .then(function () { SH.busy = false; });
+  }
+  function openDetail(kind) {
+    if (kind === "users" || kind === "blocked") {
+      showPage("pgU");
+      var b = document.querySelector('#uTabs button[data-b="' + (kind === "blocked" ? 1 : 0) + '"]'); if (b) b.click();
+      return;
+    }
+    if (!live) { toast("Batafsil ko'rish uchun API sozlanishi kerak"); return; }
+    SH.kind = kind; $("shTitle").textContent = SH_TITLES[kind]; $("shList").innerHTML = ""; $("shMore").hidden = true; $("shNote").hidden = true;
+    $("sheet").hidden = false; document.body.style.overflow = "hidden"; shLoad(true); haptic();
+  }
+  function closeSheet() { $("sheet").hidden = true; document.body.style.overflow = ""; }
+  $("shX").addEventListener("click", closeSheet);
+  $("sheet").addEventListener("click", function (e) { if (e.target === $("sheet")) closeSheet(); });
+  $("shMore").addEventListener("click", function () { shLoad(false); });
+  $("pgA").addEventListener("click", function (e) {
+    var el = e.target.closest("[data-k].tap, .st[data-k]"); if (el) openDetail(el.dataset.k);
+  });
+
   function setLive(on) {
     live = on; $("live").classList.toggle("off", !on); $("liveTxt").textContent = on ? "jonli" : "";
     $("live").hidden = !on;
