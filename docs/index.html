@@ -6,6 +6,8 @@
 <title>eTaqdimot: shablonlar</title>
 <meta name="description" content="eTaqdimot Telegram boti uchun slayd shablonlarini ko'rish, tanlash va boshqarish oynasi (Telegram Mini App).">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="designs.js"></script>
+<script src="files.js"></script>
 <style>
   :root {
     --bg: var(--tg-theme-bg-color, #ffffff);
@@ -45,6 +47,12 @@
     border-radius: 7px; font-family: inherit; }
   .tabs button.on { background: var(--bg); color: var(--fg); box-shadow: 0 1px 2px rgba(0, 0, 0, .15); }
   h1 { font-size: 15px; font-weight: 600; margin: 14px 2px 10px; color: var(--hint); }
+  .cats { display: flex; gap: 8px; overflow-x: auto; padding: 0 0 10px; margin: 0 -12px; padding-left: 12px; padding-right: 12px;
+    scrollbar-width: none; }
+  .cats::-webkit-scrollbar { display: none; }
+  .cats button { flex: none; border: 1px solid var(--line); background: transparent; color: var(--fg); font-size: 13px;
+    padding: 7px 13px; border-radius: 20px; font-family: inherit; }
+  .cats button.on { background: var(--btn); border-color: var(--btn); color: var(--btnfg); }
   .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
   @media (min-width: 520px) { .grid { grid-template-columns: repeat(3, 1fr); } }
   .card { position: relative; border: 2px solid transparent; background: var(--sec); border-radius: 12px;
@@ -53,10 +61,21 @@
   .card .lbl { display: block; font-size: 13px; margin: 7px 2px 0; font-weight: 500;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .card.sel { border-color: var(--btn); }
-  .card .cur { position: absolute; top: 10px; right: 10px; background: var(--btn); color: var(--btnfg);
+  .card .cur { position: absolute; top: 10px; left: 10px; background: var(--btn); color: var(--btnfg);
     font-size: 11px; padding: 2px 7px; border-radius: 20px; }
+  .card .eye { position: absolute; top: 10px; right: 10px; width: 30px; height: 30px; border-radius: 50%;
+    background: rgba(20, 22, 30, .55); color: #fff; display: flex; align-items: center; justify-content: center;
+    font-size: 15px; }
   .card.rand .dice { display: flex; align-items: center; justify-content: center; aspect-ratio: 16 / 9;
     font-size: 34px; border-radius: 7px; border: 1px dashed var(--line); }
+  #ov { position: fixed; inset: 0; z-index: 30; background: rgba(0, 0, 0, .72); overflow-y: auto;
+    padding: calc(16px + env(safe-area-inset-top, 0px)) 12px calc(24px + env(safe-area-inset-bottom, 0px)); }
+  .ov-box { max-width: 640px; margin: 0 auto; background: var(--bg); border-radius: 14px; padding: 12px; }
+  .ov-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+  .ov-head b { font-size: 16px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ov-head button { border: 0; background: var(--sec); color: var(--fg); width: 32px; height: 32px; border-radius: 50%;
+    font-size: 15px; flex: none; }
+  #ovBody canvas, #ovBody img { display: block; width: 100%; border-radius: 8px; border: 1px solid var(--line); margin-bottom: 10px; }
   #fallback { position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px));
     display: none; border: 0; border-radius: 12px; background: var(--btn); color: var(--btnfg);
     font-size: 16px; padding: 14px; font-family: inherit; z-index: 9; }
@@ -104,7 +123,15 @@
     </div>
   </div>
   <h1>Shablonni tanlang</h1>
+  <div class="cats" id="cats" hidden></div>
   <div class="grid" id="grid"></div>
+</div>
+
+<div id="ov" hidden>
+  <div class="ov-box">
+    <div class="ov-head"><b id="ovName"></b><button id="ovX" type="button" aria-label="Yopish">✕</button></div>
+    <div id="ovBody"></div>
+  </div>
 </div>
 
 <div id="adminView" hidden>
@@ -152,7 +179,7 @@
     <label for="nEmoji">Emoji</label>
     <input type="text" id="nEmoji" maxlength="4" value="📄" autocomplete="off">
     <div class="err" id="nErr"></div>
-    <p class="note">Fayl telefoningizda bo'lsa: uni botga yuboring va izohiga <b>/addtemplate Nomi</b> deb yozing.</p>
+    <p class="note">Fayl telefoningizda bo'lsa: uni botga yuboring va «✅ Shablon qilib qo'shish» tugmasini bosing.</p>
     <details>
       <summary>Shablonni qayerdan olish mumkin?</summary>
       <div>
@@ -308,14 +335,63 @@ function drawSlide(canvas, t, kind) {
 }
 /*DRAW_END*/
 
+/* ---- haqiqiy shablon rasmlari: docs/previews/<id>.jpg (titul) va <id>_2.jpg (ikkinchi slayd) ---- */
+const drawBase = drawSlide;
+const PVC = {};
+function pvImage(t, page) {
+  const key = t.id + "_" + page;
+  if (!PVC[key]) {
+    const im = new Image();
+    im.waiters = [];
+    const done = () => { const w = im.waiters.slice(); im.waiters = []; w.forEach(f => f()); };
+    im.onload = () => { im.ok = true; done(); };
+    im.onerror = () => { im.bad = true; if (page === 1) t.img = false; done(); };
+    im.src = "previews/" + t.id + (page === 2 ? "_2" : "") + ".jpg";
+    PVC[key] = im;
+  }
+  return PVC[key];
+}
+function drawPhoto(canvas, t, kind) {
+  const w = canvas.clientWidth;
+  if (!w) return;
+  const h = Math.round(w * 7.5 / 13.333);
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  canvas.style.height = h + "px";
+  canvas.__t = t; canvas.__k = kind;
+  const page = (canvas.id === "pv" && kind === "content" && t.img2) ? 2 : 1;
+  const im = pvImage(t, page);
+  if (im.bad) { if (page === 2) { t.img2 = false; } return drawBase(canvas, t, kind); }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = rgb(t.bg); ctx.fillRect(0, 0, w, h);
+  if (im.ok) {
+    const s = Math.min(w / im.naturalWidth, h / im.naturalHeight);
+    const iw = im.naturalWidth * s, ih = im.naturalHeight * s;
+    ctx.drawImage(im, (w - iw) / 2, (h - ih) / 2, iw, ih);
+  } else {
+    im.waiters.push(() => { if (canvas.__t === t && canvas.__k === kind) drawSlide(canvas, t, kind); });
+  }
+}
+drawSlide = function (canvas, t, kind) {
+  if (t.img) return drawPhoto(canvas, t, kind);
+  return drawBase(canvas, t, kind);
+};
+
 (function () {
   const tg = window.Telegram && window.Telegram.WebApp;
   if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
 
   const params = new URLSearchParams(location.search);
   const hidden = (params.get("x") || "").split(",").filter(Boolean).map(Number);
-  let TEMPLATES = BUILTIN.filter(t => hidden.indexOf(t.id) === -1)
-    .concat(parseFiles(params.get("f")), parseCustom(params.get("c")));
+  const fileDesigns = (window.FILE_DESIGNS || []).map(t => Object.assign({ file: true }, t));
+  const all = BUILTIN.concat(window.EXTRA_DESIGNS || [], fileDesigns, parseFiles(params.get("f")), parseCustom(params.get("c")));
+  const seen = {};
+  let TEMPLATES = all.filter(t => {
+    if (hidden.indexOf(t.id) !== -1 || seen[t.id]) return false;
+    seen[t.id] = true;
+    return true;
+  });
   if (!TEMPLATES.length) TEMPLATES = BUILTIN.slice();
   const posOf = id => TEMPLATES.findIndex(t => t.id === id) + 1;   // ko'rsatiladigan tartib raqami (1, 2, 3 ...)
   const labelOf = t => t.emoji + " " + posOf(t.id) + ". " + t.name + (t.file ? " 📄" : "");
@@ -368,7 +444,7 @@ function drawSlide(canvas, t, kind) {
         const label = document.createElement("span");
         label.textContent = t.emoji + " " + posOf(t.id) + ". " + t.name;
         const small = document.createElement("small");
-        small.textContent = t.file ? "fayl shabloni, ko'rinish taxminiy" : t.font;
+        small.textContent = t.img ? "" : (t.file ? "fayl shabloni, ko'rinish taxminiy" : t.font);
         pvName.appendChild(label); pvName.appendChild(small);
       }
     }
@@ -386,6 +462,35 @@ function drawSlide(canvas, t, kind) {
       if (id !== 0) view = id;
       renderPreview(); markSelected(); updateButton(); haptic();
     }
+
+    // 👁: shablonni katta ko'rsatish
+    function openOverlay(t) {
+      $("ovName").textContent = t.emoji + " " + t.name;
+      const body = $("ovBody");
+      body.innerHTML = "";
+      if (t.img) {
+        [1, 2].forEach(p => {
+          if (p === 2 && !t.img2) return;
+          const im = document.createElement("img");
+          im.src = "previews/" + t.id + (p === 2 ? "_2" : "") + ".jpg";
+          im.alt = t.name;
+          body.appendChild(im);
+        });
+      } else {
+        ["title", "content"].forEach(kd => {
+          const c = document.createElement("canvas");
+          body.appendChild(c);
+          drawBase(c, t, kd);
+        });
+      }
+      $("ov").hidden = false;
+      $("ov").scrollTop = 0;
+      document.body.style.overflow = "hidden";
+    }
+    function closeOverlay() { $("ov").hidden = true; document.body.style.overflow = ""; }
+    $("ovX").addEventListener("click", closeOverlay);
+    $("ov").addEventListener("click", e => { if (e.target === $("ov")) closeOverlay(); });
+
     function buildGrid() {
       const rand = document.createElement("button");
       rand.type = "button"; rand.className = "card rand"; rand.dataset.id = "0";
@@ -395,18 +500,52 @@ function drawSlide(canvas, t, kind) {
       grid.appendChild(rand);
       TEMPLATES.forEach(t => {
         const el = document.createElement("button");
-        el.type = "button"; el.className = "card"; el.dataset.id = String(t.id);
+        el.type = "button"; el.className = "card"; el.dataset.id = String(t.id); el.dataset.cat = t.cat || "";
         const cv = document.createElement("canvas");
         const lbl = document.createElement("span");
         lbl.className = "lbl"; lbl.textContent = labelOf(t);
         el.appendChild(cv); el.appendChild(lbl);
         if (t.id === cur) { const b = document.createElement("span"); b.className = "cur"; b.textContent = "hozirgi"; el.appendChild(b); }
+        const eye = document.createElement("span");
+        eye.className = "eye"; eye.textContent = "👁"; eye.setAttribute("role", "button"); eye.setAttribute("aria-label", "Katta ko'rish");
+        eye.addEventListener("click", e => { e.stopPropagation(); openOverlay(t); });
+        el.appendChild(eye);
         el.addEventListener("click", () => pick(t.id));
         grid.appendChild(el);
         thumbs[t.id] = cv;
       });
     }
-    function drawThumbs() { TEMPLATES.forEach(t => drawSlide(thumbs[t.id], t, "content")); }
+    // kategoriya tugmalari (fayl nomidagi «Kategoriya - Nom» dan)
+    function buildCats() {
+      const cats = [];
+      TEMPLATES.forEach(t => { if (t.cat && cats.indexOf(t.cat) === -1) cats.push(t.cat); });
+      const box = $("cats");
+      if (!cats.length) return;
+      box.hidden = false;
+      ["", ...cats].forEach(c => {
+        const b = document.createElement("button");
+        b.type = "button"; b.dataset.cat = c; b.textContent = c || "Hammasi";
+        if (!c) b.className = "on";
+        box.appendChild(b);
+      });
+      box.addEventListener("click", e => {
+        const b = e.target.closest("button[data-cat]");
+        if (!b) return;
+        const c = b.dataset.cat;
+        box.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+        grid.querySelectorAll(".card").forEach(el => {
+          el.hidden = !!c && el.dataset.id !== "0" && el.dataset.cat !== c;
+        });
+        drawThumbs();
+        haptic();
+      });
+    }
+    function drawThumbs() {
+      TEMPLATES.forEach(t => {
+        const cv = thumbs[t.id];
+        if (cv && !cv.closest(".card").hidden) drawSlide(cv, t, "content");
+      });
+    }
 
     $("tabs").addEventListener("click", e => {
       const b = e.target.closest("button[data-tab]");
@@ -415,7 +554,7 @@ function drawSlide(canvas, t, kind) {
       document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b));
       renderPreview();
     });
-    buildGrid();
+    buildGrid(); buildCats();
     drawThumbs(); renderPreview(); markSelected(); updateButton();
     let timer = null;
     const redraw = () => { clearTimeout(timer); timer = setTimeout(() => { drawThumbs(); renderPreview(); }, 120); };
