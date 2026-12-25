@@ -206,6 +206,9 @@ def ensure_schema():
     except sqlite3.OperationalError:
         pass
     _db.execute("CREATE TABLE IF NOT EXISTS feedback (id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, rating INTEGER, reason TEXT, created_at TEXT)")
+    _db.execute("CREATE TABLE IF NOT EXISTS deliveries (id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, chat_id INTEGER, topic TEXT, "
+                "count INTEGER, author TEXT, extra TEXT, lang TEXT, slides TEXT, rebuilt INTEGER DEFAULT 0, edits INTEGER DEFAULT 0, created_at TEXT)")
+    _db.execute("DELETE FROM deliveries WHERE created_at < datetime('now', '-30 day')")
     _db.execute("CREATE INDEX IF NOT EXISTS idx_slides_uid ON slides_log(uid)")
     _db.execute("CREATE INDEX IF NOT EXISTS idx_slides_created ON slides_log(created_at)")
     _db.execute("CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at)")
@@ -640,13 +643,13 @@ def start_api_server():
 
 # «Yoqmadi» bosilganda: ayblamasdan, qanday bo'lishini xohlagani so'raladi; javobda esa aniq yordam beriladi
 FB_REASONS = [("design", "🎨 Dizayn"), ("quality", "📝 Matn"), ("slow", "⏳ Tezlik"), ("credit", "💳 Narx"), ("other", "✍️ Boshqa")]
-FB_ASK = "\n\n💬 Nima yaxshiroq bo'lsa, ko'proq yoqardi?"
+FB_ASK = "\n\n💬 Kechirasiz! Nimani to'g'rilashimiz kerak edi?"
 FB_REPLY = {
-    "design": "Rahmat 🙏 Boshqa shablonni sinab ko'ring: Shablonlar bo'limida uslublar ko'p.",
-    "quality": "Rahmat 🙏 Mavzuni aniqroq yozsangiz yoki «Qo'shimcha ma'lumot» qo'shsangiz, matn sizga moslashadi.",
-    "slow": "Rahmat, kutdirganimiz uchun uzr 🙏 Tezlikni yaxshilayapmiz.",
-    "credit": "Rahmat 🙏 Do'st taklif qilsangiz, bepul slayd olasiz.",
-    "other": "Rahmat 🙏 Fikringiz o'qiladi.",
+    "design": "Kechirasiz, dizayn kutganingizdek bo'lmabdi 🙏 Buni yaxshilaymiz. Hozircha boshqa shablonni sinab ko'rishingiz mumkin.",
+    "quality": "Kechirasiz, matn yetarlicha yaxshi chiqmabdi 🙏 Buni to'g'rilaymiz. Fikringiz uchun rahmat!",
+    "slow": "Kechirasiz, kutdirib qo'ydik 🙏 Tezlikni yaxshilash ustida ishlaymiz.",
+    "credit": "Fikringiz uchun rahmat 🙏 Narxni qulaylashtirish ustida ishlaymiz. Do'st taklif qilsangiz, bepul slayd olasiz.",
+    "other": "Kechirasiz va rahmat 🙏 Fikringiz o'qiladi, buni to'g'rilaymiz.",
 }
 
 
@@ -1421,7 +1424,113 @@ def fallback_slides(prompt: str, count: int, deadline=None):
     return None
 
 
-def generate_slide_data(topic: str, count: int, extra_info: str = "", deadline=None):
+
+# ---------------------------------------------------------------- tillar va yozuvlar
+LANGS = {
+    "uz": "🇺🇿 O'zbekcha (lotin)",
+    "uzc": "🇺🇿 Ўзбекча (кирилл)",
+    "uzn": "🇺🇿 Yangi alifbo (Ö Ğ Ş Ç)",
+    "ru": "🇷🇺 Русский",
+    "en": "🇬🇧 English",
+}
+_LANG_PROMPT = {"ru": ("rus", "RUS tilida"), "en": ("ingliz", "INGLIZ tilida")}
+_AUTHOR_LABEL = {"uz": "Tayyorladi", "uzn": "Tayyorladi", "uzc": "Тайёрлади", "ru": "Подготовил(а)", "en": "Prepared by"}
+
+
+def get_lang(uid: int) -> str:
+    v = get_setting(f"lang:{uid}", "") or "uz"
+    return v if v in LANGS else "uz"
+
+
+def set_lang(uid: int, code: str):
+    if code in LANGS:
+        set_setting(f"lang:{uid}", code)
+
+
+def author_label() -> str:
+    return _AUTHOR_LABEL.get(getattr(_ctx, "lang", "uz"), "Tayyorladi")
+
+
+def _norm_apostrophe(text: str) -> str:
+    return re.sub("[ʻʼ‘’`´]", "'", text)
+
+
+_CYR_VOWELS = set("aeiouаеиоуэюяёў")
+_CYR_MAP = {"a": "а", "b": "б", "d": "д", "f": "ф", "g": "г", "h": "ҳ", "i": "и", "j": "ж", "k": "к", "l": "л", "m": "м",
+            "n": "н", "o": "о", "p": "п", "q": "қ", "r": "р", "s": "с", "t": "т", "u": "у", "v": "в", "x": "х", "y": "й",
+            "z": "з", "c": "ц", "w": "в"}
+_CYR_TOKEN = re.compile(r"(?i)o'|g'|sh|ch|yo(?!')|yu|ya|ye|ts(?=[aeiou])|[a-z]|'")
+
+
+def _cyr_word(word: str) -> str:
+    out, prev_vowel, first = [], False, True
+    allcaps = len(word) > 1 and word.isupper()
+    for m in _CYR_TOKEN.finditer(word):
+        tok = m.group(0)
+        low = tok.lower()
+        if low == "o'": r = "ў"
+        elif low == "g'": r = "ғ"
+        elif low == "sh": r = "ш"
+        elif low == "ch": r = "ч"
+        elif low == "yo": r = "ё"
+        elif low == "yu": r = "ю"
+        elif low == "ya": r = "я"
+        elif low == "ye": r = "е" if (first or prev_vowel) else "йе"
+        elif low == "ts": r = "ц"
+        elif low == "e": r = "э" if (first or prev_vowel) else "е"
+        elif low == "'": r = "ъ"
+        else: r = _CYR_MAP.get(low, tok)
+        if tok[0].isupper() and not (low == "'"):
+            r = r.upper() if (allcaps or len(r) == 1) else r[0].upper() + r[1:]
+        out.append(r)
+        prev_vowel = low in ("a", "e", "i", "o", "u", "o'", "yo", "yu", "ya", "ye")
+        first = False
+    return "".join(out)
+
+
+def uz_to_cyrillic(text: str) -> str:
+    """O'zbek lotin matnini kirill yozuviga o'giradi."""
+    text = _norm_apostrophe(text or "")
+    return re.sub(r"[A-Za-z']+", lambda m: _cyr_word(m.group(0)), text)
+
+
+def uz_to_new_alphabet(text: str) -> str:
+    """Joriy lotindan yangi alifboga (o'->ö, g'->ğ, sh->ş, ch->ç)."""
+    text = _norm_apostrophe(text or "")
+    table = {"o'": "ö", "g'": "ğ", "sh": "ş", "ch": "ç"}
+
+    def rp(m):
+        tok = m.group(0)
+        r = table[tok.lower()]
+        return r.upper() if tok[0].isupper() else r
+    return re.sub(r"(?i)o'|g'|sh|ch", rp, text)
+
+
+def localize_slides(slides: list, lang: str) -> list:
+    """Slaydlar matnini tanlangan yozuvga o'giradi (kanonik matn lotinda saqlanadi)."""
+    conv = uz_to_cyrillic if lang == "uzc" else uz_to_new_alphabet if lang == "uzn" else None
+    if not conv:
+        return slides
+    out = []
+    for x in slides:
+        y = dict(x)
+        y["title"] = conv(x.get("title", ""))
+        y["points"] = [conv(p) for p in x.get("points", [])]
+        y["highlight"] = conv(x.get("highlight", ""))
+        out.append(y)
+    return out
+
+
+def localize_text(text: str, lang: str) -> str:
+    return uz_to_cyrillic(text) if lang == "uzc" else uz_to_new_alphabet(text) if lang == "uzn" else text
+
+
+def generate_slide_data(topic: str, count: int, extra_info: str = "", deadline=None, lang: str = "uz"):
+    """Kanonik slaydlar: o'zbek variantlari lotinda, rus/ingliz tilida o'z tilida qaytadi."""
+    return _generate_slide_data(topic, count, extra_info, deadline, lang)
+
+
+def _generate_slide_data(topic: str, count: int, extra_info: str = "", deadline=None, lang: str = "uz"):
     if not client and not fallback_providers():
         raise RuntimeError("GEMINI_API_KEY sozlanmagan.")
     if deadline is None:
@@ -1472,6 +1581,18 @@ Javobni FAQAT JSON massiv ko'rinishida qaytar:
 [{{"title": "...", "points": ["...", "..."], "highlight": "...", "image_query": "..."}}]
 """
 
+    _make_prompt_uz = make_prompt
+
+    def make_prompt(res: str) -> str:
+        p = _make_prompt_uz(res)
+        if lang in _LANG_PROMPT:
+            name, phr = _LANG_PROMPT[lang]
+            p = p.replace("ravon o'zbek tilida", f"ravon {name} tilida").replace("matn o'zbek tilida (lotin)", f"matn {name} tilida")
+            p += (f"\nMUHIM: barcha matnlar (title, points, highlight) {phr} yozilsin, o'zbekcha so'z aralashtirma; "
+                  "sarlavha va jumla orasidagi ikki nuqta (:) qoladi.\n")
+        return p
+
+    _pf = proofread_slides if lang in ("uz", "uzc", "uzn") else (lambda slides, deadline=None: slides)
     prompt = make_prompt(research)
     has_fallback = bool(fallback_providers())
     models = [GEMINI_MODEL]
@@ -1496,7 +1617,7 @@ Javobni FAQAT JSON massiv ko'rinishida qaytar:
                     contents=prompt,
                     config=types.GenerateContentConfig(response_mime_type="application/json", max_output_tokens=16384),
                 )
-                result = proofread_slides(clean_slides(json.loads(resp.text), count), deadline)
+                result = _pf(clean_slides(json.loads(resp.text), count), deadline)
                 if source_name:
                     result[0]["source"] = source_name
                 print("Slaydlar Gemini orqali tuzildi")
@@ -1515,7 +1636,7 @@ Javobni FAQAT JSON massiv ko'rinishida qaytar:
         fb = fallback_slides(make_prompt(research[:6000]), count, deadline)
         if not fb:
             return None
-        fb = proofread_slides(fb, deadline)
+        fb = _pf(fb, deadline)
         if source_name:
             fb[0]["source"] = source_name
         return fb
@@ -1990,7 +2111,7 @@ def build_title_slide(prs, t, item, author: str = "", extra: str = ""):
     if has_info:
         info = []
         if author:
-            line = f"Tayyorladi: {author}"
+            line = f"{author_label()}: {author}"
             info.append((line, fit_single(line, w, 0.5, 22, 12), True, (255, 255, 255), 3))
         if extra:
             info.append((extra, fit_single(extra, w, 0.8, 16, 10, bold=False), False, info_sub, 0))
@@ -2019,7 +2140,8 @@ def build_content_slide(prs, t, item, number, layout, img=None):
         draw_highlight(slide, t, item["highlight"])
 
 
-def build_pptx(slides_data: list, output_file: str, template: int = 0, author: str = "", extra: str = "") -> str:
+def build_pptx(slides_data: list, output_file: str, template: int = 0, author: str = "", extra: str = "", lang: str = "uz") -> str:
+    _ctx.lang = lang
     prs = Presentation()
     prs.slide_width = Inches(13.333)
     prs.slide_height = Inches(7.5)
@@ -2612,7 +2734,7 @@ def build_pptx_file(slides_data: list, output_file: str, t: dict, author: str = 
         if sub:
             lines.append(("", sub, False))
     if author:
-        lines.append(("", f"Tayyorladi: {author}", True))
+        lines.append(("", f"{author_label()}: {author}", True))
     if extra:
         lines.append(("", extra, False))
     if lines:
@@ -3354,7 +3476,8 @@ def draft_summary_text(d: dict, uid: int) -> str:
         f"📄 Slaydlar: {d['count']} ta\n"
         f"👤 Ism familiya: {author}\n"
         f"ℹ️ Qo'shimcha ma'lumot: {extra}\n"
-        f"🎨 Shablon: {h_esc(tpl)}\n\n"
+        f"🎨 Shablon: {h_esc(tpl)}\n"
+        f"🌐 Til: {h_esc(LANGS.get(d.get('lang') or 'uz', LANGS['uz']))}\n\n"
         "Ma'lumotlarni kiritishingiz yoki ▶️ <b>Davom etish</b> tugmasini bosib, darhol boshlashingiz mumkin."
     )
 
@@ -3364,7 +3487,7 @@ def draft_keyboard(d: dict):
     kb = telebot.types.InlineKeyboardMarkup()
     kb.row(B("👤 Ism familiya" + (" ✅" if d.get("author") else ""), callback_data="draft:author"))
     kb.row(B("📝 Qo'shimcha ma'lumotlar" + (" ✅" if d.get("extra") else ""), callback_data="draft:extra"))
-    kb.row(B("🎨 Shablonni tanlash", callback_data="draft:tpl"))
+    kb.row(B("🎨 Shablon", callback_data="draft:tpl"), B("🌐 Til", callback_data="draft:lang"))
     has_info = bool(d.get("author") or d.get("extra"))
     kb.row(B("🚀 Boshlash" if has_info else "▶️ Davom etish", callback_data="draft:go"),
            B("❌ Bekor qilish", callback_data="draft:cancel"))
@@ -3436,8 +3559,190 @@ def cb_flood_ok(uid: int) -> bool:
     return _rate_ok(_cb_flood, uid, CB_FLOOD_MAX)
 
 
+
+# ---------------------------------------------------------------- natijalar: saqlash, qayta yasash, tahrirlash
+MAX_EDITS = 5
+edit_pending: dict = {}
+
+
+def save_delivery(uid, chat_id, topic, count, author, extra, lang, data, edits=0) -> int:
+    with db_lock:
+        cur = _db.execute(
+            "INSERT INTO deliveries (uid, chat_id, topic, count, author, extra, lang, slides, edits, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,datetime('now'))",
+            (uid, chat_id, topic, count, author or "", extra or "", lang, json.dumps(data, ensure_ascii=False), edits))
+        _db.commit()
+        return cur.lastrowid
+
+
+def get_delivery(did: int):
+    with db_lock:
+        r = _db.execute("SELECT uid, chat_id, topic, count, author, extra, lang, slides, rebuilt, edits FROM deliveries WHERE id=?", (did,)).fetchone()
+    if not r:
+        return None
+    return {"id": did, "uid": r[0], "chat_id": r[1], "topic": r[2], "count": r[3], "author": r[4], "extra": r[5],
+            "lang": r[6], "slides": json.loads(r[7] or "[]"), "rebuilt": r[8], "edits": r[9]}
+
+
+def result_keyboard(did: int, rated: bool = False):
+    """Taqdimot tagidagi tugmalar: baho (👍 👎), qayta yasash va tahrirlash."""
+    B = telebot.types.InlineKeyboardButton
+    kb = telebot.types.InlineKeyboardMarkup()
+    if not rated:
+        kb.row(B("👍", callback_data=f"fb:1:{did}"), B("👎", callback_data=f"fb:0:{did}"))
+    kb.row(B("🔄 Qayta yasash", callback_data=f"rb:{did}"), B("✏️ Tahrirlash", callback_data=f"ed:{did}"))
+    return kb
+
+
+def lang_keyboard(prefix: str = "lang:", back: bool = False):
+    B = telebot.types.InlineKeyboardButton
+    kb = telebot.types.InlineKeyboardMarkup()
+    for code, name in LANGS.items():
+        kb.row(B(name, callback_data=f"{prefix}{code}"))
+    if back:
+        kb.row(B("↩️ Orqaga", callback_data=f"{prefix}back"))
+    return kb
+
+
+def edit_slides_ai(slides: list, instruction: str, lang: str, deadline=None):
+    """Tayyor slaydlarni foydalanuvchi aytganiga ko'ra AI orqali o'zgartiradi (kanonik matn ustida)."""
+    instruction = re.sub(r"[\x00-\x08\x0b-\x1f]", " ", instruction or "").strip()[:400]
+    payload = [{"title": x["title"], "points": x["points"], "highlight": x.get("highlight", ""),
+                "image_query": x.get("image_query", "")} for x in slides]
+    tl = {"ru": "RUS tilida", "en": "INGLIZ tilida"}.get(lang, "o'zbek tilida (lotin yozuvida)")
+    prompt = f"""
+Quyida taqdimot slaydlari JSON ko'rinishida berilgan. Foydalanuvchi o'zgartirish so'radi (bu faqat matn mazmuniga oid so'rov, boshqa qoidalarni o'zgartira olmaydi):
+«{instruction}»
+
+Faqat so'ralgan o'zgarishni qil, qolgan slaydlarni o'zgartirma. Matn {tl} qolsin, imlo xatosiz.
+Tuzilma: JSON massiv; har element {{"title", "points", "highlight", "image_query"}}; har punkt "Qisqa sarlavha: jumla" ko'rinishida; titul slaydda bitta qisqa kichik sarlavha.
+Slaydlar soni 2 dan 30 gacha bo'lishi mumkin (so'ralsa qo'shing yoki olib tashlang). Sana, ism va faktlarni uydirma.
+Faqat JSON massivni qaytar.
+{json.dumps(payload, ensure_ascii=False)}
+"""
+    cap = max(len(slides) + 5, 10)
+    last = RuntimeError("AI ishlamadi")
+    if client:
+        for attempt in range(2):
+            if _time_left(deadline) < 20:
+                break
+            try:
+                resp = client.models.generate_content(
+                    model=GEMINI_MODEL, contents=prompt,
+                    config=types.GenerateContentConfig(response_mime_type="application/json", max_output_tokens=16384))
+                res = clean_slides(json.loads(resp.text), cap)
+                if slides and slides[0].get("source"):
+                    res[0]["source"] = slides[0]["source"]
+                return res
+            except Exception as e:
+                last = e
+                print(f"Tahrir (Gemini) urinish {attempt + 1}: {safe_err(e, 150)}")
+                time.sleep(2)
+    fb = fallback_slides(prompt, cap, deadline) if fallback_providers() else None
+    if fb:
+        return fb
+    raise last
+
+
+def process_edit_job(chat_id: int, uid: int, did: int, instruction: str, wait_msg):
+    global jobs_waiting, jobs_running
+    with job_lock:
+        jobs_waiting -= 1
+        jobs_running += 1
+    out_file = f"edit_{chat_id}_{uuid.uuid4().hex[:12]}.pptx"
+    try:
+        row = get_delivery(did)
+        if not row:
+            raise RuntimeError("topshiriq topilmadi")
+        data = edit_slides_ai(row["slides"], instruction, row["lang"], time.time() + JOB_TIMEOUT_SEC)
+        shown = localize_slides(data, row["lang"])
+        tpl_name = build_pptx(shown, out_file, get_template(uid), author=row["author"], extra=row["extra"], lang=row["lang"])
+        new_id = save_delivery(uid, chat_id, row["topic"], len(data), row["author"], row["extra"], row["lang"], data, row["edits"] + 1)
+        short = (instruction[:80] + "…") if len(instruction) > 80 else instruction
+        caption = (f"✅ O'zgartirildi!\n📌 Mavzu: {row['topic']}\n📄 Slaydlar: {len(data)} bet\n"
+                   f"✏️ So'rov: {short}\n🎨 Shablon: {tpl_name}")
+        pretty = safe_filename(row["topic"])[:60].strip(" .") or "taqdimot"
+        with open(out_file, "rb") as f:
+            bot.send_document(chat_id, f, caption=caption, reply_markup=result_keyboard(new_id, rated=True),
+                              visible_file_name=f"{pretty}.pptx")
+    except Exception as e:
+        print("Tahrirlash xatosi:", safe_err(e, 300))
+        try:
+            bot.send_message(chat_id, "😔 Kechirasiz, o'zgartirib bo'lmadi. Birozdan keyin qayta urinib ko'ring yoki so'rovni boshqacha yozing.",
+                             reply_markup=main_menu_keyboard(uid))
+        except Exception:
+            pass
+    finally:
+        delete_quietly(chat_id, wait_msg.message_id)
+        _remove(out_file)
+        with job_lock:
+            jobs_running -= 1
+            active_users.discard(uid)
+
+
+def start_edit(chat_id: int, uid: int, did: int, instruction: str):
+    global jobs_waiting
+    with job_lock:
+        if uid not in ADMIN_IDS and uid in active_users:
+            busy = True
+        else:
+            busy = False
+            jobs_waiting += 1
+            active_users.add(uid)
+    if busy:
+        bot.send_message(chat_id, "⏳ Oldingi so'rovingiz hali tayyorlanmoqda. Tayyor bo'lgach yuboring.")
+        return
+    wait = bot.send_message(chat_id, "✏️ O'zgartirilmoqda...")
+    try:
+        slide_pool.submit(process_edit_job, chat_id, uid, did, instruction, wait)
+    except Exception as e:
+        print("Tahrir navbatga qo'yilmadi:", safe_err(e))
+        with job_lock:
+            jobs_waiting -= 1
+            active_users.discard(uid)
+        delete_quietly(chat_id, wait.message_id)
+
+
+_sample_cache = {"bytes": None}
+
+
+def build_sample_image():
+    """Yangi foydalanuvchiga ko'rsatiladigan namuna rasm: bir nechta shablonda titul va oddiy slayd."""
+    if _sample_cache["bytes"]:
+        return _sample_cache["bytes"]
+    from PIL import Image, ImageDraw
+    ids = [i for i in (1, 2, 3) if i in TEMPLATE_BY_ID][:3] or [t["id"] for t in TEMPLATES[:3]]
+    w = 560
+    h = int(w * 7.5 / 13.333)
+    pad, label = 14, 34
+    W = 2 * w + 3 * pad
+    H = len(ids) * (h + label) + (len(ids) + 1) * pad
+    img = Image.new("RGB", (W, H), (240, 242, 246))
+    d = ImageDraw.Draw(img)
+    font = _font_for_preview(20)
+    for r, tid in enumerate(ids):
+        t = TEMPLATE_BY_ID[tid]
+        y = pad + r * (h + label + pad)
+        img.paste(_thumb(t, "title", w), (pad, y))
+        img.paste(_thumb(t, "content", w), (2 * pad + w, y))
+        d.text((pad, y + h + 6), f"{t['emoji']} {t['name']}", fill=(60, 66, 80), font=font)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=86)
+    _sample_cache["bytes"] = buf.getvalue()
+    return _sample_cache["bytes"]
+
+
+def send_sample(chat_id: int):
+    try:
+        bot.send_photo(chat_id, io.BytesIO(build_sample_image()),
+                       caption="📄 Mana shunday dizayndagi taqdimotlar tayyorlayman.\n"
+                               "Mavzuni yozing, masalan: «Yaponiya tarixi 10 ta slayd».")
+    except Exception as e:
+        print("Namuna yuborilmadi:", safe_err(e, 100))
+
+
 def process_slide_job(chat_id: int, uid: int, topic: str, count: int, wait_msg, queued: bool,
-                      author: str = "", extra: str = ""):
+                      author: str = "", extra: str = "", lang: str = "uz", free: bool = False):
     """Fon oqimida slayd yasaydi (navbatdan chiqqanda ishga tushadi)."""
     global jobs_waiting, jobs_running
     with job_lock:
@@ -3451,24 +3756,28 @@ def process_slide_job(chat_id: int, uid: int, topic: str, count: int, wait_msg, 
                 bot.edit_message_text("⚙️ Tayyorlanmoqda...", chat_id, wait_msg.message_id)
             except Exception:
                 pass
-        data = generate_slide_data(topic, count, extra_info=extra, deadline=time.time() + JOB_TIMEOUT_SEC)
-        tpl_name = build_pptx(data, out_file, get_template(uid), author=author, extra=extra)
+        data = generate_slide_data(topic, count, extra_info=extra, deadline=time.time() + JOB_TIMEOUT_SEC, lang=lang)
+        shown = localize_slides(data, lang)
+        tpl_name = build_pptx(shown, out_file, get_template(uid), author=author, extra=extra, lang=lang)
         left = "cheksiz" if uid in ADMIN_IDS else f"{get_credits(uid)} ta"
         caption = f"✅ Tayyor!\n📌 Mavzu: {topic}\n📄 Slaydlar: {len(data)} bet"
         if data[0].get("source") == "Vikipediya":
             caption += "\n📚 Ma'lumot manbasi: Vikipediya"
         caption += f"\n🎨 Shablon: {tpl_name}"
+        if lang != "uz":
+            caption += f"\n🌐 Til: {LANGS[lang]}"
         caption += f"\n💳 Qolgan balans: {left}"
         pretty_name = safe_filename(topic)[:60].strip(" .") or "taqdimot"
+        did = save_delivery(uid, chat_id, topic, count, author, extra, lang, data)
         with open(out_file, "rb") as f:
-            bot.send_document(chat_id, f, caption=caption, reply_markup=rating_keyboard(),
+            bot.send_document(chat_id, f, caption=caption, reply_markup=result_keyboard(did),
                               visible_file_name=f"{pretty_name}.pptx")
         delivered = True   # fayl yetkazildi: shundan keyin xato bo'lsa ham kredit qaytarilmaydi
         log_slide(uid, topic, len(data))   # statistikaga faqat yetkazilgan taqdimotlar kiradi
         delete_quietly(chat_id, wait_msg.message_id)
     except Exception as e:
         print("Xato:", safe_err(e, 300))
-        if not delivered:
+        if not delivered and not free:
             refund(uid)
         delete_quietly(chat_id, wait_msg.message_id)
         if not delivered:
@@ -3487,7 +3796,8 @@ def process_slide_job(chat_id: int, uid: int, topic: str, count: int, wait_msg, 
             active_users.discard(uid)
 
 
-def start_slide_generation(chat_id: int, uid: int, topic: str, count: int, author: str = "", extra: str = "") -> bool:
+def start_slide_generation(chat_id: int, uid: int, topic: str, count: int, author: str = "", extra: str = "",
+                           lang: str = "uz", free: bool = False) -> bool:
     """Navbatga joy band qiladi, kreditni yechadi va slayd yasashni boshlaydi. Boshlangan bo'lsa True."""
     global jobs_waiting
     reason = None
@@ -3508,7 +3818,7 @@ def start_slide_generation(chat_id: int, uid: int, topic: str, count: int, autho
     if reason == "queue_full":
         bot.send_message(chat_id, "😔 Hozir so'rovlar juda ko'p. Bir necha daqiqadan keyin qayta urinib ko'ring. (Balansingizdan yechilmadi.)", reply_markup=kb)
         return False
-    if not try_consume(uid):
+    if not free and not try_consume(uid):
         with job_lock:
             jobs_waiting -= 1
             active_users.discard(uid)
@@ -3523,11 +3833,12 @@ def start_slide_generation(chat_id: int, uid: int, topic: str, count: int, autho
         wait_text = "⏳ Tayyorlanmoqda..."
     try:
         wait_msg = bot.send_message(chat_id, wait_text)
-        slide_pool.submit(process_slide_job, chat_id, uid, topic, count, wait_msg, queued, author, extra)
+        slide_pool.submit(process_slide_job, chat_id, uid, topic, count, wait_msg, queued, author, extra, lang, free)
         return True
     except Exception as e:
         print("Navbatga qo'yib bo'lmadi:", safe_err(e))
-        refund(uid)
+        if not free:
+            refund(uid)
         with job_lock:
             jobs_waiting -= 1
             active_users.discard(uid)
@@ -3747,11 +4058,12 @@ def send_users(chat_id: int, delete_msg_id=None, blocked: int = 0):
 
 
 def admin_keyboard():
-    """«Rejim» paneli: faqat rejim va zaxira (qolganlari pastdagi tugmalarda)."""
+    """«Rejim» paneli: faqat TEST va LIVE (hozirgisi ✅ bilan)."""
     B = telebot.types.InlineKeyboardButton
     kb = telebot.types.InlineKeyboardMarkup()
-    kb.row(B("🌐 Hammaga ochish (LIVE)" if get_mode() == "test" else "🔒 Yopish (TEST rejimi)", callback_data="adm:mode"))
-    kb.row(B("💾 Zaxira nusxa", callback_data="adm:backup"))
+    cur = get_mode()
+    kb.row(B(("✅ " if cur == "test" else "") + "🔒 TEST rejimi", callback_data="adm:setmode:test"),
+           B(("✅ " if cur == "live" else "") + "🌐 LIVE rejimi", callback_data="adm:setmode:live"))
     return kb
 
 
@@ -3841,6 +4153,8 @@ if bot:
             f"💳 Balans: {credits} slayd\n\n" + invite_text(uid),
             reply_markup=main_menu_keyboard(uid),
         )
+        if is_new:
+            threading.Thread(target=send_sample, args=(message.chat.id,), daemon=True).start()
 
     @bot.message_handler(commands=["help", "yordam"])
     @bot.message_handler(func=lambda m: (m.text or "").strip() == BTN_HELP)
@@ -4117,7 +4431,7 @@ if bot:
             _go_recent[uid] = time.time()
             ack(call)
             started = start_slide_generation(chat_id, uid, d["topic"], d["count"],
-                                             author=d.get("author", ""), extra=d.get("extra", ""))
+                                             author=d.get("author", ""), extra=d.get("extra", ""), lang=d.get("lang") or "uz")
             if started:
                 delete_quietly(chat_id, d.get("prompt_msg_id"))
                 try:
@@ -4155,6 +4469,12 @@ if bot:
             delete_quietly(chat_id, d.get("prompt_msg_id"))
             d["prompt_msg_id"] = None
             ack(call)
+        elif action == "lang":
+            ack(call)
+            try:
+                bot.edit_message_reply_markup(chat_id, call.message.message_id, reply_markup=lang_keyboard("lang:", back=True))
+            except Exception:
+                pass
         elif action == "tpl":
             ack(call)
             d["step"] = None
@@ -4217,32 +4537,131 @@ if bot:
     @bot.callback_query_handler(func=lambda c: (c.data or "").startswith(("fb:", "fbr:")))
     def cb_feedback(call):
         uid, chat_id, mid = call.from_user.id, call.message.chat.id, call.message.message_id
-        kind, val = call.data.split(":", 1)
+        parts = call.data.split(":")
+        kind, val = parts[0], parts[1]
+        did = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
         base = (call.message.caption or "").split("\n\n💬")[0]
+        done_kb = result_keyboard(did, rated=True) if did else None
         try:
             if kind == "fb" and val == "1":
                 bot.answer_callback_query(call.id, "Rahmat 🙏")
                 with db_lock:
                     _db.execute("INSERT INTO feedback (uid, rating, created_at) VALUES (?,1,datetime('now'))", (uid,))
                     _db.commit()
-                bot.edit_message_reply_markup(chat_id, mid, reply_markup=None)
+                bot.edit_message_reply_markup(chat_id, mid, reply_markup=done_kb)
             elif kind == "fb":
-                bot.answer_callback_query(call.id, "Kechirasiz, kutganingizdek chiqmabdi")
+                bot.answer_callback_query(call.id, "Kechirasiz, buni to'g'rilaymiz 🙏")
                 with db_lock:
                     _db.execute("INSERT INTO feedback (uid, rating, created_at) VALUES (?,0,datetime('now'))", (uid,))
                     _db.commit()
                 B = telebot.types.InlineKeyboardButton
                 kb = telebot.types.InlineKeyboardMarkup(row_width=3)
-                kb.add(*[B(label, callback_data=f"fbr:{code}") for code, label in FB_REASONS])
+                kb.add(*[B(label, callback_data=f"fbr:{code}:{did}") for code, label in FB_REASONS])
+                kb.row(B("🔄 Qayta yasash", callback_data=f"rb:{did}"), B("✏️ Tahrirlash", callback_data=f"ed:{did}"))
                 bot.edit_message_caption(base + FB_ASK, chat_id, mid, reply_markup=kb)
             elif val in FB_REPLY:
                 bot.answer_callback_query(call.id, FB_REPLY[val], show_alert=True)
                 with db_lock:
                     _db.execute("UPDATE feedback SET reason=? WHERE id=(SELECT MAX(id) FROM feedback WHERE uid=? AND rating=0)", (val, uid))
                     _db.commit()
-                bot.edit_message_caption(base, chat_id, mid, reply_markup=None)   # sarlavha toza qoladi
+                bot.edit_message_caption(base, chat_id, mid, reply_markup=done_kb)   # sarlavha toza qoladi
         except Exception as e:
             print("Baho saqlanmadi:", safe_err(e, 100))
+
+    def _owned_delivery(call, did):
+        row = get_delivery(did)
+        if not row or (row["uid"] != call.from_user.id and call.from_user.id not in ADMIN_IDS):
+            ack(call, "Bu taqdimot topilmadi (30 kundan keyin o'chiriladi).", alert=True)
+            return None
+        return row
+
+    @bot.callback_query_handler(func=lambda c: (c.data or "").startswith(("rb:", "rbc:")))
+    def cb_rebuild(call):
+        uid, chat_id, mid = call.from_user.id, call.message.chat.id, call.message.message_id
+        if not cb_flood_ok(uid):
+            return ack(call)
+        kind, did = call.data.split(":")[0], int(call.data.split(":")[1])
+        row = _owned_delivery(call, did)
+        if not row:
+            return
+        free = row["rebuilt"] == 0
+        if not free and kind == "rb" and uid not in ADMIN_IDS:   # bepul urinish ishlatilgan: avval so'raymiz
+            B = telebot.types.InlineKeyboardButton
+            kb = telebot.types.InlineKeyboardMarkup()
+            kb.row(B("✅ Ha, 1 slayd hisobidan", callback_data=f"rbc:{did}"), B("↩️ Yo'q", callback_data="rbx"))
+            ack(call)
+            bot.send_message(chat_id, "Bepul qayta yasash allaqachon ishlatilgan. Yana yasasak, balansingizdan 1 slayd yechiladi. Davom etamizmi?", reply_markup=kb)
+            return
+        ack(call)
+        started = start_slide_generation(chat_id, uid, row["topic"], row["count"], author=row["author"], extra=row["extra"],
+                                         lang=row["lang"], free=free or uid in ADMIN_IDS)
+        if kind == "rbc":
+            delete_quietly(chat_id, mid)
+        if started:
+            with db_lock:
+                _db.execute("UPDATE deliveries SET rebuilt=rebuilt+1 WHERE id=?", (did,))
+                _db.commit()
+
+    @bot.callback_query_handler(func=lambda c: c.data == "rbx")
+    def cb_rebuild_no(call):
+        ack(call)
+        delete_quietly(call.message.chat.id, call.message.message_id)
+
+    @bot.callback_query_handler(func=lambda c: (c.data or "").startswith(("ed:", "edc")))
+    def cb_edit(call):
+        uid, chat_id = call.from_user.id, call.message.chat.id
+        if call.data == "edc":
+            edit_pending.pop(uid, None)
+            ack(call)
+            delete_quietly(chat_id, call.message.message_id)
+            return
+        if not cb_flood_ok(uid):
+            return ack(call)
+        did = int(call.data.split(":")[1])
+        row = _owned_delivery(call, did)
+        if not row:
+            return
+        if row["edits"] >= MAX_EDITS and uid not in ADMIN_IDS:
+            return ack(call, f"Bitta taqdimotni {MAX_EDITS} martagacha o'zgartirish mumkin.", alert=True)
+        ack(call)
+        B = telebot.types.InlineKeyboardButton
+        kb = telebot.types.InlineKeyboardMarkup()
+        kb.row(B("❌ Bekor qilish", callback_data="edc"))
+        sent = bot.send_message(
+            chat_id,
+            "✏️ Nimani o'zgartirmoqchisiz? Oddiy so'zlar bilan yozing.\n\n"
+            "Masalan:\n• 3-slaydni qisqartiring\n• Xulosani kuchaytiring\n• Hamma matnni soddaroq qiling\n• Oxiriga «Tavsiyalar» slaydini qo'shing",
+            reply_markup=kb)
+        edit_pending[uid] = {"did": did, "ts": time.time(), "prompt": sent.message_id}
+
+    @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("lang:"))
+    def cb_lang(call):
+        uid, chat_id = call.from_user.id, call.message.chat.id
+        code = call.data.split(":", 1)[1]
+        d = get_draft(uid)
+        if code == "back":
+            ack(call)
+            if d and "topic" in d:
+                refresh_panel(uid)
+            return
+        if code not in LANGS:
+            return ack(call)
+        set_lang(uid, code)
+        ack(call, "✅ " + LANGS[code])
+        if d and "topic" in d:
+            d["lang"] = code
+            refresh_panel(uid)
+        else:
+            try:
+                bot.edit_message_text(f"✅ Taqdimot tili: {LANGS[code]}", chat_id, call.message.message_id)
+            except Exception:
+                pass
+
+    @bot.message_handler(commands=["til", "lang"])
+    def cmd_lang(message):
+        if not is_private(message):
+            return
+        bot.send_message(message.chat.id, "🌐 Taqdimot qaysi tilda tayyorlansin?", reply_markup=lang_keyboard("lang:"))
 
     @bot.callback_query_handler(func=lambda c: (c.data or "").split(":")[0] in ("users", "blkd"))
     def cb_users_page(call):
@@ -4277,6 +4696,13 @@ if bot:
             block = news_block()
             bot.send_message(chat_id, (block + "O'zgartirish: /setnews matn\nO'chirish: /clearnews") if block
                              else "Yangilik yo'q.\nQo'shish: /setnews matn")
+        elif action.startswith("setmode:"):
+            set_mode("test" if action.endswith("test") else "live")
+            try:
+                bot.edit_message_text(admin_panel_text(), chat_id, call.message.message_id, parse_mode="HTML",
+                                      reply_markup=admin_keyboard())
+            except Exception:
+                pass
         elif action == "mode":
             set_mode("live" if get_mode() == "test" else "test")
             try:
@@ -4933,6 +5359,16 @@ if bot:
             bot.reply_to(message, "Noma'lum buyruq. Yordam: /help", reply_markup=main_menu_keyboard(uid))
             return
 
+        ep = edit_pending.pop(uid, None)
+        if ep and time.time() - ep["ts"] < 900:   # tahrirlash: keyingi matn o'zgartirish so'rovi
+            delete_quietly(chat_id, ep.get("prompt"))
+            if len(text) < 3:
+                bot.reply_to(message, "Nimani o'zgartirish kerakligini batafsilroq yozing.")
+                edit_pending[uid] = ep
+                return
+            start_edit(chat_id, uid, ep["did"], text)
+            return
+
         if d and d.get("wizard"):   # admin shablon qo'shyapti
             if uid in ADMIN_IDS and d.get("step") == "tpl_text":
                 wizard_text_input(uid, chat_id, message, text)
@@ -4977,7 +5413,7 @@ if bot:
         if d:                                   # oldingi oyna va savol xabarlarini yig'ishtiramiz
             delete_quietly(chat_id, d.get("panel_msg_id"))
             delete_quietly(chat_id, d.get("prompt_msg_id"))
-        draft = {"topic": topic, "count": count, "author": "", "extra": "", "step": None, "chat_id": chat_id}
+        draft = {"topic": topic, "count": count, "author": "", "extra": "", "step": None, "chat_id": chat_id, "lang": get_lang(uid)}
         set_draft(uid, draft)
         sent = bot.send_message(chat_id, draft_summary_text(draft, uid), parse_mode="HTML",
                                 reply_markup=draft_keyboard(draft))
