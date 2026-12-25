@@ -1,0 +1,1066 @@
+[
+ {
+  "name": "Chuqur dengiz",
+  "emoji": "🐋",
+  "dark": [
+   11,
+   57,
+   84
+  ],
+  "accent": [
+   8,
+   126,
+   139
+  ],
+  "header": "bar",
+  "title": "dark",
+  "cardstyle": "white",
+  "badge": "oval",
+  "font": "Calibri"
+ },
+ {
+  "name": "Sahro",
+  "emoji": "🏜️",
+  "dark": [
+   92,
+   61,
+   46
+  ],
+  "accent": [
+   217,
+   142,
+   4
+  ],
+  "header": "pill",
+  "title": "light",
+  "cardstyle": "outline",
+  "badge": "square",
+  "font": "Cambria"
+ },
+ {
+  "name": "Olma bog'i",
+  "emoji": "🍎",
+  "dark": [
+   20,
+   83,
+   45
+  ],
+  "accent": [
+   225,
+   29,
+   72
+  ],
+  "header": "minimal",
+  "title": "split",
+  "cardstyle": "tint",
+  "badge": "square",
+  "font": "Arial"
+ },
+ {
+  "name": "Lavanda",
+  "emoji": "💜",
+  "dark": [
+   59,
+   42,
+   99
+  ],
+  "accent": [
+   167,
+   139,
+   250
+  ],
+  "header": "band",
+  "title": "split",
+  "cardstyle": "white",
+  "badge": "oval",
+  "font": "Georgia"
+ },
+ {
+  "name": "Shokolad",
+  "emoji": "🍫",
+  "dark": [
+   62,
+   39,
+   35
+  ],
+  "accent": [
+   194,
+   102,
+   45
+  ],
+  "header": "side",
+  "title": "dark",
+  "cardstyle": "outline",
+  "badge": "oval",
+  "font": "Georgia"
+ },
+ {
+  "name": "Muz",
+  "emoji": "🧊",
+  "dark": [
+   15,
+   61,
+   94
+  ],
+  "accent": [
+   56,
+   189,
+   248
+  ],
+  "header": "bar",
+  "title": "light",
+  "cardstyle": "outline",
+  "badge": "square",
+  "font": "Calibri"
+ },
+ {
+  "name": "Anor",
+  "emoji": "🍷",
+  "dark": [
+   91,
+   18,
+   48
+  ],
+  "accent": [
+   220,
+   38,
+   82
+  ],
+  "header": "pill",
+  "title": "light",
+  "cardstyle": "tint",
+  "badge": "square",
+  "font": "Cambria"
+ },
+ {
+  "name": "Yashil choy",
+  "emoji": "🍵",
+  "dark": [
+   39,
+   68,
+   47
+  ],
+  "accent": [
+   141,
+   182,
+   0
+  ],
+  "header": "minimal",
+  "title": "split",
+  "cardstyle": "white",
+  "badge": "oval",
+  "font": "Arial"
+ },
+ {
+  "name": "Tun",
+  "emoji": "🌙",
+  "dark": [
+   27,
+   31,
+   59
+  ],
+  "accent": [
+   99,
+   102,
+   241
+  ],
+  "header": "band",
+  "title": "dark",
+  "cardstyle": "outline",
+  "badge": "oval",
+  "font": "Arial"
+ },
+ {
+  "name": "Mandarin",
+  "emoji": "🍊",
+  "dark": [
+   124,
+   45,
+   18
+  ],
+  "accent": [
+   249,
+   115,
+   22
+  ],
+  "header": "side",
+  "title": "dark",
+  "cardstyle": "tint",
+  "badge": "square",
+  "font": "Georgia"
+ },
+ {
+  "name": "Fil suyagi",
+  "emoji": "🦢",
+  "dark": [
+   63,
+   58,
+   52
+  ],
+  "accent": [
+   176,
+   141,
+   87
+  ],
+  "header": "bar",
+  "title": "light",
+  "cardstyle": "tint",
+  "badge": "square",
+  "font": "Calibri"
+ },
+ {
+  "name": "Kosmos",
+  "emoji": "🚀",
+  "dark": [
+   30,
+   27,
+   75
+  ],
+  "accent": [
+   6,
+   182,
+   212
+  ],
+  "header": "pill",
+  "title": "split",
+  "cardstyle": "white",
+  "badge": "oval",
+  "font": "Cambria"
+ },
+ {
+  "name": "Bahor",
+  "emoji": "🌷",
+  "dark": [
+   122,
+   31,
+   75
+  ],
+  "accent": [
+   244,
+   114,
+   182
+  ],
+  "header": "minimal",
+  "title": "split",
+  "cardstyle": "outline",
+  "badge": "oval",
+  "font": "Cambria"
+ },
+ {
+  "name": "Zaytun",
+  "emoji": "🫒",
+  "dark": [
+   59,
+   74,
+   28
+  ],
+  "accent": [
+   132,
+   165,
+   33
+  ],
+  "header": "band",
+  "title": "dark",
+  "cardstyle": "tint",
+  "badge": "square",
+  "font": "Arial"
+ },
+ {
+  "name": "Po'lat",
+  "emoji": "🔩",
+  "dark": [
+   38,
+   50,
+   56
+  ],
+  "accent": [
+   96,
+   125,
+   139
+  ],
+  "header": "side",
+  "title": "light",
+  "cardstyle": "white",
+  "badge": "square",
+  "font": "Georgia"
+ },
+ {
+  "name": "Shaftoli",
+  "emoji": "🍑",
+  "dark": [
+   123,
+   63,
+   58
+  ],
+  "accent": [
+   251,
+   143,
+   103
+  ],
+  "header": "bar",
+  "title": "light",
+  "cardstyle": "white",
+  "badge": "oval",
+  "font": "Calibri"
+ },
+ {
+  "name": "Feruza",
+  "emoji": "💎",
+  "dark": [
+   15,
+   76,
+   92
+  ],
+  "accent": [
+   46,
+   196,
+   182
+  ],
+  "header": "pill",
+  "title": "split",
+  "cardstyle": "outline",
+  "badge": "oval",
+  "font": "Calibri"
+ },
+ {
+  "name": "Kuz",
+  "emoji": "🍂",
+  "dark": [
+   107,
+   45,
+   20
+  ],
+  "accent": [
+   217,
+   119,
+   6
+  ],
+  "header": "minimal",
+  "title": "dark",
+  "cardstyle": "tint",
+  "badge": "square",
+  "font": "Cambria"
+ },
+ {
+  "name": "Orol",
+  "emoji": "🏝️",
+  "dark": [
+   6,
+   78,
+   59
+  ],
+  "accent": [
+   245,
+   158,
+   11
+  ],
+  "header": "band",
+  "title": "dark",
+  "cardstyle": "white",
+  "badge": "square",
+  "font": "Arial"
+ },
+ {
+  "name": "Qalampir",
+  "emoji": "🌶️",
+  "dark": [
+   127,
+   29,
+   29
+  ],
+  "accent": [
+   239,
+   68,
+   68
+  ],
+  "header": "side",
+  "title": "light",
+  "cardstyle": "outline",
+  "badge": "oval",
+  "font": "Georgia"
+ },
+ {
+  "name": "Bulut",
+  "emoji": "⛅",
+  "dark": [
+   30,
+   58,
+   95
+  ],
+  "accent": [
+   96,
+   165,
+   250
+  ],
+  "header": "bar",
+  "title": "split",
+  "cardstyle": "outline",
+  "badge": "oval",
+  "font": "Georgia"
+ },
+ {
+  "name": "Rubin",
+  "emoji": "♦️",
+  "dark": [
+   109,
+   15,
+   42
+  ],
+  "accent": [
+   244,
+   63,
+   94
+  ],
+  "header": "pill",
+  "title": "split",
+  "cardstyle": "tint",
+  "badge": "square",
+  "font": "Calibri"
+ },
+ {
+  "name": "Mox",
+  "emoji": "🌱",
+  "dark": [
+   31,
+   61,
+   43
+  ],
+  "accent": [
+   74,
+   222,
+   128
+  ],
+  "header": "minimal",
+  "title": "dark",
+  "cardstyle": "white",
+  "badge": "square",
+  "font": "Cambria"
+ },
+ {
+  "name": "Kechki shahar",
+  "emoji": "🌃",
+  "dark": [
+   34,
+   37,
+   74
+  ],
+  "accent": [
+   244,
+   114,
+   182
+  ],
+  "header": "band",
+  "title": "light",
+  "cardstyle": "outline",
+  "badge": "oval",
+  "font": "Arial"
+ },
+ {
+  "name": "Asal",
+  "emoji": "🍯",
+  "dark": [
+   90,
+   62,
+   10
+  ],
+  "accent": [
+   234,
+   179,
+   8
+  ],
+  "header": "side",
+  "title": "light",
+  "cardstyle": "tint",
+  "badge": "oval",
+  "font": "Arial"
+ },
+ {
+  "name": "Okean tubi",
+  "emoji": "🌊",
+  "dark": [
+   10,
+   42,
+   74
+  ],
+  "accent": [
+   20,
+   184,
+   166
+  ],
+  "header": "bar",
+  "title": "split",
+  "cardstyle": "tint",
+  "badge": "square",
+  "font": "Georgia"
+ },
+ {
+  "name": "Gilos",
+  "emoji": "🍒",
+  "dark": [
+   92,
+   15,
+   42
+  ],
+  "accent": [
+   225,
+   29,
+   116
+  ],
+  "header": "pill",
+  "title": "dark",
+  "cardstyle": "white",
+  "badge": "square",
+  "font": "Calibri"
+ },
+ {
+  "name": "Tog'",
+  "emoji": "⛰️",
+  "dark": [
+   45,
+   55,
+   72
+  ],
+  "accent": [
+   91,
+   141,
+   239
+  ],
+  "header": "minimal",
+  "title": "dark",
+  "cardstyle": "outline",
+  "badge": "oval",
+  "font": "Cambria"
+ },
+ {
+  "name": "Bambuk",
+  "emoji": "🎋",
+  "dark": [
+   31,
+   77,
+   58
+  ],
+  "accent": [
+   101,
+   163,
+   13
+  ],
+  "header": "band",
+  "title": "light",
+  "cardstyle": "tint",
+  "badge": "oval",
+  "font": "Cambria"
+ },
+ {
+  "name": "Kumush",
+  "emoji": "🥈",
+  "dark": [
+   55,
+   65,
+   81
+  ],
+  "accent": [
+   156,
+   163,
+   175
+  ],
+  "header": "side",
+  "title": "split",
+  "cardstyle": "white",
+  "badge": "square",
+  "font": "Arial"
+ },
+ {
+  "name": "Sirenevaya",
+  "emoji": "🪻",
+  "dark": [
+   74,
+   35,
+   90
+  ],
+  "accent": [
+   192,
+   132,
+   252
+  ],
+  "header": "bar",
+  "title": "split",
+  "cardstyle": "white",
+  "badge": "square",
+  "font": "Georgia"
+ },
+ {
+  "name": "Nilufar",
+  "emoji": "🪷",
+  "dark": [
+   122,
+   46,
+   90
+  ],
+  "accent": [
+   236,
+   127,
+   176
+  ],
+  "header": "pill",
+  "title": "dark",
+  "cardstyle": "outline",
+  "badge": "oval",
+  "font": "Calibri"
+ },
+ {
+  "name": "Daryo",
+  "emoji": "🏞️",
+  "dark": [
+   14,
+   77,
+   100
+  ],
+  "accent": [
+   34,
+   166,
+   179
+  ],
+  "header": "minimal",
+  "title": "light",
+  "cardstyle": "tint",
+  "badge": "oval",
+  "font": "Calibri"
+ },
+ {
+  "name": "Chinni",
+  "emoji": "🏺",
+  "dark": [
+   30,
+   58,
+   138
+  ],
+  "accent": [
+   245,
+   158,
+   11
+  ],
+  "header": "band",
+  "title": "light",
+  "cardstyle": "white",
+  "badge": "square",
+  "font": "Cambria"
+ },
+ {
+  "name": "Safran",
+  "emoji": "🟠",
+  "dark": [
+   120,
+   53,
+   15
+  ],
+  "accent": [
+   245,
+   158,
+   11
+  ],
+  "header": "side",
+  "title": "split",
+  "cardstyle": "outline",
+  "badge": "square",
+  "font": "Arial"
+ },
+ {
+  "name": "Qirmizi bayroq",
+  "emoji": "🚩",
+  "dark": [
+   127,
+   29,
+   29
+  ],
+  "accent": [
+   251,
+   191,
+   36
+  ],
+  "header": "bar",
+  "title": "dark",
+  "cardstyle": "outline",
+  "badge": "oval",
+  "font": "Georgia"
+ },
+ {
+  "name": "Zangori tong",
+  "emoji": "🌄",
+  "dark": [
+   30,
+   58,
+   138
+  ],
+  "accent": [
+   251,
+   146,
+   60
+  ],
+  "header": "pill",
+  "title": "dark",
+  "cardstyle": "tint",
+  "badge": "oval",
+  "font": "Georgia"
+ },
+ {
+  "name": "Pista",
+  "emoji": "🥜",
+  "dark": [
+   54,
+   83,
+   20
+  ],
+  "accent": [
+   163,
+   230,
+   53
+  ],
+  "header": "minimal",
+  "title": "light",
+  "cardstyle": "white",
+  "badge": "square",
+  "font": "Calibri"
+ },
+ {
+  "name": "Binafsha tuman",
+  "emoji": "🌫️",
+  "dark": [
+   49,
+   46,
+   129
+  ],
+  "accent": [
+   139,
+   92,
+   246
+  ],
+  "header": "band",
+  "title": "split",
+  "cardstyle": "outline",
+  "badge": "square",
+  "font": "Cambria"
+ },
+ {
+  "name": "Mis",
+  "emoji": "🥉",
+  "dark": [
+   107,
+   62,
+   38
+  ],
+  "accent": [
+   214,
+   137,
+   79
+  ],
+  "header": "side",
+  "title": "split",
+  "cardstyle": "tint",
+  "badge": "oval",
+  "font": "Arial"
+ },
+ {
+  "name": "Havorang",
+  "emoji": "🌤️",
+  "dark": [
+   12,
+   74,
+   110
+  ],
+  "accent": [
+   56,
+   189,
+   248
+  ],
+  "header": "bar",
+  "title": "dark",
+  "cardstyle": "tint",
+  "badge": "oval",
+  "font": "Arial"
+ },
+ {
+  "name": "Qora atirgul",
+  "emoji": "🥀",
+  "dark": [
+   42,
+   21,
+   32
+  ],
+  "accent": [
+   190,
+   24,
+   93
+  ],
+  "header": "pill",
+  "title": "light",
+  "cardstyle": "white",
+  "badge": "square",
+  "font": "Georgia"
+ },
+ {
+  "name": "Yashil olov",
+  "emoji": "🔥",
+  "dark": [
+   6,
+   78,
+   59
+  ],
+  "accent": [
+   16,
+   185,
+   129
+  ],
+  "header": "minimal",
+  "title": "light",
+  "cardstyle": "outline",
+  "badge": "square",
+  "font": "Calibri"
+ },
+ {
+  "name": "Karamel",
+  "emoji": "🍮",
+  "dark": [
+   107,
+   58,
+   30
+  ],
+  "accent": [
+   224,
+   164,
+   88
+  ],
+  "header": "band",
+  "title": "split",
+  "cardstyle": "tint",
+  "badge": "oval",
+  "font": "Cambria"
+ },
+ {
+  "name": "Sumalak",
+  "emoji": "🥣",
+  "dark": [
+   93,
+   64,
+   55
+  ],
+  "accent": [
+   139,
+   195,
+   74
+  ],
+  "header": "side",
+  "title": "dark",
+  "cardstyle": "white",
+  "badge": "oval",
+  "font": "Cambria"
+ },
+ {
+  "name": "Neptun",
+  "emoji": "🔱",
+  "dark": [
+   23,
+   37,
+   84
+  ],
+  "accent": [
+   59,
+   130,
+   246
+  ],
+  "header": "bar",
+  "title": "dark",
+  "cardstyle": "white",
+  "badge": "square",
+  "font": "Arial"
+ },
+ {
+  "name": "Baliq",
+  "emoji": "🐟",
+  "dark": [
+   12,
+   74,
+   110
+  ],
+  "accent": [
+   249,
+   115,
+   22
+  ],
+  "header": "pill",
+  "title": "light",
+  "cardstyle": "outline",
+  "badge": "square",
+  "font": "Georgia"
+ },
+ {
+  "name": "Qum",
+  "emoji": "🏖️",
+  "dark": [
+   122,
+   92,
+   62
+  ],
+  "accent": [
+   233,
+   184,
+   114
+  ],
+  "header": "minimal",
+  "title": "split",
+  "cardstyle": "tint",
+  "badge": "oval",
+  "font": "Calibri"
+ },
+ {
+  "name": "Pushti bulut",
+  "emoji": "☁️",
+  "dark": [
+   107,
+   33,
+   70
+  ],
+  "accent": [
+   249,
+   168,
+   212
+  ],
+  "header": "band",
+  "title": "split",
+  "cardstyle": "white",
+  "badge": "oval",
+  "font": "Calibri"
+ },
+ {
+  "name": "Sharq",
+  "emoji": "🕌",
+  "dark": [
+   15,
+   76,
+   92
+  ],
+  "accent": [
+   212,
+   160,
+   23
+  ],
+  "header": "side",
+  "title": "dark",
+  "cardstyle": "outline",
+  "badge": "square",
+  "font": "Cambria"
+ },
+ {
+  "name": "Zumrad tun",
+  "emoji": "🟢",
+  "dark": [
+   5,
+   46,
+   43
+  ],
+  "accent": [
+   52,
+   211,
+   153
+  ],
+  "header": "bar",
+  "title": "light",
+  "cardstyle": "outline",
+  "badge": "square",
+  "font": "Arial"
+ },
+ {
+  "name": "Qor",
+  "emoji": "❄️",
+  "dark": [
+   30,
+   58,
+   95
+  ],
+  "accent": [
+   147,
+   197,
+   253
+  ],
+  "header": "pill",
+  "title": "light",
+  "cardstyle": "tint",
+  "badge": "oval",
+  "font": "Georgia"
+ },
+ {
+  "name": "Atirgul bog'i",
+  "emoji": "🌹",
+  "dark": [
+   95,
+   26,
+   55
+  ],
+  "accent": [
+   251,
+   113,
+   133
+  ],
+  "header": "minimal",
+  "title": "split",
+  "cardstyle": "white",
+  "badge": "oval",
+  "font": "Georgia"
+ },
+ {
+  "name": "Fosforli",
+  "emoji": "🧪",
+  "dark": [
+   31,
+   41,
+   55
+  ],
+  "accent": [
+   34,
+   211,
+   238
+  ],
+  "header": "band",
+  "title": "dark",
+  "cardstyle": "outline",
+  "badge": "square",
+  "font": "Calibri"
+ },
+ {
+  "name": "Ipak yo'li",
+  "emoji": "🐪",
+  "dark": [
+   107,
+   58,
+   26
+  ],
+  "accent": [
+   201,
+   162,
+   39
+  ],
+  "header": "side",
+  "title": "dark",
+  "cardstyle": "tint",
+  "badge": "square",
+  "font": "Cambria"
+ },
+ {
+  "name": "Gul",
+  "emoji": "🌼",
+  "dark": [
+   113,
+   63,
+   18
+  ],
+  "accent": [
+   250,
+   204,
+   21
+  ],
+  "header": "bar",
+  "title": "light",
+  "cardstyle": "tint",
+  "badge": "oval",
+  "font": "Arial"
+ }
+]
