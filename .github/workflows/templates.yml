@@ -1,0 +1,25 @@
+name: Shablonlar ro'yxatini yangilash
+on:
+  push:
+    paths:
+      - "templates/**"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Rasm yaratish uchun dasturlar
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libreoffice-impress poppler-utils
+      - run: python tools/make_files_js.py
+      - name: Natijani saqlash
+        run: |
+          git config user.name "templates-bot"
+          git config user.email "templates-bot@users.noreply.github.com"
+          git add -A docs/files.js docs/previews
+          git diff --cached --quiet || (git commit -m "docs/files.js yangilandi" && git push)
