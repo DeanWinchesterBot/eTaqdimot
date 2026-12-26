@@ -1171,7 +1171,7 @@ COUNT_RE = re.compile(
 # "10 ta" faqat gapning oxirida kelsa son hisoblanadi ("100 ta mashhur olim" mavzusi buzilmasligi uchun)
 COUNT_END_RE = re.compile(r"(\d+)\s*ta\s*[.!]?\s*$", re.IGNORECASE)
 FILLER_RE = re.compile(
-    r"\b(mavzusida|mavzuda|haqida|kerak|tayyorlab|tayyorla|qilib|ber|menga|iltimos|taqdimot|slayd)\b",
+    r"\b(mavzu(?:si|sida|da)?|haqida|kerak|tayyorlab|tayyorla|qilib|ber|menga|iltimos|taqdimot|slayd)\b",
     re.IGNORECASE,
 )
 
@@ -1427,11 +1427,11 @@ def fallback_slides(prompt: str, count: int, deadline=None):
 
 # ---------------------------------------------------------------- tillar va yozuvlar
 LANGS = {
-    "uz": "🇺🇿 O'zbekcha (lotin)",
-    "uzc": "🇺🇿 Ўзбекча (кирилл)",
-    "uzn": "🇺🇿 Yangi alifbo (Ö Ğ Ş Ç)",
-    "ru": "🇷🇺 Русский",
     "en": "🇬🇧 English",
+    "ru": "🇷🇺 Русский",
+    "uz": "🇺🇿 O'zbekcha (lotin)",
+    "uzc": "🇺🇿 O'zbekcha (kirill)",
+    "uzn": "🇺🇿 O'zbekcha (yangi alifbo)",
 }
 _LANG_PROMPT = {"ru": ("rus", "RUS tilida"), "en": ("ingliz", "INGLIZ tilida")}
 _AUTHOR_LABEL = {"uz": "Tayyorladi", "uzn": "Tayyorladi", "uzc": "Тайёрлади", "ru": "Подготовил(а)", "en": "Prepared by"}
@@ -2192,6 +2192,7 @@ from urllib.parse import quote as url_quote
 
 BTN_CREATE = "📊 Taqdimot yaratish"
 BTN_TEMPLATES = "🎨 Shablonlar"
+BTN_LANGUAGE = "🌐 Til"
 BTN_BALANCE = "💳 Balans"
 BTN_INVITE = "👥 Do'st taklif qilish"
 BTN_PROMO = "🎟 Promokod"
@@ -2219,6 +2220,7 @@ HELP_TEXT = (
     "ℹ️ <b>Yordam</b>\n\n"
     "📊 <b>Taqdimot yaratish:</b> mavzu va slaydlar sonini yozing (masalan: <i>Menejment asoslari 12 ta slayd</i>). "
     "Keyin xohlasangiz Ism familiya va Qo'shimcha ma'lumot kiritasiz, yoki ▶️ Davom etasiz.\n\n"
+    "🌐 <b>Til:</b> taqdimot uchun English, Русский yoki O'zbekcha yozuvini tanlang.\n"
     "🎨 <b>Shablonlar:</b> 15 xil dizayn, har birini alohida ko'rib tanlash mumkin.\n"
     "💳 <b>Balans:</b> qolgan bepul slaydlaringiz.\n"
     "👥 <b>Do'st taklif qilish:</b> do'stingiz qo'shilsa, sizga +1 bepul slayd.\n"
@@ -2262,11 +2264,13 @@ def main_menu_keyboard(uid: int):
             kb.row(telebot.types.KeyboardButton(BTN_A_TPL_APP, web_app=telebot.types.WebAppInfo(url=miniapp_url(uid, admin=True))))
         else:
             kb.row(BTN_A_TPL_ADD, BTN_A_TPL_DEL)
+        kb.row(BTN_LANGUAGE)
         return kb
     kb.row(BTN_CREATE, templates_button(uid))
     kb.row(BTN_BALANCE, BTN_INVITE)
     kb.row(BTN_PROMO, BTN_ZIP)
-    kb.row(BTN_NEWS, BTN_HELP)
+    kb.row(BTN_NEWS, BTN_LANGUAGE)
+    kb.row(BTN_HELP)
     return kb
 
 
@@ -4168,6 +4172,18 @@ if bot:
             return
         bot.reply_to(message, HELP_TEXT, parse_mode="HTML", reply_markup=main_menu_keyboard(uid))
 
+    @bot.message_handler(commands=["til", "lang"])
+    @bot.message_handler(func=lambda m: (m.text or "").strip() == BTN_LANGUAGE)
+    def btn_language(message):
+        if not is_private(message) or not guard(message):
+            return
+        cancel_wait(message.from_user.id)
+        bot.send_message(
+            message.chat.id,
+            "🌐 Taqdimot qaysi tilda tayyorlansin?",
+            reply_markup=lang_keyboard("lang:"),
+        )
+
     @bot.message_handler(func=lambda m: (m.text or "").strip() == BTN_CREATE)
     def btn_create(message):
         if not guard(message):
@@ -4656,12 +4672,6 @@ if bot:
                 bot.edit_message_text(f"✅ Taqdimot tili: {LANGS[code]}", chat_id, call.message.message_id)
             except Exception:
                 pass
-
-    @bot.message_handler(commands=["til", "lang"])
-    def cmd_lang(message):
-        if not is_private(message):
-            return
-        bot.send_message(message.chat.id, "🌐 Taqdimot qaysi tilda tayyorlansin?", reply_markup=lang_keyboard("lang:"))
 
     @bot.callback_query_handler(func=lambda c: (c.data or "").split(":")[0] in ("users", "blkd"))
     def cb_users_page(call):
