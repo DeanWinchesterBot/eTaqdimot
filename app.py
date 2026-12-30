@@ -51,6 +51,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
+BUILD_ID = "2026-12-26-r4"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 MINIAPP_VERSION = os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
     print("OGOHLANTIRISH: MINIAPP_URL https:// bilan boshlanishi kerak. Mini App o'chirildi.")
@@ -4957,6 +4958,15 @@ if bot:
         bot.send_message(message.chat.id, "📊 Statistika, analitika va foydalanuvchilar Mini App'da: pastdagi «📊 Statistika» tugmasini bosing.",
                          reply_markup=main_menu_keyboard(message.from_user.id))
 
+    @bot.message_handler(commands=["versiya", "version"])
+    def cmd_version(message):
+        if not is_admin_msg(message):
+            return
+        feats = [("🌐 Tillar", "LANGS" in globals()), ("🔄 Qayta yasash/✏️ Tahrir", "result_keyboard" in globals()),
+                 ("📊 Panel", "dash_data" in globals()), ("🎨 Qo'shimcha shablonlar", len(TEMPLATES) > 15)]
+        bot.send_message(message.chat.id, f"🧩 Versiya: {BUILD_ID}\nShablonlar: {len(TEMPLATES)} ta\nTillar: {len(LANGS)} ta\n"
+                         + "\n".join(f"{'✅' if ok else '❌'} {n}" for n, ok in feats))
+
     @bot.message_handler(commands=["blocked", "bloklaganlar"])
     def cmd_blocked(message):
         if not is_admin_msg(message):
@@ -6035,7 +6045,7 @@ def run_bot():
             start_api_server()
         except Exception as e:
             print("API ishga tushmadi:", safe_err(e, 100))
-    print("Telegram bot polling boshlandi...")
+    print(f"Telegram bot polling boshlandi... [versiya {BUILD_ID}]")
     while True:
         try:
             bot.infinity_polling(skip_pending=True, timeout=20, long_polling_timeout=20,
