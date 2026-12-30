@@ -1,0 +1,27 @@
+"""Integration smoke test using the real installed dependencies; no bot or AI network calls."""
+import os
+import sys
+import tempfile
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+with tempfile.TemporaryDirectory() as tmp:
+    os.environ.update(DB_PATH=str(Path(tmp)/'test.db'),
+        BOT_TOKEN='123456789:offline_testing_token_not_real', GEMINI_API_KEY='',
+        GROQ_API_KEY='',MISTRAL_API_KEY='',OPENROUTER_API_KEY='',ADMIN_IDS='17',
+        MINIAPP_URL='',API_URL='',USE_IMAGES='0',RESEARCH='0',USE_WIKI='0')
+    import start
+    import app
+    assert len(app.LANGS)==18 and len(app.TEMPLATES)>=15
+    assert app.bot is not None and callable(app.run_bot)
+    names=[item['function'].__name__ for item in app.bot.message_handlers]
+    assert 'handle_complaint_text' in names and 'handle_text' in names
+    assert names.index('handle_complaint_text') < names.index('handle_text')
+    assert app.register_user(10,'test')[0]
+    did=app.save_delivery(10,10,'test',3,'','','uz',[])
+    assert app.delivery_action_flags(did)==(True,True)
+    assert app.reserve_delivery_action(10,10,did,'edit')
+    assert not app.reserve_delivery_action(10,10,did,'edit')
+    assert app.delivery_action_flags(did)==(True,False)
+    app.bot.stop_bot()
+    app._db.close()
+print('PASS: real app startup, handler registration and SQLite without network')
