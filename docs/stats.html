@@ -2,6 +2,7 @@
 <html lang="uz">
 <head>
 <meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>eTaqdimot: boshqaruv paneli</title>
 <meta name="description" content="eTaqdimot Telegram boti uchun admin paneli: analitika, statistika va foydalanuvchilar ro'yxati.">
@@ -182,11 +183,32 @@
   var tg = window.Telegram && window.Telegram.WebApp;
   if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
   var $ = function (id) { return document.getElementById(id); };
-  var Q = new URLSearchParams(location.search);
+  var query = new URLSearchParams(location.search);
+  var Q = query;
   var dec = function (s) { return (s || "").split(",").filter(function (x) { return x !== ""; }).map(function (x) { return parseInt(x, 36) || 0; }); };
   var qi = function (k) { return parseInt(Q.get(k) || "0", 10) || 0; };
-  var API = (Q.get("api") || "").replace(/\/$/, "");
-  var live = false;
+  // Faqat shu loyiha backendiga Telegram imzosini yuboramiz.
+  // Server manzili ko'chsa, bu qiymatni va FadeHost API_URL ni birga yangilang.
+  var TRUSTED_API = "https://etaqdimot.fadehost.app";
+  var API = (query.get("api") || "").replace(/\/$/, "");
+  try {
+    if (API) {
+      var apiUrl = new URL(API);
+      if (apiUrl.protocol !== "https:" || apiUrl.username || apiUrl.password || apiUrl.search || apiUrl.hash) API = "";
+    }
+  } catch (e) { API = ""; }
+  if (API !== TRUSTED_API) API = "";
+  var live = false, connecting = false, connectionError = "";
+  function apiUnavailable() {
+    if (!API) return "API manzili sozlanmagan yoki ruxsat etilmagan. Admin bilan bog'laning.";
+    if (!tg || !tg.initData) return "Admin tasdig'i yo'q. Botdagi 📊 Statistika → 📊 Batafsil statistika orqali qayta oching.";
+    if (connecting) return "Jonli ma'lumotga ulanmoqda…";
+    return connectionError || "Jonli ma'lumot hali yuklanmagan. Yangilashni bosing.";
+  }
+  function errorMessage(e) {
+    if (e && (e.message === "403" || e.message === "401")) return "Admin tasdig'i rad etildi yoki muddati tugadi. Bot orqali qayta oching.";
+    return "API bilan aloqa uzildi. Yangilashni bosing.";
+  }
 
   /* ---------- ma'lumot: manzil (snapshot) yoki API ---------- */
   var D = { n: [], s: [], a: [] }, N = 0, endDate = new Date(), AP = [0, 0, 0];
@@ -206,12 +228,14 @@
     return { e: Q.get("e"), n: dec(Q.get("n")), s: dec(Q.get("s")), a: dec(Q.get("a")), ap: dec(Q.get("ap")),
              t: qi("t"), b: qi("b"), c: qi("c"), r: qi("r"), ts: qi("ts"), nt: qi("nt"), sd: qi("sd"), ad: qi("ad"), z: Q.get("z") || "", fb: dec(Q.get("fb")) };
   }
-  var snapUsers = (Q.get("u") || "").split("~").filter(Boolean).map(function (x) {
-    var f = x.split("."); return { id: +f[0], u: f[1] || "", c: +f[2] || 0, i: +f[3] || 0, d: f[4] || "" };
-  });
   function apiGet(path) {
-    return fetch(API + path, { headers: { "X-Init-Data": (tg && tg.initData) || "" }, cache: "no-store" })
-      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); });
+    if (!API || !tg || !tg.initData) return Promise.reject(new Error("API unavailable"));
+    var ctl = new AbortController();
+    var timeout = setTimeout(function () { ctl.abort(); }, 15000);
+    return fetch(API + path, { headers: { "X-Init-Data": tg.initData }, cache: "no-store",
+      redirect: "error", referrerPolicy: "no-referrer", credentials: "omit", signal: ctl.signal })
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .finally(function () { clearTimeout(timeout); });
   }
   applyDash(fromUrl());
   if (!N) { $("empty").hidden = false; return; }
@@ -342,7 +366,7 @@
   }
 
   /* ---------- Foydalanuvchilar ---------- */
-  var U = { items: [], total: 0, page: 0, blocked: 0, q: "", busy: false }, AVC = ["#2563eb", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#0ea5e9", "#ec4899", "#14b8a6"];
+  var U = { items: [], total: 0, page: 0, blocked: 0, q: "", busy: false, seq: 0 }, AVC = ["#2563eb", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#0ea5e9", "#ec4899", "#14b8a6"];
   function userRow(u) {
     var d = String(u.d || ""), ds = d.length === 8 ? d.slice(6) + "." + d.slice(4, 6) + "." + d.slice(0, 4) : d.split("-").reverse().join(".");
     var el = document.createElement("div"); el.className = "urow"; el.dataset.id = u.id;
@@ -369,25 +393,23 @@
     var box = $("ulist"); box.innerHTML = "";
     U.items.forEach(function (u) { box.appendChild(userRow(u)); });
     $("uCnt").textContent = U.items.length ? (live ? U.total + " ta topildi" : "") : "";
-    $("uSub").textContent = live ? (U.blocked ? "botni bloklaganlar" : "faol foydalanuvchilar") : "oxirgi qo'shilganlar";
+    $("uSub").textContent = live ? (U.blocked ? "botni bloklaganlar" : "faol foydalanuvchilar") : "faqat himoyalangan API orqali";
     $("more").hidden = !(live && U.items.length < U.total);
     var note = $("uNote");
-    if (!live) { note.hidden = false; note.textContent = U.blocked ? "Bloklaganlar ro'yxati va to'liq qidiruv uchun API sozlanishi kerak (API_URL)." : "Faqat oxirgi " + snapUsers.length + " ta ko'rsatilmoqda. To'liq ro'yxat va qidiruv uchun API sozlanishi kerak (API_URL)."; }
+    if (!live) { note.hidden = false; note.textContent = apiUnavailable() + " Bot chatida /users yoki /blocked ham mavjud."; }
     else if (!U.items.length) { note.hidden = false; note.textContent = "Hech narsa topilmadi."; }
     else note.hidden = true;
   }
   function loadUsers(reset) {
-    if (reset) { U.page = 0; U.items = []; }
-    if (!live) {   // snapshot: faqat oxirgi qo'shilganlar, mahalliy qidiruv
-      var q = U.q.toLowerCase().replace(/^@/, "");
-      U.items = U.blocked ? [] : snapUsers.filter(function (u) { return !q || u.u.toLowerCase().indexOf(q) !== -1 || String(u.id).indexOf(q) !== -1; });
-      U.total = U.items.length; paintUsers(); return;
-    }
-    if (U.busy) return; U.busy = true;
+    if (reset) { U.page = 0; U.items = []; U.total = 0; U.busy = false; U.seq++; paintUsers(); }
+    if (!live) { U.items = []; U.total = 0; paintUsers(); return; }
+    if (U.busy) return;
+    U.busy = true;
+    var seq = U.seq;
     apiGet("/api/users?page=" + U.page + "&size=20&blocked=" + U.blocked + "&q=" + encodeURIComponent(U.q))
-      .then(function (r) { U.total = r.total; U.items = U.items.concat(r.items); U.page++; paintUsers(); })
-      .catch(function () { toast("Ulanishda xato"); })
-      .then(function () { U.busy = false; });
+      .then(function (r) { if (seq !== U.seq || !live) return; U.total = r.total; U.items = U.items.concat(r.items); U.page++; paintUsers(); })
+      .catch(function (e) { if (seq === U.seq) toast(errorMessage(e)); })
+      .finally(function () { if (seq === U.seq) U.busy = false; });
   }
   var qt = null;
   $("q").addEventListener("input", function () { clearTimeout(qt); qt = setTimeout(function () { U.q = $("q").value.trim(); loadUsers(true); }, 280); });
@@ -400,7 +422,7 @@
 
   /* ---------- umumiy ---------- */
   /* ---------- kartalarning ichi ---------- */
-  var SH = { kind: "", page: 0, total: 0, busy: false };
+  var SH = { kind: "", page: 0, total: 0, busy: false, seq: 0 };
   var SH_TITLES = { slides_today: "Bugungi slaydlar", active_today: "Bugun faol foydalanuvchilar", slides_all: "So'nggi taqdimotlar", feedback: "Foydalanuvchilar bahosi" };
   function shRow(it) {
     var r = document.createElement("div"); r.className = "drow";
@@ -414,18 +436,20 @@
     return r;
   }
   function shLoad(reset) {
+    if (reset) { SH.page = 0; SH.busy = false; SH.seq++; $("shList").innerHTML = ""; }
     if (SH.busy) return;
-    if (reset) { SH.page = 0; $("shList").innerHTML = ""; }
     SH.busy = true;
+    var seq = SH.seq;
     apiGet("/api/detail?kind=" + SH.kind + "&page=" + SH.page + "&size=20").then(function (r) {
+      if (seq !== SH.seq || !live) return;
       SH.total = r.total; SH.page++;
       r.items.forEach(function (it) { $("shList").appendChild(shRow(it)); });
       var shown = $("shList").children.length;
       $("shMore").hidden = shown >= SH.total;
       $("shNote").hidden = shown > 0; $("shNote").textContent = "Hozircha ma'lumot yo'q.";
       $("shTitle").textContent = SH_TITLES[SH.kind] + " (" + SH.total + ")";
-    }).catch(function () { $("shNote").hidden = false; $("shNote").textContent = "Ulanishda xato. Keyinroq urinib ko'ring."; })
-      .then(function () { SH.busy = false; });
+    }).catch(function (e) { if (seq === SH.seq) { $("shNote").hidden = false; $("shNote").textContent = errorMessage(e); } })
+      .finally(function () { if (seq === SH.seq) SH.busy = false; });
   }
   function openDetail(kind) {
     if (kind === "users" || kind === "blocked") {
@@ -433,11 +457,11 @@
       var b = document.querySelector('#uTabs button[data-b="' + (kind === "blocked" ? 1 : 0) + '"]'); if (b) b.click();
       return;
     }
-    if (!live) { toast("Batafsil ko'rish uchun API sozlanishi kerak"); return; }
+    if (!live) { toast(apiUnavailable()); return; }
     SH.kind = kind; $("shTitle").textContent = SH_TITLES[kind]; $("shList").innerHTML = ""; $("shMore").hidden = true; $("shNote").hidden = true;
     $("sheet").hidden = false; document.body.style.overflow = "hidden"; shLoad(true); haptic();
   }
-  function closeSheet() { $("sheet").hidden = true; document.body.style.overflow = ""; }
+  function closeSheet() { SH.seq++; SH.busy = false; $("sheet").hidden = true; document.body.style.overflow = ""; }
   $("shX").addEventListener("click", closeSheet);
   $("sheet").addEventListener("click", function (e) { if (e.target === $("sheet")) closeSheet(); });
   $("shMore").addEventListener("click", function () { shLoad(false); });
@@ -451,12 +475,12 @@
   }
   function renderFoot() {
     $("foot").textContent = live ? "Ma'lumot har 30 soniyada yangilanadi" + (Z ? " (oxirgi: " + Z.slice(0, 2) + ":" + Z.slice(2) + ")" : "") + "."
-                                 : "Ma'lumot botdan olingan paytda" + (Z ? " (" + Z.slice(0, 2) + ":" + Z.slice(2) + ")" : "") + ".";
+                                 : apiUnavailable() + (Z ? " Oxirgi nusxa: " + Z.slice(0, 2) + ":" + Z.slice(2) + "." : "");
     var btn = $("refresh");
-    if (live || (tg && tg.sendData)) {
-      btn.hidden = false;
-      btn.onclick = live ? function () { refreshLive(true); } : function () { tg.sendData(JSON.stringify({ a: "an" })); };
-    }
+    btn.hidden = false;
+    btn.disabled = connecting;
+    btn.textContent = connecting ? "⏳ Ulanmoqda…" : "🔄 Yangilash";
+    btn.onclick = function () { if (API && tg && tg.initData) refreshLive(true); else toast(apiUnavailable()); };
   }
   function showPage(p) {
     page = p;
@@ -480,22 +504,34 @@
   window.addEventListener("resize", function () { clearTimeout(rt); rt = setTimeout(redrawAll, 120); });
 
   function refreshLive(manual) {
+    if (connecting) return;
+    connecting = true; renderFoot();
+    if (!live) paintUsers();
     return apiGet("/api/dash").then(function (o) {
-      applyDash(o); setLive(true);
-      if (page === "pgA") { renderStats(); renderTitle(); drawMain(); }
-      renderFoot(); if (manual) { toast("Yangilandi"); }
-    }).catch(function () { if (manual) toast("Yangilab bo'lmadi"); });
+      var wasLive = live;
+      applyDash(o);
+      if (!N) throw new Error("empty response");
+      days = Math.min(N, days || 28);
+      document.querySelectorAll("#periods button").forEach(function (b) { b.hidden = +b.dataset.d > N; });
+      connectionError = ""; setLive(true);
+      if (page === "pgA") { renderStats(); renderAnalytics(); }
+      if (!wasLive || manual) loadUsers(true);
+      if (manual) toast("Yangilandi");
+    }).catch(function (e) {
+      connectionError = errorMessage(e); setLive(false);
+      U.seq++; U.busy = false; U.items = []; U.total = 0; U.page = 0; paintUsers(); closeSheet();
+      if (manual) toast(connectionError);
+    }).finally(function () { connecting = false; renderFoot(); if (!live) paintUsers(); });
   }
 
   $("app").hidden = false;
-  document.querySelectorAll("#periods button").forEach(function (b) { b.hidden = +b.dataset.d > N && +b.dataset.d !== 7; });
+  document.querySelectorAll("#periods button").forEach(function (b) { b.hidden = +b.dataset.d > N; });
   setLive(false); renderStats(); renderAnalytics(); loadUsers(true); renderFoot();
-  if (API && tg && tg.initData) {   // API bor bo'lsa: jonli rejim
-    apiGet("/api/dash").then(function (o) {
-      applyDash(o); setLive(true); renderStats(); renderAnalytics(); loadUsers(true); renderFoot();
-      setInterval(function () { if (!document.hidden) refreshLive(false); }, 30000);
-    }).catch(function () { /* snapshot bilan davom etadi */ });
+  if (API && tg && tg.initData) {
+    refreshLive(false);
+    setInterval(function () { if (!document.hidden) refreshLive(false); }, 30000);
   }
+
 })();
 </script>
 </body>
