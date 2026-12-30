@@ -32,6 +32,31 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(deck.slides)==2
     rendered=" ".join(shape.text for shape in deck.slides[1].shapes if shape.has_text_frame)
     assert rendered.count(point.split(": ",1)[1])==3
+    # First-time ordinary users: default language and credit through a real PPTX job.
+    from types import SimpleNamespace as N
+    sent, statuses, deleted = [], [], []
+    app.bot.send_message = lambda chat,text,**kw: N(message_id=123)
+    app.bot.edit_message_text = lambda text,chat,mid,**kw: statuses.append((chat,mid,text))
+    app.bot.delete_message = lambda *a,**kw: deleted.append(a)
+    app.bot.send_document = lambda chat,f,**kw: sent.append((chat,f.read(),kw))
+    app.slide_pool = N(submit=lambda fn,*args: fn(*args))
+    app.TEMPLATES[:] = app.BUILTIN_TEMPLATES
+    app.generate_slide_data = lambda *a,**kw: slides
+    assert app.register_user(101,"first")[0]
+    assert app.get_lang(101) == "auto"
+    assert app.get_credits(101) == app.FREE_START
+    assert app.start_slide_generation(101,101,"Logistika sohasi bilimlari",2,lang=app.get_lang(101))
+    assert sent[0][0] == 101 and sent[0][1].startswith(b"PK")
+    assert app.get_credits(101) == app.FREE_START - 1
+    assert statuses[-1][2].startswith("✅") and not deleted
+    assert not app.active_users and app.jobs_waiting == app.jobs_running == 0
+    assert app.register_user(102,"second")[0]
+    def fake_failure(*a,**kw): raise RuntimeError("mock provider outage")
+    app.generate_slide_data = fake_failure
+    assert app.start_slide_generation(102,102,"Logistika sohasi bilimlari",2,lang=app.get_lang(102))
+    assert app.get_credits(102) == app.FREE_START
+    assert statuses[-1][2].startswith("❌") and not deleted and len(sent)==1
+    assert not app.active_users and app.jobs_waiting == app.jobs_running == 0
     app.bot.stop_bot()
     app._db.close()
 print('PASS: real app startup, handler registration and SQLite without network')

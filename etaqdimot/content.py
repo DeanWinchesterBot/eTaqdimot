@@ -58,3 +58,27 @@ def preserve_depth(original, proofread):
         after = sum(_depth(explanation(p)) for p in new["points"])
         result.append(new if after >= before * .9 and not content_issues([{}, new]) else old)
     return result if not content_issues(result) else original
+
+
+def require_complete(slides, count):
+    """Never deliver missing pages, missing headings or empty substantive pages."""
+    if len(slides) != count:
+        raise ValueError("AI requested slide count mismatch")
+    if any(not s.get("title", "").strip() for s in slides):
+        raise ValueError("AI slide title missing")
+    if any(not any(explanation(p).strip() for p in s.get("points", [])) for s in slides[1:]):
+        raise ValueError("AI slide content missing")
+    return slides
+
+
+def quality_score(slides):
+    """Prefer more pages meeting the detail rule, then substantive depth."""
+    return (-(len(content_issues(slides))),
+            sum(min(100, sum(_depth(explanation(p)) for p in s.get("points", []))) for s in slides[1:]))
+
+
+def revision_hint(slides):
+    issues = content_issues(slides)
+    if not issues:
+        return ""
+    return "\nQUALITY RETRY: Expand the explanations on slides " + ", ".join(map(str, issues)) + ". Return all requested slides, not just those pages. Keep all headings specific and explain the concepts with complete sentences."

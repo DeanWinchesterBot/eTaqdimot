@@ -91,3 +91,27 @@ result=ns["_generate_slide_data"]("Japanese management",2,lang="en")
 assert result[1]["points"]==points and len(prompts)==2
 assert "ONE specific subtopic" in prompts[0]
 print("PASS: actual generation retries thin AI output before delivery")
+# If all attempts are complete but short, send the best valid deck rather than fail.
+answers=iter([[title,thin],[title,thin]])
+prompts.clear()
+result=ns["_generate_slide_data"]("Logistika sohasi bilimlari",2,lang="auto")
+assert result[1]["points"]==thin["points"] and len(prompts)==2
+assert "QUALITY RETRY" in prompts[1]
+assert content.require_complete(result,2)==result
+for bad in [[title], [title,{"title":"Missing", "points":[]}]]:
+    try:
+        content.require_complete(bad,2)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("incomplete deck permitted")
+# When the second provider and first provider both fail to improve, recover complete deck.
+answers=iter([[title,thin],[title,thin]])
+ns["fallback_providers"]=lambda:[("mock","https://example.invalid","fake","mock")]
+def fallback(*args, **kwargs):
+    kwargs["remember"]([title,good])
+    return [title,good]
+ns["fallback_slides"]=fallback
+result=ns["_generate_slide_data"]("Logistika sohasi bilimlari",2,lang="auto")
+assert result[1]["points"]==good["points"]
+print("PASS: complete short deck recovery, bounded retries, missing-page rejection and secondary-provider quality")

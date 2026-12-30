@@ -8,13 +8,16 @@ import time
 import tempfile
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
+import sys
+sys.path.insert(0,str(root))
+from etaqdimot import backup as backup_core
 tree=ast.parse((root/'app.py').read_text())
 nodes={n.name:n for n in tree.body if isinstance(n,ast.FunctionDef)}
 with tempfile.TemporaryDirectory() as tmp:
     db=sqlite3.connect(':memory:')
     db.execute('CREATE TABLE users(id INTEGER PRIMARY KEY, credits INTEGER)')
     db.execute('INSERT INTO users VALUES(17,4)')
-    ns=dict(_db=db,db_lock=threading.Lock(),sqlite3=sqlite3,time=time,hashlib=hashlib,os=os,
+    ns=dict(backup_core=backup_core,_db=db,db_lock=threading.Lock(),sqlite3=sqlite3,time=time,hashlib=hashlib,os=os,
         MB=1024*1024,BACKUP_PASSWORD='local-test-passphrase',_ENC_MAGIC=b'ETQ1',BACKUP_HOUR=3)
     names=['_backup_guard','make_db_snapshot','backup_due','_enc_key','encrypt_backup_file','decrypt_backup_bytes']
     exec(compile(ast.Module(body=[nodes[n] for n in names],type_ignores=[]),'<backup tests>','exec'),ns)

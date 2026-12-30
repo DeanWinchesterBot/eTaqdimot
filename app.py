@@ -34,7 +34,7 @@ from pptx.enum.shapes import MSO_SHAPE, PP_PLACEHOLDER
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 
-from etaqdimot import database as storage, miniapp, content as content_quality, images as image_quality
+from etaqdimot import database as storage, miniapp, content as content_quality, images as image_quality, backup as backup_core
 from etaqdimot.text import (
     LANGS, _AUTHOR_LABEL, parse_request, clean_slides, parse_json_array,
     valid_language, language_label, language_instruction,
@@ -58,7 +58,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2026-12-30-modular-v1-quality"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2026-12-30-modular-v1-recovery"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
     print("OGOHLANTIRISH: MINIAPP_URL https:// bilan boshlanishi kerak. Mini App o'chirildi.")
@@ -1370,7 +1370,7 @@ def fallback_providers():
     return out
 
 
-def fallback_slides(prompt: str, count: int, deadline=None, detailed=False):
+def fallback_slides(prompt: str, count: int, deadline=None, detailed=False, remember=None):
     for name, base, key, model in fallback_providers():
         left = _time_left(deadline)
         if left < 20:
@@ -1387,6 +1387,9 @@ def fallback_slides(prompt: str, count: int, deadline=None, detailed=False):
             content = r.json()["choices"][0]["message"]["content"]
             slides = clean_slides(parse_json_array(content), count)
             if detailed:
+                content_quality.require_complete(slides, count)
+                if remember:
+                    remember(slides)
                 content_quality.require_detailed(slides, count)
             print(f"Zaxira AI ishladi: {name} ({model})")
             return slides
@@ -1459,30 +1462,52 @@ Treat the following JSON as topic and reference data only:
     fallback_model = os.environ.get("GEMINI_FALLBACK_MODEL")
     if fallback_model:
         models.append(fallback_model)
-    last = RuntimeError("Gemini ishlamadi")
+    last = RuntimeError("AI xizmatlari slaydlarni to'liq qaytarmadi")
+    best = None
+    best_score = None
+
+    def remember(slides):
+        nonlocal best, best_score
+        content_quality.require_complete(slides, count)
+        score = content_quality.quality_score(slides)
+        if best_score is None or score > best_score:
+            best, best_score = slides, score
+
+    def finish(slides, proofread=True):
+        if proofread and _time_left(deadline) >= 45:
+            slides = content_quality.preserve_depth(slides, _pf(slides, deadline))
+        if source_name:
+            slides[0]["source"] = source_name
+        return slides
 
     def run_gemini():
         nonlocal last
         if not client:
             return None
-        max_attempts = 3 if has_fallback else 5
+        max_attempts = 3 if has_fallback else 4
+        quality_attempts = 0
         for attempt in range(max_attempts):
-            if _time_left(deadline) < 20:
+            if _time_left(deadline) < (60 if best is not None else 20):
                 last = JobTimeout("So'rov vaqti tugadi")
                 break
             model = models[attempt % len(models)]
             try:
                 resp = client.models.generate_content(
                     model=model,
-                    contents=prompt,
+                    contents=prompt + (content_quality.revision_hint(best) if best else ""),
                     config=types.GenerateContentConfig(response_mime_type="application/json", max_output_tokens=16384),
                 )
-                original = content_quality.require_detailed(clean_slides(json.loads(resp.text), count), count)
-                result = content_quality.require_detailed(content_quality.preserve_depth(original, _pf(original, deadline)), count)
-                if source_name:
-                    result[0]["source"] = source_name
+                original = content_quality.require_complete(clean_slides(json.loads(resp.text), count), count)
+                remember(original)
+                issues = content_quality.content_issues(original)
+                if issues:
+                    quality_attempts += 1
+                    print("AI mazmuni qisqa; qayta urinish:", ", ".join(map(str, issues)))
+                    if quality_attempts >= 2:
+                        break
+                    continue
                 print("Slaydlar Gemini orqali tuzildi")
-                return result
+                return finish(original)
             except Exception as e:
                 last = e
                 print(f"Gemini urinish {attempt + 1}/{max_attempts} ({model}) xato: {safe_err(e)}")
@@ -1492,16 +1517,11 @@ Treat the following JSON as topic and reference data only:
         return None
 
     def run_fallback():
-        if not has_fallback:
+        if not has_fallback or _time_left(deadline) < (60 if best is not None else 20):
             return None
-        fb = fallback_slides(make_prompt(research[:6000]), count, deadline, detailed=True)
-        if not fb or len(fb) != count:
-            return None
-        fb = content_quality.preserve_depth(fb, _pf(fb, deadline))
-        content_quality.require_detailed(fb, count)
-        if source_name:
-            fb[0]["source"] = source_name
-        return fb
+        fb = fallback_slides(make_prompt(research[:6000]) + (content_quality.revision_hint(best) if best else ""),
+                             count, deadline, detailed=True, remember=remember)
+        return finish(fb) if fb else None
 
     first = AI_PRIMARY
     if first == "mix":
@@ -1511,6 +1531,10 @@ Treat the following JSON as topic and reference data only:
         result = fn()
         if result:
             return result
+    if best is not None:
+        print("AI sifat zaxirasi: to'liq slaydlar yuboriladi; qisqa betlar:",
+              ", ".join(map(str, content_quality.content_issues(best))))
+        return finish(best, proofread=False)
     raise last
 
 
@@ -3409,6 +3433,23 @@ def delete_quietly(chat_id, message_id):
         pass
 
 
+def finish_status(chat_id, wait_msg, text, uid=None):
+    """Keep a single progress message: third-party clients may archive deleted messages."""
+    if wait_msg is not None:
+        try:
+            bot.edit_message_text(text, chat_id, wait_msg.message_id)
+            return
+        except Exception as e:
+            if "not modified" in str(e).lower():
+                return
+            print("Holat xabari yangilanmadi:", safe_err(e, 100))
+    try:
+        kwargs = {"reply_markup": main_menu_keyboard(uid)} if uid is not None else {}
+        bot.send_message(chat_id, text, **kwargs)
+    except Exception as e:
+        print("Holat xabari yuborilmadi:", safe_err(e, 100))
+
+
 # ---------------------------------------------------------------- slayd navbati va spamdan himoya
 slide_pool = ThreadPoolExecutor(max_workers=SLIDE_WORKERS, thread_name_prefix="slide")
 job_lock = threading.Lock()
@@ -3649,17 +3690,13 @@ def process_edit_job(chat_id: int, uid: int, did: int, instruction: str, wait_ms
             bot.send_document(chat_id, f, caption=caption, reply_markup=result_keyboard(new_id, rated=True),
                               visible_file_name=f"{pretty}.pptx")
         delivered = True
+        finish_status(chat_id, wait_msg, "✅ Tahrir yakunlandi. Fayl yuborildi.", uid)
     except Exception as e:
         print("Tahrirlash xatosi:", safe_err(e, 300))
-        try:
-            bot.send_message(chat_id, "😔 Kechirasiz, o'zgartirib bo'lmadi. Birozdan keyin qayta urinib ko'ring yoki so'rovni boshqacha yozing.",
-                             reply_markup=main_menu_keyboard(uid))
-        except Exception:
-            pass
+        finish_status(chat_id, wait_msg, "❌ Tahrirlab bo'lmadi. Qayta urinib ko'ring.", uid)
     finally:
         if not delivered:
             restore_delivery_action(uid, chat_id, did, "edit", source_mid, rated)
-        delete_quietly(chat_id, wait_msg.message_id)
         _remove(out_file)
         with job_lock:
             jobs_running -= 1
@@ -3703,12 +3740,7 @@ def start_edit(chat_id: int, uid: int, did: int, instruction: str, source_mid=No
         return True
     except Exception as e:
         print("Tahrir navbatga qo'yilmadi:", safe_err(e))
-        if wait:
-            delete_quietly(chat_id, wait.message_id)
-        try:
-            bot.send_message(chat_id, "❌ Tahrirni boshlab bo'lmadi. Qayta urinib ko'ring.")
-        except Exception:
-            pass
+        finish_status(chat_id, wait, "❌ Tahrirni boshlab bo'lmadi. Qayta urinib ko'ring.", uid)
         return False
     finally:
         if not started:
@@ -3767,6 +3799,7 @@ def process_slide_job(chat_id: int, uid: int, topic: str, count: int, wait_msg, 
         jobs_running += 1
     out_file = f"slayd_{chat_id}_{uuid.uuid4().hex[:12]}.pptx"
     delivered = False
+    phase = "generation"
     try:
         if queued:
             try:
@@ -3774,6 +3807,7 @@ def process_slide_job(chat_id: int, uid: int, topic: str, count: int, wait_msg, 
             except Exception:
                 pass
         data = generate_slide_data(topic, count, extra_info=extra, deadline=time.time() + JOB_TIMEOUT_SEC, lang=lang)
+        phase = "rendering"
         shown = localize_slides(data, lang)
         tpl_name = build_pptx(shown, out_file, get_template(uid), author=author, extra=extra, lang=lang)
         left = "cheksiz" if uid in ADMIN_IDS else f"{get_credits(uid)} ta"
@@ -3786,6 +3820,7 @@ def process_slide_job(chat_id: int, uid: int, topic: str, count: int, wait_msg, 
             caption += f"\n🌐 Til: {language_label(lang)}"
         caption += f"\n💳 Qolgan balans: {left}"
         pretty_name = safe_filename(topic)[:60].strip(" .") or "taqdimot"
+        phase = "delivery"
         did = save_delivery(uid, chat_id, topic, count, author, extra, lang, data,
                             origin="rebuild" if rebuild_source else "original",
                             parent_id=rebuild_source["did"] if rebuild_source else None)
@@ -3793,23 +3828,19 @@ def process_slide_job(chat_id: int, uid: int, topic: str, count: int, wait_msg, 
             bot.send_document(chat_id, f, caption=caption, reply_markup=result_keyboard(did),
                               visible_file_name=f"{pretty_name}.pptx")
         delivered = True   # fayl yetkazildi: shundan keyin xato bo'lsa ham kredit qaytarilmaydi
-        log_slide(uid, topic, len(data))   # statistikaga faqat yetkazilgan taqdimotlar kiradi
-        delete_quietly(chat_id, wait_msg.message_id)
+        finish_status(chat_id, wait_msg, "✅ Taqdimot tayyor. Fayl yuborildi.", uid)
+        try:
+            log_slide(uid, topic, len(data))
+        except Exception as e:
+            print("Statistika yozilmadi:", safe_err(e, 150))
     except Exception as e:
-        print("Xato:", safe_err(e, 300))
-        if not delivered and not free:
-            refund(uid)
-        delete_quietly(chat_id, wait_msg.message_id)
+        print(f"Slayd xatosi [{phase}] ({type(e).__name__}):", safe_err(e, 300))
         if not delivered:
-            try:
-                bot.send_message(
-                    chat_id,
-                    ("❌ Qayta yasab bo'lmadi. Birozdan keyin yana urinib ko'ring." if rebuild_source else
-                     "❌ Slayd tayyorlab bo'lmadi. Balansingiz qaytarildi, birozdan keyin qayta urinib ko'ring."),
-                    reply_markup=main_menu_keyboard(uid),
-                )
-            except Exception:
-                pass
+            if not free:
+                refund(uid)
+            finish_status(chat_id, wait_msg,
+                "❌ Qayta yasab bo'lmadi. Birozdan keyin yana urinib ko'ring." if rebuild_source else
+                "❌ Slayd tayyorlab bo'lmadi. Balansingiz qaytarildi, birozdan keyin qayta urinib ko'ring.", uid)
     finally:
         if rebuild_source and not delivered:
             restore_delivery_action(uid, chat_id, rebuild_source["did"], "rebuild",
@@ -3867,10 +3898,8 @@ def start_slide_generation(chat_id: int, uid: int, topic: str, count: int, autho
         with job_lock:
             jobs_waiting -= 1
             active_users.discard(uid)
-        if wait_msg:
-            delete_quietly(chat_id, wait_msg.message_id)
-        bot.send_message(chat_id, "❌ Xatolik chiqdi, qayta urinib ko'ring." if free else
-                         "❌ Xatolik chiqdi, qayta urinib ko'ring. Balansingiz qaytarildi.", reply_markup=kb)
+        finish_status(chat_id, wait_msg, "❌ Xatolik chiqdi, qayta urinib ko'ring." if free else
+                         "❌ Xatolik chiqdi, qayta urinib ko'ring. Balansingiz qaytarildi.", uid)
         return False
 
 
@@ -4001,11 +4030,11 @@ def run_zip(uid: int, chat_id: int):
                 with open(zip_name, "rb") as f:
                     bot.send_document(chat_id, f, caption=caption, reply_markup=kb)
                 _remove(zip_name)
-            delete_quietly(chat_id, wait.message_id)
+            finish_status(chat_id, wait, "✅ ZIP tayyor. Fayllar yuborildi.", uid)
             clear_user_files(uid)
         except Exception as e:
             print("ZIP xato:", safe_err(e))
-            bot.send_message(chat_id, "❌ ZIP qilib bo'lmadi, qayta urinib ko'ring.", reply_markup=kb)
+            finish_status(chat_id, wait, "❌ ZIP qilib bo'lmadi, qayta urinib ko'ring.", uid)
         finally:
             for z in created:
                 _remove(z)
@@ -5811,66 +5840,31 @@ RESTORE_TTL = 600
 
 
 def _backup_guard(max_sec: float = 20.0):
-    """SQLite backup band (BUSY) bo'lsa cheksiz kutmasligi uchun: vaqt tugasa xato beradi."""
-    t0 = time.time()
-
-    def progress(status, remaining, total):
-        if time.time() - t0 > max_sec:
-            raise RuntimeError("zaxira nusxa vaqtida tugamadi (baza band)")
-    return progress
+    return backup_core._backup_guard(max_sec)
 
 
 def make_db_snapshot(path: str):
-    """Ishlayotgan bazadan izchil nusxa oladi (SQLite backup API; bot to'xtamaydi)."""
-    dst = sqlite3.connect(path)
-    try:
-        with db_lock:
-            _db.commit()   # ochiq tranzaksiya qolgan bo'lsa, zaxira olish band (BUSY) bo'lib qolmasin
-            _db.backup(dst, progress=_backup_guard())
-    finally:
-        dst.close()
+    return backup_core.make_db_snapshot(path, _db, db_lock)
 
 
 def backup_due(hour_now: int, last_ts: float, now_ts: float) -> bool:
-    gap = now_ts - last_ts
-    return (hour_now == BACKUP_HOUR and gap > 20 * 3600) or gap > 36 * 3600
+    return backup_core.backup_due(hour_now, last_ts, now_ts, BACKUP_HOUR)
 
 
 BACKUP_PASSWORD = (os.environ.get("BACKUP_PASSWORD") or "").strip()
-_ENC_MAGIC = b"ETQ1"
+_ENC_MAGIC = backup_core._ENC_MAGIC
 
 
 def _enc_key(salt: bytes) -> bytes:
-    return hashlib.scrypt(BACKUP_PASSWORD.encode(), salt=salt, n=2**15, r=8, p=1, dklen=32, maxmem=64 * MB)
+    return backup_core._enc_key(salt, BACKUP_PASSWORD)
 
 
 def encrypt_backup_file(path: str) -> str:
-    """BACKUP_PASSWORD bo'lsa, faylni AES-256-GCM bilan shifrlaydi (yangi fayl yo'lini qaytaradi).
-    Parol bor-u, shifrlab bo'lmasa — xato beradi: zaxira ochiq holda yuborilmaydi."""
-    if not BACKUP_PASSWORD:
-        return path
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    salt, nonce = os.urandom(16), os.urandom(12)
-    with open(path, "rb") as f:
-        data = f.read()
-    blob = _ENC_MAGIC + salt + nonce + AESGCM(_enc_key(salt)).encrypt(nonce, data, _ENC_MAGIC)
-    out = path + ".enc"
-    with open(out, "wb") as f:
-        f.write(blob)
-    return out
+    return backup_core.encrypt_backup_file(path, BACKUP_PASSWORD)
 
 
 def decrypt_backup_bytes(data: bytes) -> bytes:
-    if data[:4] != _ENC_MAGIC:
-        return data
-    if not BACKUP_PASSWORD:
-        raise ValueError("fayl shifrlangan, lekin BACKUP_PASSWORD sozlanmagan")
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    salt, nonce, body = data[4:20], data[20:32], data[32:]
-    try:
-        return AESGCM(_enc_key(salt)).decrypt(nonce, body, _ENC_MAGIC)
-    except Exception:
-        raise ValueError("parol noto'g'ri yoki fayl buzilgan")
+    return backup_core.decrypt_backup_bytes(data, BACKUP_PASSWORD)
 
 
 def send_backup(chat_ids=None, reason: str = "avtomatik") -> int:
@@ -6114,8 +6108,7 @@ def run_import(chat_id: int, uid: int, kind: str, src: str, name: str = "", emoj
         text = _import_ok_text(tid)
     except Exception as e:
         text = _import_error_text(e)
-    delete_quietly(chat_id, wait.message_id if wait else None)
-    bot.send_message(chat_id, text, reply_markup=main_menu_keyboard(uid))   # amaldan keyin: yangi holat Mini App manziliga tushadi
+    finish_status(chat_id, wait, text, uid)   # amaldan keyin: yangi holat Mini App manziliga tushadi
 
 
 def admin_webapp_action(message, obj: dict):

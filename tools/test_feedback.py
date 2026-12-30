@@ -25,6 +25,7 @@ class KB:
     def add(self,*args): self.buttons += list(args)
 class Bot:
     def __init__(self): self.sent=[]; self.edits={}; self.acks=[]; self.fail=False
+    def edit_message_text(self,text,chat,mid,reply_markup=None): self.edits[chat,mid]=(text,reply_markup)
     def edit_message_caption(self,caption,chat,mid,reply_markup=None): self.edits[chat,mid]=(caption,reply_markup)
     def edit_message_reply_markup(self,chat,mid,reply_markup=None): self.edits[chat,mid]=('',reply_markup)
     def send_message(self,chat,text,**kwargs):
@@ -47,7 +48,7 @@ ns=dict(storage=storage,sqlite3=sqlite3,_db=db, db_lock=threading.Lock(),threadi
 names=['ensure_schema','FB_REASONS','FB_ASK','FB_TEXT_ASK','FB_TEXT_MAX','_FB_FIELDS','_FB_SELECT','_feedback_locks',
     'feedback_lock','_feedback_record','get_feedback','feedback_waiting','feedback_open_for_delivery','create_feedback','set_feedback_state',
     'feedback_keyboard','show_feedback_state','close_feedback','cancel_feedback','expire_feedback','notify_complaint','FB_REPLY',
-    '_ACTION_COLUMN','save_delivery','get_delivery','delivery_action_flags','delivery_action_allowed','reserve_delivery_action','release_delivery_action','source_already_rated','refresh_delivery_actions','restore_delivery_action','result_keyboard','is_private','ack','handle_complaint_text','cb_feedback','detail_query','dash_feedback','start_edit']
+    '_ACTION_COLUMN','save_delivery','get_delivery','delivery_action_flags','delivery_action_allowed','reserve_delivery_action','release_delivery_action','source_already_rated','refresh_delivery_actions','restore_delivery_action','result_keyboard','is_private','ack','handle_complaint_text','cb_feedback','detail_query','dash_feedback','finish_status','start_edit']
 exec(compile(ast.Module(body=[nodes[n] for n in names],type_ignores=[]),'<audit>','exec'),ns)
 ns['ensure_schema'](); ns['ensure_schema']()
 assert db.execute("SELECT reason,state FROM feedback WHERE uid=12").fetchone()==('design','done')
