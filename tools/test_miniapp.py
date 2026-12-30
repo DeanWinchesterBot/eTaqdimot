@@ -9,6 +9,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from etaqdimot import miniapp
 from types import SimpleNamespace as N
 
 tree = ast.parse((Path(__file__).resolve().parents[1] / "app.py").read_text())
@@ -28,7 +31,7 @@ def button(text, **kwargs): return N(text=text, **kwargs)
 def dash():
     return dict(e="20261230", n=[1]*90, s=[2]*90, a=[1]*90, ap=[1,2,3],
                 t=5,b=1,c=8,r=2,ts=8,nt=1,sd=1,ad=1,z="0900",fb=[0]*7)
-ns = dict(urllib=urllib, hashlib=hashlib, hmac=hmac, json=json, threading=threading,
+ns = dict(miniapp=miniapp,urllib=urllib, hashlib=hashlib, hmac=hmac, json=json, threading=threading,
           time=time, BOT_TOKEN="fake-token-only-for-tests", ADMIN_IDS={17},
           API_PORT=0, API_URL="https://etaqdimot.fadehost.app",
           MINIAPP_URL="https://deanwinchesterbot.github.io/eTaqdimot/",

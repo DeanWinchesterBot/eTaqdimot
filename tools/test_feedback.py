@@ -1,5 +1,8 @@
 import ast, sqlite3, threading, json, time
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from etaqdimot import database as storage
 from types import SimpleNamespace as N
 tree=ast.parse((Path(__file__).resolve().parents[1] / 'app.py').read_text())
 nodes={}
@@ -34,7 +37,7 @@ db=sqlite3.connect(':memory:',check_same_thread=False)
 db.execute('CREATE TABLE feedback (id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, rating INTEGER, reason TEXT, created_at TEXT)')
 db.execute("INSERT INTO feedback(uid,rating,reason,created_at) VALUES (12,0,'design',datetime('now'))")
 db.commit()
-ns=dict(sqlite3=sqlite3,_db=db, db_lock=threading.Lock(),threading=threading,json=json,time=time,bot=b,ADMIN_IDS={999},
+ns=dict(storage=storage,sqlite3=sqlite3,_db=db, db_lock=threading.Lock(),threading=threading,json=json,time=time,bot=b,ADMIN_IDS={999},
     telebot=N(types=N(InlineKeyboardButton=Button, InlineKeyboardMarkup=KB)), safe_err=lambda e,*a:str(e),
     is_banned=lambda uid:False, cb_flood_ok=lambda uid:True,guard=lambda m:True,
     main_menu_keyboard=lambda uid:"MAIN",cancel_wait=lambda uid:None,edit_pending={},

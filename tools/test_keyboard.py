@@ -1,5 +1,8 @@
 import ast, time, threading
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from etaqdimot.text import LANGS, valid_language, language_label
 from types import SimpleNamespace
 src=ast.parse((Path(__file__).resolve().parents[1] / 'app.py').read_text())
 nodes={}
@@ -23,14 +26,14 @@ class Bot:
 bot=Bot()
 settings={}
 refreshed=[]
-ns=dict(bot=bot,telebot=SimpleNamespace(types=SimpleNamespace(ReplyKeyboardMarkup=KB)),
+ns=dict(LANGS=LANGS,valid_language=valid_language,language_label=language_label,bot=bot,telebot=SimpleNamespace(types=SimpleNamespace(ReplyKeyboardMarkup=KB)),
     time=time,threading=threading,DRAFT_TTL_MIN=20,
     get_setting=lambda key,default:settings.get(key,default),set_setting=lambda key,value:settings.__setitem__(key,value),
     refresh_panel=lambda uid:refreshed.append(uid), is_private=lambda m:True, guard=lambda m:True,
     register_user=lambda *a:None,is_banned=lambda uid:False,cb_flood_ok=lambda uid:True,ack=lambda *a:None,
     pending_actions={}, edit_pending={}, cancel_feedback=lambda *a:None, ADMIN_IDS={99}, MINIAPP_URL="", flood_ok=lambda uid:False,
     templates_button=lambda uid:"🎨 Shablonlar")
-names=['LANGS','valid_language','get_lang','set_lang','language_label','LANG_BUTTONS','LANG_BUTTON_CODES','BTN_LANG_CUSTOM','BTN_LANG_BACK','lang_keyboard',
+names=['get_lang','set_lang','LANG_BUTTONS','LANG_BUTTON_CODES','BTN_LANG_CUSTOM','BTN_LANG_BACK','lang_keyboard',
 'user_drafts','draft_lock','DRAFT_TTL','set_draft','get_draft','clear_draft','cancel_wait','open_language_menu','finish_language_menu','parse_language_name','btn_language','handle_text','cb_lang','cmd_cancel','main_menu_keyboard']
 names.extend(k for k in nodes if k.startswith('BTN_') and k not in names)
 exec(compile(ast.Module(body=[nodes[n] for n in names],type_ignores=[]),'<isolated app>','exec'),ns)

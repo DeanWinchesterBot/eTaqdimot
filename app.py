@@ -34,6 +34,13 @@ from pptx.enum.shapes import MSO_SHAPE, PP_PLACEHOLDER
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 
+from etaqdimot import database as storage, miniapp
+from etaqdimot.text import (
+    LANGS, _AUTHOR_LABEL, parse_request, clean_slides, parse_json_array,
+    valid_language, language_label, language_instruction,
+    uz_to_cyrillic, uz_to_new_alphabet, localize_slides, localize_text,
+)
+
 BOT_TOKEN = (os.environ.get("BOT_TOKEN") or "").strip()
 GEMINI_API_KEY = (os.environ.get("GEMINI_API_KEY") or "").strip()
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
@@ -51,7 +58,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2026-12-30-stability-r2"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2026-12-30-modular-v1"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
     print("OGOHLANTIRISH: MINIAPP_URL https:// bilan boshlanishi kerak. Mini App o'chirildi.")
@@ -171,71 +178,7 @@ except Exception as _e:
     print("PRAGMA sozlanmadi:", safe_err(_e))
 
 def ensure_schema():
-    """Jadval va ustunlarni yaratadi/to'ldiradi. Eski (zaxiradan tiklangan) bazani ham yangi tuzilishga keltiradi."""
-    _db.execute(
-        "CREATE TABLE IF NOT EXISTS users ("
-        "id INTEGER PRIMARY KEY, username TEXT, credits INTEGER NOT NULL DEFAULT 0, "
-        "invited_by INTEGER, invited_count INTEGER NOT NULL DEFAULT 0, created_at TEXT)"
-    )
-    _db.execute(
-        "CREATE TABLE IF NOT EXISTS file_quota ("
-        "uid INTEGER NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (uid, day))"
-    )
-    _db.execute(
-        "CREATE TABLE IF NOT EXISTS slides_log ("
-        "id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, topic TEXT, slides INTEGER, created_at TEXT)"
-    )
-    _db.execute(
-        "CREATE TABLE IF NOT EXISTS promos ("
-        "code TEXT PRIMARY KEY, credits INTEGER NOT NULL, max_uses INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, created_at TEXT)"
-    )
-    _db.execute(
-        "CREATE TABLE IF NOT EXISTS promo_redeem (code TEXT NOT NULL, uid INTEGER NOT NULL, PRIMARY KEY (code, uid))"
-    )
-    _db.execute("CREATE TABLE IF NOT EXISTS banned (uid INTEGER PRIMARY KEY)")
-    _db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
-    try:
-        _db.execute("ALTER TABLE users ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
-    except sqlite3.OperationalError:
-        pass
-    try:
-        _db.execute("ALTER TABLE users ADD COLUMN template INTEGER NOT NULL DEFAULT 0")
-    except sqlite3.OperationalError:
-        pass
-    try:
-        _db.execute("ALTER TABLE users ADD COLUMN blocked_at TEXT")
-    except sqlite3.OperationalError:
-        pass
-    _db.execute("CREATE TABLE IF NOT EXISTS feedback (id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, rating INTEGER, reason TEXT, created_at TEXT)")
-    # Eski baholar saqlanadi; yangi ustunlar mavjud bazaga xavfsiz qo'shiladi.
-    fb_columns = {row[1] for row in _db.execute("PRAGMA table_info(feedback)")}
-    for col, definition in (
-        ("delivery_id", "INTEGER"), ("chat_id", "INTEGER"), ("message_id", "INTEGER"),
-        ("detail", "TEXT"), ("base_caption", "TEXT"),
-        ("state", "TEXT NOT NULL DEFAULT 'done'"), ("state_at", "TEXT"),
-    ):
-        if col not in fb_columns:
-            _db.execute(f"ALTER TABLE feedback ADD COLUMN {col} {definition}")
-    _db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_feedback_message ON feedback(uid, chat_id, message_id)")
-    _db.execute("CREATE INDEX IF NOT EXISTS idx_feedback_state ON feedback(uid, state)")
-    _db.execute("CREATE TABLE IF NOT EXISTS deliveries (id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, chat_id INTEGER, topic TEXT, "
-                "count INTEGER, author TEXT, extra TEXT, lang TEXT, slides TEXT, rebuilt INTEGER DEFAULT 0, edits INTEGER DEFAULT 0, created_at TEXT)")
-    # Eski tahrirlangan natijalar edits>0 bilan belgilangan edi. Bir martalik
-    # migratsiya: keyingi ishga tushishlarda asl faylning ishlatilgan edit limiti
-    # uning kelib chiqishini o'zgartirmaydi.
-    delivery_columns = {row[1] for row in _db.execute("PRAGMA table_info(deliveries)")}
-    if "origin" not in delivery_columns:
-        _db.execute("ALTER TABLE deliveries ADD COLUMN origin TEXT NOT NULL DEFAULT 'original'")
-        _db.execute("UPDATE deliveries SET origin='legacy_edit' WHERE COALESCE(edits,0)>0")
-    if "parent_id" not in delivery_columns:
-        _db.execute("ALTER TABLE deliveries ADD COLUMN parent_id INTEGER")
-    _db.execute("DELETE FROM deliveries WHERE created_at < datetime('now', '-30 day')")
-    _db.execute("CREATE INDEX IF NOT EXISTS idx_slides_uid ON slides_log(uid)")
-    _db.execute("CREATE INDEX IF NOT EXISTS idx_slides_created ON slides_log(created_at)")
-    _db.execute("CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at)")
-    _db.commit()
-    _db.execute("CREATE TABLE IF NOT EXISTS custom_templates (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)")
-    _db.commit()
+    return storage.ensure_schema(_db)
 
 
 ensure_schema()
@@ -588,12 +531,7 @@ def analytics_webapp_url():
 
 # ---------------------------------------------------------------- Mini App uchun kichik API (ixtiyoriy)
 def valid_api_url(value):
-    try:
-        p = urllib.parse.urlsplit((value or "").strip())
-        return bool(p.scheme == "https" and p.hostname and not p.username and not p.password
-                    and not p.query and not p.fragment)
-    except ValueError:
-        return False
+    return miniapp.valid_api_url(value)
 
 
 API_URL = (os.environ.get("API_URL") or "").strip().rstrip("/")
@@ -604,80 +542,12 @@ API_PORT = int(os.environ.get("PORT") or os.environ.get("API_PORT") or 0)
 
 
 def verify_init_data(init: str):
-    """Telegram Mini App initData imzosini tekshiradi; adminning ID sini qaytaradi (yoki None)."""
-    try:
-        if not BOT_TOKEN or not isinstance(init, str) or len(init) > 8192:
-            return None
-        fields = urllib.parse.parse_qsl(init, keep_blank_values=True, max_num_fields=64)
-        data = dict(fields)
-        if len(data) != len(fields):
-            return None
-        got = data.pop("hash")
-        check = "\n".join(f"{k}={v}" for k, v in sorted(data.items()))
-        secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
-        if not hmac.compare_digest(hmac.new(secret, check.encode(), hashlib.sha256).hexdigest(), got):
-            return None
-        age = time.time() - int(data.get("auth_date", "0"))
-        if not -300 <= age <= 86400:
-            return None
-        uid = int(json.loads(data["user"])["id"])
-        return uid if uid in ADMIN_IDS else None
-    except Exception:
-        return None
+    return miniapp.verify_init_data(init, BOT_TOKEN, ADMIN_IDS)
 
 
 def start_api_server():
-    import http.server
-    origin = ""
-    if MINIAPP_URL:
-        p = urllib.parse.urlparse(MINIAPP_URL)
-        origin = f"{p.scheme}://{p.netloc}"
-
-    class H(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *a):
-            pass
-
-        def _send(self, code, obj=None):
-            body = json.dumps(obj, ensure_ascii=False).encode() if obj is not None else b""
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Access-Control-Allow-Origin", origin or "null")
-            self.send_header("Access-Control-Allow-Headers", "X-Init-Data")
-            self.send_header("Vary", "Origin")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def do_OPTIONS(self):
-            self._send(204)
-
-        def do_GET(self):
-            u = urllib.parse.urlparse(self.path)
-            if u.path == "/api/ping":
-                return self._send(200, {"ok": True})
-            if verify_init_data(self.headers.get("X-Init-Data", "")) is None:
-                return self._send(403, {"error": "ruxsat yo'q"})
-            qs = dict(urllib.parse.parse_qsl(u.query))
-            try:
-                if u.path == "/api/dash":
-                    return self._send(200, dash_data())
-                if u.path == "/api/detail":
-                    return self._send(200, detail_query(qs.get("kind", ""), int(qs.get("page", 0)), int(qs.get("size", 20))))
-                if u.path == "/api/users":
-                    return self._send(200, users_query(int(qs.get("page", 0)), int(qs.get("size", 20)),
-                                                       qs.get("q", ""), int(qs.get("blocked", 0))))
-            except Exception as e:
-                print("API xatosi:", safe_err(e, 100))
-                return self._send(500, {"error": "xato"})
-            self._send(404, {"error": "topilmadi"})
-
-    srv = http.server.ThreadingHTTPServer(("0.0.0.0", API_PORT), H)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    print("Mini App API ishga tushdi, port:", srv.server_port)
-    return srv
+    return miniapp.start_api_server(API_PORT, MINIAPP_URL, verify_init_data,
+                                    dash_data, users_query, detail_query, safe_err)
 
 
 # «Yoqmadi» bosilganda: ayblamasdan, qanday bo'lishini xohlagani so'raladi; javobda esa aniq yordam beriladi
@@ -1318,57 +1188,6 @@ def split_parts(files: list, limit_bytes: int):
     return parts
 
 
-# ---------------------------------------------------------------- matnni tahlil
-# Unicode-aware count extraction. Do not mistake years or topic numbers for slide counts.
-_COUNT_UNITS = (
-    r"slayd(?:lik|lar)?|bet(?:lik|lar)?|sahifa(?:lik|lar)?|"
-    r"слайд(?:ов|а|ы|лар|тар|тан)?|бет(?:лик|лар|тер)?|саҳифа(?:лик|лар)?|"
-    r"страниц(?:а|ы)?|парақ(?:тар)?|slides?|pages?|slayt(?:lar)?|sayfa(?:lar)?|"
-    r"diapositivas?|folien|folie|folhas?|páginas?|paginas?|diapositives?|"
-    r"diapositive|diapositiva|diapositivo|"
-    r"شرائح|شريحة|صفحات|صفحة|स्लाइड(?:ें)?|स्लाइड्स|पन्ने|หน้า|สไลด์|"
-    r"trang|trình\s+chiếu|halaman|slaids?"
-)
-COUNT_RE = re.compile(
-    rf"(?<!\d)(\d{{1,6}})\s*(?:(?:ta|та|шт\.?)\s*)?(?:{_COUNT_UNITS})(?!\w)",
-    re.IGNORECASE,
-)
-# East Asian counters are often directly adjacent to other characters.
-_COUNT_CJK = re.compile(
-    r"(?<!\d)(\d{1,6})\s*(?:枚(?:のスライド)?|张(?:幻灯片)?|頁|页|"
-    r"個(?:のスライド)?|个(?:幻灯片)?|장(?:의\s*슬라이드|으로)?|슬라이드|スライド|幻灯片|投影片)"
-)
-COUNT_END_RE = re.compile(r"(?<!\d)(\d{1,6})\s*(?:ta|та|шт\.?)\s*[.!?]?\s*$", re.I)
-# Remove only clear task wrappers at the beginning/end, not words inside a topic.
-_PREFIX_RE = re.compile(
-    r"^(?:please\s+)?(?:create|make|generate|prepare|сделай|создай|подготовь|"
-    r"menga|менга|iltimos|илтимос)\s*[:,-]?\s+", re.I)
-_EDGE_RE = re.compile(
-    r"^(?:about|on the topic of|о|об|про|sobre|über|sur)\s+|"
-    r"\s+(?:haqida|ҳақида|хакида|тўғрисида|mavzusida|мавзусида|"
-    r"kerak|керак|tayyorla|тайёрла|qilib ber|қилиб бер|hakkında|туралы)\s*$", re.I)
-
-
-def parse_request(text: str):
-    original = (text or "").strip()
-    # NFKC makes full-width digits readable without changing the original topic.
-    import unicodedata
-    normalized = unicodedata.normalize("NFKC", original)
-    # Only use normalized offsets if they remain compatible with the original.
-    working = normalized if len(normalized) == len(original) else original
-    matches = [m for rx in (COUNT_RE, _COUNT_CJK) for m in rx.finditer(working)]
-    m = max(matches, key=lambda v: v.end() - v.start()) if matches else COUNT_END_RE.search(working)
-    count = max(3, min(int(m.group(1)), 25)) if m else 10
-    topic = original[:m.start()] + " " + original[m.end():] if m else original
-    topic = re.sub(r"\s+", " ", topic).strip(" .,:;!?–—-")
-    if m:
-        # Keep Unicode names and original script.
-        for _ in range(3):
-            topic = _PREFIX_RE.sub("", topic).strip()
-            topic = _EDGE_RE.sub("", topic).strip(" .,:;!?–—-")
-    return (topic or original)[:200], count
-
-
 # ---------------------------------------------------------------- Gemini
 class JobTimeout(Exception):
     """Bitta taqdimot uchun ajratilgan umumiy vaqt tugadi."""
@@ -1376,29 +1195,6 @@ class JobTimeout(Exception):
 
 def _time_left(deadline):
     return (deadline - time.time()) if deadline else 10 ** 6
-
-
-def clean_slides(raw, count):
-    if isinstance(raw, dict):
-        raw = raw.get("slides", [])
-    slides = []
-    for item in raw if isinstance(raw, list) else []:
-        if not isinstance(item, dict):
-            continue
-        title = str(item.get("title", "")).strip()
-        points = [str(p).strip() for p in (item.get("points") or []) if str(p).strip()]
-        if not title:
-            continue
-        slides.append({
-            "title": title[:120],
-            "points": points[:5],
-            "highlight": str(item.get("highlight") or "").strip()[:200],
-            "image_prompt": str(item.get("image_prompt") or title),
-            "image_query": str(item.get("image_query") or "").strip()[:80],
-        })
-    if len(slides) < 2:
-        raise ValueError("Gemini yaroqli slaydlar qaytarmadi")
-    return slides[:count]
 
 
 _search_off_until = 0.0   # Google Search shu vaqtgacha o'chirilgan (vaqtinchalik xatolardan keyin o'zi qaytadi)
@@ -1574,15 +1370,6 @@ def fallback_providers():
     return out
 
 
-def parse_json_array(text: str):
-    text = (text or "").strip()
-    text = re.sub(r"^```(?:json)?|```$", "", text, flags=re.MULTILINE).strip()
-    i, j = text.find("["), text.rfind("]")
-    if i == -1 or j == -1:
-        i, j = text.find("{"), text.rfind("}")
-    return json.loads(text[i:j + 1])
-
-
 def fallback_slides(prompt: str, count: int, deadline=None):
     for name, base, key, model in fallback_providers():
         left = _time_left(deadline)
@@ -1608,55 +1395,6 @@ def fallback_slides(prompt: str, count: int, deadline=None):
 
 
 # ---------------------------------------------------------------- tillar va yozuvlar
-LANGS = {
-    "auto": "🌐 Avtomatik (mavzu tili)",
-    "uz": "🇺🇿 O'zbekcha (lotin)",
-    "uzc": "🇺🇿 O'zbekcha (kirill)",
-    "uzn": "🇺🇿 O'zbekcha (yangi alifbo)",
-    "ru": "🇷🇺 Русский",
-    "en": "🇬🇧 English",
-    "tr": "🇹🇷 Türkçe",
-    "kk": "🇰🇿 Қазақша",
-    "kaa": "Qaraqalpaqsha",
-    "ar": "العربية",
-    "zh": "中文",
-    "ja": "日本語",
-    "ko": "한국어",
-    "fr": "Français",
-    "de": "Deutsch",
-    "es": "Español",
-    "pt": "Português",
-    "hi": "हिन्दी",
-}
-_LANG_NAMES = {
-    "uz": "Uzbek, standard Latin script",
-    "uzc": "Uzbek, standard Latin script (will be converted to Cyrillic afterwards)",
-    "uzn": "Uzbek, standard Latin script (will be converted afterwards)",
-    "ru": "Russian", "en": "English", "tr": "Turkish", "kk": "Kazakh",
-    "kaa": "Karakalpak", "ar": "Arabic", "zh": "Simplified Chinese",
-    "ja": "Japanese", "ko": "Korean", "fr": "French", "de": "German",
-    "es": "Spanish", "pt": "Portuguese", "hi": "Hindi",
-}
-_AUTHOR_LABEL = {
-    "uz": "Tayyorladi", "uzn": "Tayyorladi", "uzc": "Тайёрлади",
-    "ru": "Подготовил(а)", "en": "Prepared by", "tr": "Hazırlayan",
-    "kk": "Дайындаған", "kaa": "Tayarlaǵan", "ar": "إعداد", "zh": "制作",
-    "ja": "作成", "ko": "작성", "fr": "Préparé par", "de": "Erstellt von",
-    "es": "Preparado por", "pt": "Preparado por", "hi": "प्रस्तुतकर्ता",
-}
-
-
-def valid_language(code: str) -> bool:
-    if not isinstance(code, str):
-        return False
-    if code in LANGS:
-        return True
-    if not code.startswith("custom:"):
-        return False
-    import unicodedata
-    name = code[7:]
-    return (1 <= len(name) <= 40 and any(c.isalpha() for c in name)
-            and all(c in " -'’()" or unicodedata.category(c)[0] in ("L", "M") for c in name))
 
 
 def get_lang(uid: int) -> str:
@@ -1669,98 +1407,8 @@ def set_lang(uid: int, code: str):
         set_setting(f"lang:{uid}", code)
 
 
-def language_label(code: str) -> str:
-    if valid_language(code) and code.startswith("custom:"):
-        return code[7:]
-    return LANGS.get(code, LANGS["auto"])
-
-
-def language_instruction(code: str, editing=False) -> str:
-    if code == "auto":
-        return ("Detect and preserve the language and script of the existing slide content, "
-                "not the edit instruction." if editing else
-                "Detect the language and script of the original topic, and write the presentation in that same language and script.")
-    if valid_language(code) and code.startswith("custom:"):
-        return "Language requested by the user: " + code[7:]
-    return _LANG_NAMES.get(code, _LANG_NAMES["uz"])
-
-
 def author_label() -> str:
     return _AUTHOR_LABEL.get(getattr(_ctx, "lang", "uz"), "✍")
-
-
-def _norm_apostrophe(text: str) -> str:
-    return re.sub("[ʻʼ‘’`´]", "'", text)
-
-
-_CYR_VOWELS = set("aeiouаеиоуэюяёў")
-_CYR_MAP = {"a": "а", "b": "б", "d": "д", "f": "ф", "g": "г", "h": "ҳ", "i": "и", "j": "ж", "k": "к", "l": "л", "m": "м",
-            "n": "н", "o": "о", "p": "п", "q": "қ", "r": "р", "s": "с", "t": "т", "u": "у", "v": "в", "x": "х", "y": "й",
-            "z": "з", "c": "ц", "w": "в"}
-_CYR_TOKEN = re.compile(r"(?i)o'|g'|sh|ch|yo(?!')|yu|ya|ye|ts(?=[aeiou])|[a-z]|'")
-
-
-def _cyr_word(word: str) -> str:
-    out, prev_vowel, first = [], False, True
-    allcaps = len(word) > 1 and word.isupper()
-    for m in _CYR_TOKEN.finditer(word):
-        tok = m.group(0)
-        low = tok.lower()
-        if low == "o'": r = "ў"
-        elif low == "g'": r = "ғ"
-        elif low == "sh": r = "ш"
-        elif low == "ch": r = "ч"
-        elif low == "yo": r = "ё"
-        elif low == "yu": r = "ю"
-        elif low == "ya": r = "я"
-        elif low == "ye": r = "е" if (first or prev_vowel) else "йе"
-        elif low == "ts": r = "ц"
-        elif low == "e": r = "э" if (first or prev_vowel) else "е"
-        elif low == "'": r = "ъ"
-        else: r = _CYR_MAP.get(low, tok)
-        if tok[0].isupper() and not (low == "'"):
-            r = r.upper() if (allcaps or len(r) == 1) else r[0].upper() + r[1:]
-        out.append(r)
-        prev_vowel = low in ("a", "e", "i", "o", "u", "o'", "yo", "yu", "ya", "ye")
-        first = False
-    return "".join(out)
-
-
-def uz_to_cyrillic(text: str) -> str:
-    """O'zbek lotin matnini kirill yozuviga o'giradi."""
-    text = _norm_apostrophe(text or "")
-    return re.sub(r"[A-Za-z']+", lambda m: _cyr_word(m.group(0)), text)
-
-
-def uz_to_new_alphabet(text: str) -> str:
-    """Joriy lotindan yangi alifboga (o'->ö, g'->ğ, sh->ş, ch->ç)."""
-    text = _norm_apostrophe(text or "")
-    table = {"o'": "ö", "g'": "ğ", "sh": "ş", "ch": "ç"}
-
-    def rp(m):
-        tok = m.group(0)
-        r = table[tok.lower()]
-        return r.upper() if tok[0].isupper() else r
-    return re.sub(r"(?i)o'|g'|sh|ch", rp, text)
-
-
-def localize_slides(slides: list, lang: str) -> list:
-    """Slaydlar matnini tanlangan yozuvga o'giradi (kanonik matn lotinda saqlanadi)."""
-    conv = uz_to_cyrillic if lang == "uzc" else uz_to_new_alphabet if lang == "uzn" else None
-    if not conv:
-        return slides
-    out = []
-    for x in slides:
-        y = dict(x)
-        y["title"] = conv(x.get("title", ""))
-        y["points"] = [conv(p) for p in x.get("points", [])]
-        y["highlight"] = conv(x.get("highlight", ""))
-        out.append(y)
-    return out
-
-
-def localize_text(text: str, lang: str) -> str:
-    return uz_to_cyrillic(text) if lang == "uzc" else uz_to_new_alphabet(text) if lang == "uzn" else text
 
 
 def generate_slide_data(topic: str, count: int, extra_info: str = "", deadline=None, lang: str = "uz"):
