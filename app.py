@@ -35,6 +35,7 @@ from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 
 from etaqdimot import database as storage, miniapp, content as content_quality, images as image_quality, backup as backup_core
+from etaqdimot import design_studio
 from etaqdimot.text import (
     LANGS, _AUTHOR_LABEL, parse_request, clean_slides, parse_json_array,
     valid_language, language_label, language_instruction,
@@ -58,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2026-12-30-modular-v1-recovery"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2026-12-30-design-studio-v2"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
     print("OGOHLANTIRISH: MINIAPP_URL https:// bilan boshlanishi kerak. Mini App o'chirildi.")
@@ -1663,37 +1664,7 @@ def _tpl(n, name, emoji, dark, accent, bg, text, border, **kw):
     return t
 
 
-BUILTIN_TEMPLATES = [
-    _tpl(1, "Okean", "🌊", (18, 38, 82), (37, 99, 235), (246, 248, 252), (35, 38, 45), (214, 222, 238)),
-    _tpl(2, "Zumrad", "🌿", (6, 62, 54), (16, 160, 120), (244, 251, 248), (30, 44, 40), (205, 230, 220),
-         header="band"),
-    _tpl(3, "Quyosh botishi", "🌅", (74, 30, 62), (240, 110, 60), (253, 247, 244), (50, 36, 40), (238, 220, 214),
-         header="pill", title="split"),
-    _tpl(4, "Grafit", "⚫", (30, 34, 44), (240, 160, 30), (247, 247, 248), (35, 38, 45), (222, 224, 230),
-         cardstyle="outline", badge="square"),
-    _tpl(5, "Binafsha", "🔮", (40, 28, 92), (124, 58, 237), (248, 246, 254), (38, 34, 55), (224, 218, 244),
-         header="side", title="light", cardstyle="tint"),
-    _tpl(6, "Marjon", "🧡", (22, 78, 99), (255, 107, 107), (255, 249, 245), (40, 50, 56), (250, 223, 214),
-         header="minimal", title="light"),
-    _tpl(7, "Tong", "🌸", (136, 19, 55), (244, 63, 94), (255, 246, 248), (60, 30, 40), (252, 215, 224),
-         header="side", title="split", cardstyle="tint", badge="square"),
-    _tpl(8, "Osmon", "☁️", (12, 74, 110), (14, 165, 233), (240, 249, 255), (30, 50, 65), (200, 230, 246),
-         header="minimal", title="light", cardstyle="outline"),
-    _tpl(9, "Tabiat", "🍃", (38, 70, 40), (101, 163, 13), (250, 248, 238), (40, 48, 35), (221, 226, 200),
-         header="band", title="split", font="Georgia", ff=1.10),
-    _tpl(10, "Oltin", "🏆", (20, 20, 24), (202, 138, 4), (250, 248, 242), (30, 30, 34), (232, 224, 200),
-         header="pill", cardstyle="outline", badge="square", font="Georgia", ff=1.10),
-    _tpl(11, "Klassik", "🎓", (22, 43, 86), (153, 27, 27), (255, 255, 255), (30, 30, 40), (210, 214, 224),
-         header="band", title="light", font="Cambria", ff=1.04),
-    _tpl(12, "Zamonaviy", "💠", (17, 24, 39), (13, 148, 136), (249, 250, 251), (31, 41, 55), (209, 213, 219),
-         header="minimal", title="split", cardstyle="tint", font="Arial", ff=1.12),
-    _tpl(13, "Qahva", "☕", (68, 45, 34), (180, 110, 60), (252, 247, 240), (54, 40, 32), (234, 220, 205),
-         header="side", font="Georgia", ff=1.10),
-    _tpl(14, "Neon", "🌌", (10, 12, 28), (0, 150, 180), (18, 20, 38), (226, 232, 240), (50, 56, 96),
-         card=(30, 34, 62), head=(255, 255, 255), hl=(60, 40, 140)),
-    _tpl(15, "Minimal", "⬜", (24, 24, 27), (220, 38, 38), (255, 255, 255), (39, 39, 42), (228, 228, 231),
-         header="side", title="light", badge="square", font="Arial", ff=1.12),
-]
+BUILTIN_TEMPLATES = design_studio.catalog()
 TEMPLATES = list(BUILTIN_TEMPLATES)   # faol shablonlar: reload_templates() admin o'zgarishlariga qarab yangilaydi (joyida)
 TEMPLATE_BY_ID = {t["id"]: t for t in TEMPLATES}
 
@@ -1959,7 +1930,51 @@ def layout_grid(slide, t, points, top, bottom, img=None):
         add_text(slide, x + 1.0, y + 0.12, w - 1.2, ch - 0.24, paras)
 
 
+def _studio_point_fit(op):
+    _, x, y, w, h, value, color, head_color = op
+    head, body = split_point(value)
+    return fit_pair(head, body, w - .10, h - .06, 25, 11, 3)
+
+
+def _render_studio(prs, t, plan, image=None, fallback=None):
+    """Render native PowerPoint shapes and text, preserving selectable/editable content."""
+    slide = slide_base(prs, t)
+    img = next((op for op in plan if op[0] == "image"), None)
+    if img and not add_image(slide, t, image, *img[1:5]):
+        plan = fallback
+    kinds = {"rect": MSO_SHAPE.RECTANGLE, "round": MSO_SHAPE.ROUNDED_RECTANGLE,
+             "oval": MSO_SHAPE.OVAL, "triangle": MSO_SHAPE.ISOSCELES_TRIANGLE,
+             "diamond": MSO_SHAPE.DIAMOND}
+    for i, op in enumerate(plan):
+        kind, x, y, w, h, *v = op
+        if i == 0 or kind == "image":
+            continue
+        if kind in kinds:
+            shape = add_shape(slide, kinds[kind], x, y, w, h, v[0])
+            if kind == "round":
+                shape.adjustments[0] = .09
+        elif kind == "text":
+            value, color, size, bold, align = v
+            pt = fit_single(value, max(.2, w - .10), h - .06, size, 11, bold)
+            add_text(slide, x, y, w, h, [(value, pt, bold, color, 0)],
+                     align={"left": PP_ALIGN.LEFT, "center": PP_ALIGN.CENTER, "right": PP_ALIGN.RIGHT}[align])
+        elif kind == "point":
+            value, color, head_color = v
+            head, body = split_point(value)
+            pt = _studio_point_fit(op)
+            paras = [(head, pt+3, True, head_color, 2)] if head else []
+            paras.append((body, pt, False, color, 0))
+            add_text(slide, x, y, w, h, paras)
+    return slide
+
+
 def build_title_slide(prs, t, item, author: str = "", extra: str = ""):
+    if t.get("studio"):
+        sub = split_point(item["points"][0])[1] if item.get("points") else ""
+        author = (author or "").strip()[:80]
+        name = f"{author_label()}: {author}" if author else ""
+        extra = re.sub(r"\s+", " ", extra or "").strip()[:150] if EXTRA_ON_TITLE else ""
+        return _render_studio(prs, t, design_studio.cover_plan(t, item["title"], sub, name, extra))
     style = t.get("title", "dark")
     slide = slide_base(prs, t)
     title = item["title"]
@@ -2033,6 +2048,17 @@ def content_grid_fits(item):
 
 
 def build_content_slide(prs, t, item, number, layout, img=None):
+    if t.get("studio"):
+        args = (t, item["title"], item.get("points") or [""], number, item.get("highlight") or "")
+        plain = design_studio.content_plan(*args)
+        if min((_studio_point_fit(op) for op in plain if op[0] == "point"), default=25) < 15:
+            plain = design_studio.content_plan(*args, force_rows=True)
+        plan = plain
+        if img:
+            photo_plan = design_studio.content_plan(*args, image=True)
+            if min((_studio_point_fit(op) for op in photo_plan if op[0] == "point"), default=0) >= 15:
+                plan = photo_plan
+        return _render_studio(prs, t, plan, img, fallback=plain)
     slide = slide_base(prs, t)
     draw_header(slide, t, item["title"], number)
     points = item["points"] or [""]
@@ -2751,7 +2777,7 @@ def load_extra_designs():
     return added
 
 
-load_extra_designs()
+# Legacy colour-only extra designs retired; studio catalog is the single source.
 
 
 def _repo_tpl_file(fname: str) -> str:
@@ -3116,6 +3142,8 @@ def _thumb(t, kind, w):
     """Slaydning kichik nusxasi: kind='content' yoki 'title'."""
     from PIL import Image, ImageDraw
     h = int(w * 7.5 / 13.333)
+    if t.get("studio"):
+        return design_studio.draw_preview(t, kind, w, _font_for_preview)
     if t.get("kind") == "pptx":   # fayl shabloni: asl ko'rinishi
         real = file_template_images(t)
         if real:

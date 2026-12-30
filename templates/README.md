@@ -1,0 +1,4 @@
+# eTaqdimot Studio
+The 20 built-in styles (IDs 73–92) are original, editable native PowerPoint designs. Their geometry and palette are maintained in `etaqdimot/design_studio.py`; run `python tools/make_studio_js.py` after updating designs to regenerate the matching Mini App catalog. The previous color-only designs are retired. Admin-added templates and PPTX/POTX imports still work; old saved built-in IDs fall back to random selection. No database records are deleted.
+
+Design reference: [SlidesCarnival popular presentation styles](https://www.slidescarnival.com/category/free-templates/popular-templates). The designs use broad visual idioms (editorial, academic, business, technology, timeline, etc.), not copies of downloaded template files. No third-party template files or images are redistributed by this change.
