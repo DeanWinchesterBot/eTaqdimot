@@ -1,27 +1,77 @@
+
 name: Shablonlar ro'yxatini yangilash
+
 on:
   push:
     paths:
       - "templates/**"
+      - ".github/workflows/templates.yml"
+      - "tools/make_files_js.py"
   workflow_dispatch:
+
 permissions:
   contents: write
+
+concurrency:
+  group: templates-generator-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Repository kodini yuklash
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Python sozlash
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Rasm yaratish uchun dasturlar
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libreoffice-impress poppler-utils
-      - run: python tools/make_files_js.py
-      - name: Natijani saqlash
+
+      - name: Kerakli dasturlarni o'rnatish
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libreoffice-impress poppler-utils
+
+      - name: Papkalarni tayyorlash
+        run: |
+          mkdir -p docs
+          mkdir -p docs/previews
+
+      - name: Shablonlar ro'yxati va rasmlarini yaratish
+        run: |
+          python -m py_compile tools/make_files_js.py
+          python tools/make_files_js.py
+
+      - name: Natijalarni tekshirish
+        run: |
+          test -f docs/files.js
+          python - <<'PY'
+          import re
+          from pathlib import Path
+
+          content = Path("docs/files.js").read_text(encoding="utf-8")
+          if "window.FILE_DESIGNS =" not in content:
+              raise SystemExit("XATO: FILE_DESIGNS topilmadi")
+
+          print("docs/files.js muvaffaqiyatli yaratildi.")
+          print("Fayl hajmi:", len(content), "belgi")
+          PY
+
+      - name: Natijalarni GitHub'ga saqlash
         run: |
           git config user.name "templates-bot"
           git config user.email "templates-bot@users.noreply.github.com"
-          git add -A docs/files.js docs/previews
-          git diff --cached --quiet || (git commit -m "docs/files.js yangilandi" && git push)
-git add -A docs/files.js docs/previews 
-git add -A docs
+
+          git add -A -- docs/files.js docs/previews/
+
+          if git diff --cached --quiet; then
+            echo "O'zgarish yo'q. Commit kerak emas."
+          else
+            git commit -m "Auto-update template designs and previews"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
