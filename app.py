@@ -51,7 +51,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2026-12-30-multilingual-test"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2026-12-30-language-keyboard"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 MINIAPP_VERSION = os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
     print("OGOHLANTIRISH: MINIAPP_URL https:// bilan boshlanishi kerak. Mini App o'chirildi.")
@@ -3666,16 +3666,30 @@ def result_keyboard(did: int, rated: bool = False):
     return kb
 
 
-def lang_keyboard(prefix: str = "lang:", back: bool = False):
-    B = telebot.types.InlineKeyboardButton
-    kb = telebot.types.InlineKeyboardMarkup()
-    entries = list(LANGS.items())
-    kb.row(B(entries[0][1], callback_data=f"{prefix}{entries[0][0]}"))
-    for i in range(1, len(entries), 2):
-        kb.row(*(B(name, callback_data=f"{prefix}{code}") for code, name in entries[i:i+2]))
-    kb.row(B("🌐 Boshqa til", callback_data=f"{prefix}custom"))
-    if back:
-        kb.row(B("↩️ Orqaga", callback_data=f"{prefix}back"))
+# Pastki klaviatura uchun qisqa nomlar (to'liq nomlar LANGS da saqlanadi).
+LANG_BUTTONS = {
+    "auto": "🌐 Avtomatik",
+    "uz": "🇺🇿 Lotin", "uzc": "🇺🇿 Kirill", "uzn": "🇺🇿 Yangi alifbo",
+    "ru": "🇷🇺 Русский", "en": "🇬🇧 English", "tr": "🇹🇷 Türkçe",
+    "kk": "🇰🇿 Қазақша", "kaa": "Qaraqalpaqsha", "ar": "🇸🇦 العربية",
+    "zh": "🇨🇳 中文", "ja": "🇯🇵 日本語", "ko": "🇰🇷 한국어",
+    "fr": "🇫🇷 Français", "de": "🇩🇪 Deutsch", "es": "🇪🇸 Español",
+    "pt": "🇵🇹 Português", "hi": "🇮🇳 हिन्दी",
+}
+LANG_BUTTON_CODES = {label: code for code, label in LANG_BUTTONS.items()}
+BTN_LANG_CUSTOM = "🌐 Boshqa til"
+BTN_LANG_BACK = "↩️ Asosiy menyu"
+
+
+def lang_keyboard(custom=False):
+    kb = telebot.types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
+    if not custom:
+        entries = list(LANG_BUTTONS.values())
+        kb.row(entries[0])
+        for i in range(1, len(entries), 2):
+            kb.row(*entries[i:i+2])
+        kb.row(BTN_LANG_CUSTOM)
+    kb.row(BTN_LANG_BACK)
     return kb
 
 
@@ -4243,32 +4257,57 @@ if bot:
             return
         bot.reply_to(message, HELP_TEXT, parse_mode="HTML", reply_markup=main_menu_keyboard(uid))
 
+    def open_language_menu(uid, chat_id, custom=False):
+        cancel_wait(uid)
+        d = get_draft(uid)
+        if not d:
+            d = {}
+        d["step"] = "lang_custom" if custom else "lang_pick"
+        set_draft(uid, d)
+        if custom:
+            text = "🌐 Istalgan til nomini yozing. Masalan: Italian yoki हिन्दी."
+        else:
+            text = ("🌐 Taqdimot qaysi tilda tayyorlansin?\n"
+                    "Mavzuni istalgan tilda yozishingiz mumkin.")
+        bot.send_message(chat_id, text, reply_markup=lang_keyboard(custom))
+
+    def finish_language_menu(uid, chat_id, code=None):
+        d = get_draft(uid)
+        if code is not None:
+            set_lang(uid, code)
+        if d and "topic" in d:
+            if d.get("step") in ("lang_pick", "lang_custom"):
+                d["step"] = None
+            if code is not None:
+                d["lang"] = code
+            set_draft(uid, d)
+            refresh_panel(uid)
+        elif d and d.get("step") in ("lang_pick", "lang_custom"):
+            clear_draft(uid)
+        text = f"✅ Taqdimot tili: {language_label(code)}" if code is not None else "↩️ Asosiy menyu"
+        bot.send_message(chat_id, text, reply_markup=main_menu_keyboard(uid))
+
+    def parse_language_name(name):
+        name = name.strip()
+        code = name.lower() if name.lower() in LANGS else "custom:" + name
+        return code if valid_language(code) else None
+
     @bot.message_handler(commands=["til", "lang"])
     @bot.message_handler(func=lambda m: (m.text or "").strip() == BTN_LANGUAGE)
     def btn_language(message):
         if not is_private(message) or not guard(message):
             return
-        uid = message.from_user.id
-        cancel_wait(uid)
+        uid, chat_id = message.from_user.id, message.chat.id
         parts = (message.text or "").split(maxsplit=1)
         if len(parts) == 2 and parts[0].startswith("/"):
-            name = parts[1].strip()
-            code = name.lower() if name.lower() in LANGS else "custom:" + name
-            if not valid_language(code):
+            code = parse_language_name(parts[1])
+            if code is None:
                 bot.reply_to(message, "Til nomini 1–40 harf bilan yozing. Masalan: /til Italian")
                 return
-            set_lang(uid, code)
-            d = get_draft(uid)
-            if d and "topic" in d:
-                d["lang"] = code
-                refresh_panel(uid)
-            bot.reply_to(message, f"✅ Taqdimot tili: {language_label(code)}")
+            cancel_wait(uid)
+            finish_language_menu(uid, chat_id, code)
             return
-        bot.send_message(
-            message.chat.id,
-            "🌐 Taqdimot qaysi tilda tayyorlansin? Mavzuni istalgan tilda yozishingiz mumkin.",
-            reply_markup=lang_keyboard("lang:"),
-        )
+        open_language_menu(uid, chat_id)
 
     @bot.message_handler(func=lambda m: (m.text or "").strip() == BTN_CREATE)
     def btn_create(message):
@@ -4535,6 +4574,8 @@ if bot:
             started = start_slide_generation(chat_id, uid, d["topic"], d["count"],
                                              author=d.get("author", ""), extra=d.get("extra", ""), lang=d.get("lang") or "uz")
             if started:
+                if d.get("step") in ("lang_pick", "lang_custom"):
+                    bot.send_message(chat_id, "↩️ Asosiy menyu", reply_markup=main_menu_keyboard(uid))
                 delete_quietly(chat_id, d.get("prompt_msg_id"))
                 try:
                     bot.edit_message_text(f"✅ So'rov qabul qilindi!\n📌 Mavzu: {d['topic']}", chat_id, call.message.message_id)
@@ -4572,11 +4613,10 @@ if bot:
             d["prompt_msg_id"] = None
             ack(call)
         elif action == "lang":
+            if is_banned(uid):
+                return ack(call)
             ack(call)
-            try:
-                bot.edit_message_reply_markup(chat_id, call.message.message_id, reply_markup=lang_keyboard("lang:", back=True))
-            except Exception:
-                pass
+            open_language_menu(uid, chat_id)
         elif action == "tpl":
             ack(call)
             d["step"] = None
@@ -4593,6 +4633,8 @@ if bot:
                 send_single_template(chat_id, uid, first_tpl_id(get_template(uid)))
         elif action == "cancel":
             clear_draft(uid)
+            if d.get("step") in ("lang_pick", "lang_custom"):
+                bot.send_message(chat_id, "↩️ Asosiy menyu", reply_markup=main_menu_keyboard(uid))
             delete_quietly(chat_id, d.get("prompt_msg_id"))
             ack(call, "Bekor qilindi")
             try:
@@ -4736,34 +4778,25 @@ if bot:
             reply_markup=kb)
         edit_pending[uid] = {"did": did, "ts": time.time(), "prompt": sent.message_id}
 
+    # Eski xabarlardagi inline til tugmalari ham ishlashda davom etadi.
     @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("lang:"))
     def cb_lang(call):
         uid, chat_id = call.from_user.id, call.message.chat.id
-        code = call.data.split(":", 1)[1]
-        d = get_draft(uid)
-        if code == "back":
-            ack(call)
-            if d and "topic" in d:
-                refresh_panel(uid)
-            return
         if is_banned(uid) or not cb_flood_ok(uid):
             return ack(call)
+        code = call.data.split(":", 1)[1]
+        if code == "back":
+            ack(call)
+            finish_language_menu(uid, chat_id)
+            return
         if code == "custom":
             ack(call)
-            bot.send_message(chat_id, "Boshqa til uchun /til Til_nomi yozing. Masalan: /til Italian")
+            open_language_menu(uid, chat_id, custom=True)
             return
         if code not in LANGS:
             return ack(call)
-        set_lang(uid, code)
         ack(call, "✅ " + LANGS[code])
-        if d and "topic" in d:
-            d["lang"] = code
-            refresh_panel(uid)
-        else:
-            try:
-                bot.edit_message_text(f"✅ Taqdimot tili: {LANGS[code]}", chat_id, call.message.message_id)
-            except Exception:
-                pass
+        finish_language_menu(uid, chat_id, code)
 
     @bot.callback_query_handler(func=lambda c: (c.data or "").split(":")[0] in ("users", "blkd"))
     def cb_users_page(call):
@@ -5468,6 +5501,29 @@ if bot:
         if text.startswith("/"):
             cancel_wait(uid)
             bot.reply_to(message, "Noma'lum buyruq. Yordam: /help", reply_markup=main_menu_keyboard(uid))
+            return
+
+        # Til klaviaturasidagi javoblar mavzu yoki tahrir sifatida talqin qilinmaydi.
+        step = d.get("step") if d else None
+        if text == BTN_LANG_BACK and step not in ("author", "extra", "promo", "tpl_text"):
+            finish_language_menu(uid, chat_id)
+            return
+        if step in ("lang_pick", "lang_custom"):
+            if step == "lang_pick" and text == BTN_LANG_CUSTOM:
+                open_language_menu(uid, chat_id, custom=True)
+                return
+            code = LANG_BUTTON_CODES.get(text)
+            if code is None and step == "lang_custom":
+                code = parse_language_name(text)
+            if code is not None:
+                finish_language_menu(uid, chat_id, code)
+                return
+            if step == "lang_custom":
+                bot.reply_to(message, "Til nomini 1–40 harf bilan yozing yoki Asosiy menyuga qayting.",
+                             reply_markup=lang_keyboard(custom=True))
+            else:
+                bot.reply_to(message, "Pastdagi tillardan birini tanlang yoki Asosiy menyuga qayting.",
+                             reply_markup=lang_keyboard())
             return
 
         ep = edit_pending.pop(uid, None)
