@@ -20,6 +20,7 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m compileall -q app.py start.py etaqdimot tools
       - run: python tools/test_modules.py
+      - run: python tools/test_content_quality.py
       - run: python tools/test_keyboard.py
       - run: python tools/test_limits.py
       - run: python tools/test_feedback.py

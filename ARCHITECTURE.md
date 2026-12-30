@@ -7,8 +7,12 @@ The production branch remains unchanged. This branch is a modular monolith: one 
 | `etaqdimot/text.py` | Unicode request parsing, language definitions, transliteration, AI response normalization |
 | `etaqdimot/database.py` | SQLite schema and existing migrations; receives the active connection |
 | `etaqdimot/miniapp.py` | HTTPS URL validation, Telegram initData HMAC validation, HTTP routes; receives dependencies from app |
+| `etaqdimot/content.py` | Shared generation detail rules and minimum-depth validation; preserve depth after proofreading |
+| `etaqdimot/images.py` | Conservative metadata-based photo relevance and candidate ranking |
 | `app.py` | Existing orchestration, state, handlers, generation, persistence and startup |
 
 No new dependencies, environment variables, API routes, tables or deployment commands are required. Existing database migrations, backup and credit rules are retained. Do not expose the database in another process or run concurrent Telegram pollers against the same token.
 
 Next: extract backups, delivery/feedback repositories, AI provider clients and presentation rendering, preserving regression tests at each step. Consider separate services and containers only after the interfaces and resource budget are established.
+
+Phase 2.2: text-first slide quality. Newly generated content must pass depth checks; metadata-mismatched images are skipped, duplicate image bytes are omitted, and dense slides use wider text layouts. Image relevance uses descriptive metadata, not visual AI recognition.

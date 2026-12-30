@@ -22,6 +22,16 @@ with tempfile.TemporaryDirectory() as tmp:
     assert app.reserve_delivery_action(10,10,did,'edit')
     assert not app.reserve_delivery_action(10,10,did,'edit')
     assert app.delivery_action_flags(did)==(True,False)
+    # Confirm long explanatory paragraphs survive actual PPTX packaging.
+    point = "Process: Workers examine production problems and record the causes before the team evaluates a practical solution and tests it on the factory floor."
+    slides = [{"title":"Management","points":["Overview"]},
+              {"title":"Process improvement","points":[point, point.replace("Process:", "Review:"), point.replace("Process:", "Testing:")], "highlight":"Practical improvement"}]
+    out = str(Path(tmp)/"detailed.pptx")
+    app.build_pptx(slides,out,template=1,lang="en")
+    deck = app.Presentation(out)
+    assert len(deck.slides)==2
+    rendered=" ".join(shape.text for shape in deck.slides[1].shapes if shape.has_text_frame)
+    assert rendered.count(point.split(": ",1)[1])==3
     app.bot.stop_bot()
     app._db.close()
 print('PASS: real app startup, handler registration and SQLite without network')
