@@ -35,7 +35,7 @@ from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 
 from etaqdimot import database as storage, miniapp, content as content_quality, images as image_quality, backup as backup_core
-from etaqdimot import design_studio, announcements, language_menu
+from etaqdimot import design_studio, announcements, language_menu, interface, pdf as pdf_renderer
 from etaqdimot.text import (
     LANGS, _AUTHOR_LABEL, parse_request, clean_slides, parse_json_array,
     valid_language, language_label, language_instruction,
@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2026-12-31-usability-v3"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2026-12-31-settings-pdf-v4"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -611,12 +611,12 @@ def set_feedback_state(rec, state, reason=None, detail=None):
         return cur.rowcount == 1
 
 
-def feedback_keyboard(did, custom=False):
+def feedback_keyboard(did, custom=False, uid=None):
     B = telebot.types.InlineKeyboardButton
     kb = telebot.types.InlineKeyboardMarkup(row_width=3)
     if not custom:
-        kb.add(*[B(label, callback_data=f"fbr:{code}:{did}") for code, label in FB_REASONS])
-    kb.row(B("❌ Yopish", callback_data=f"fbr:cancel:{did}"))
+        kb.add(*[B(L(uid, label), callback_data=f"fbr:{code}:{did}") for code, label in FB_REASONS])
+    kb.row(B(L(uid, "❌ Yopish"), callback_data=f"fbr:cancel:{did}"))
     return kb
 
 
@@ -625,12 +625,12 @@ def show_feedback_state(rec):
     base = rec["base_caption"] or ""
     did = rec["delivery_id"]
     if state in ("reason", "text"):
-        suffix = FB_TEXT_ASK if state == "text" else FB_ASK
+        suffix = L(rec["uid"], FB_TEXT_ASK if state == "text" else FB_ASK)
         caption = base[:1024-len(suffix)] + suffix
-        kb = feedback_keyboard(did, custom=state == "text")
+        kb = feedback_keyboard(did, custom=state == "text", uid=rec["uid"])
     else:
         caption = base
-        kb = result_keyboard(did, rated=True) if did else None
+        kb = result_keyboard(did, rated=True, uid=rec["uid"]) if did else None
     try:
         bot.edit_message_caption(caption, rec["chat_id"], rec["message_id"], reply_markup=kb)
     except Exception as e:
@@ -643,7 +643,7 @@ def show_feedback_state(rec):
                 print("Shikoyat tugmalari yangilanmadi:", safe_err(e2, 100))
                 if state not in ("reason", "text") and kb is not None:
                     try:
-                        bot.send_message(rec["chat_id"], "Taqdimot amallari:", reply_markup=kb)
+                        bot.send_message(rec["chat_id"], L(rec["uid"],"Taqdimot amallari:"), reply_markup=kb)
                     except Exception:
                         pass
 
@@ -1407,19 +1407,46 @@ def fallback_slides(prompt: str, count: int, deadline=None, detailed=False, reme
 # ---------------------------------------------------------------- tillar va yozuvlar
 
 
+def get_ui_lang(uid: int) -> str:
+    if uid is None:
+        return "uz"
+    code = get_setting(f"ui_lang:{uid}", "uz")
+    return code if code in interface.LANGS else "uz"
+
+
+def L(uid, text):
+    return interface.text(text, get_ui_lang(uid))
+
+
+def reply_label(uid, label):
+    return L(uid, label)
+
+
 def get_lang(uid: int) -> str:
-    v = get_setting(f"lang:{uid}", "") or "auto"
-    return v if valid_language(v) else "auto"
+    v = get_setting(f"lang:{uid}", "") or get_ui_lang(uid)
+    return v if valid_language(v) else get_ui_lang(uid)
 
 
-def set_lang(uid: int, code: str):
+def set_lang(uid: int, code: str, persist_default=True):
     if valid_language(code):
         with db_lock:
             row = _db.execute("SELECT value FROM settings WHERE key=?", (f"languages:{uid}",)).fetchone()
             saved = language_menu.remember(row[0] if row else "", code)
-            _db.executemany("INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                            [(f"lang:{uid}", code), (f"languages:{uid}", saved)])
+            values = [(f"languages:{uid}", saved)]
+            if persist_default:
+                values.append((f"lang:{uid}", code))
+            _db.executemany("INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", values)
             _db.commit()
+
+
+def set_ui_lang(uid: int, code: str):
+    if code not in interface.LANGS:
+        return False
+    with db_lock:
+        _db.executemany("INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        [(f"ui_lang:{uid}", code), (f"lang:{uid}", code)])
+        _db.commit()
+    return True
 
 
 def author_label() -> str:
@@ -2151,6 +2178,7 @@ BTN_PROMO = "🎟 Promokod"
 BTN_ZIP = "📦 ZIP qilish"
 BTN_NEWS = "📢 Yangiliklar"
 BTN_HELP = "ℹ️ Yordam"
+BTN_SETTINGS = "⚙️ Sozlamalar"
 BTN_ADMIN = "🛠 Admin panel"
 
 # Admin uchun alohida menyu (oddiy foydalanuvchi tugmalari adminga ko'rsatilmaydi)
@@ -2173,12 +2201,13 @@ HELP_TEXT = (
     "📊 <b>Taqdimot yaratish:</b> mavzu va slaydlar sonini yozing (masalan: <i>Menejment asoslari 12 ta slayd</i>). "
     "Keyin xohlasangiz Ism familiya va Qo'shimcha ma'lumot kiritasiz, yoki ▶️ Davom etasiz.\n\n"
     "🌐 <b>Til:</b> taqdimot uchun avtomatik yoki kerakli taqdimot tilini tanlang.\n"
-    "🎨 <b>Shablonlar:</b> 15 xil dizayn, har birini alohida ko'rib tanlash mumkin.\n"
+    "🎨 <b>Shablonlar:</b> original dizaynlar, har birini alohida ko'rib tanlash mumkin.\n"
     "💳 <b>Balans:</b> qolgan bepul slaydlaringiz.\n"
     "👥 <b>Do'st taklif qilish:</b> do'stingiz qo'shilsa, sizga +1 bepul slayd.\n"
     "🎟 <b>Promokod:</b> kodni kiritib qo'shimcha slayd oling.\n"
     "📦 <b>ZIP qilish:</b> fayllarni yuboring, keyin ZIP qilib oling.\n"
-    "📢 <b>Yangiliklar:</b> bot haqidagi so'nggi xabarlar.\n\n"
+    "📢 <b>Yangiliklar:</b> bot haqidagi so'nggi xabarlar.\n"
+    "⚙️ <b>Sozlamalar:</b> interfeys tili, taqdimot tili va boshqa imkoniyatlar.\n\n"
     "Bekor qilish: /cancel"
 )
 
@@ -2186,34 +2215,43 @@ HELP_TEXT = (
 def miniapp_url(uid: int, admin: bool = False) -> str:
     """Mini App manzili; foydalanuvchining hozirgi shablon raqami ?cur= bilan beriladi."""
     sep = "&" if "?" in MINIAPP_URL else "?"
-    return f"{MINIAPP_URL}{sep}cur={get_template(uid)}&v={MINIAPP_VERSION}{_miniapp_qs}" + ("&mode=admin" if admin else "")
+    return f"{MINIAPP_URL}{sep}cur={get_template(uid)}&v={MINIAPP_VERSION}&ui={get_ui_lang(uid)}{_miniapp_qs}" + ("&mode=admin" if admin else "")
 
 
 def templates_button(uid: int):
     """MINIAPP_URL bo'lsa tugma Mini App'ni ochadi, bo'lmasa oddiy matnli tugma (rasmli galereya)."""
     if MINIAPP_URL:
-        return telebot.types.KeyboardButton(BTN_TEMPLATES, web_app=telebot.types.WebAppInfo(url=miniapp_url(uid)))
-    return BTN_TEMPLATES
+        return telebot.types.KeyboardButton(L(uid, BTN_TEMPLATES), web_app=telebot.types.WebAppInfo(url=miniapp_url(uid)))
+    return L(uid, BTN_TEMPLATES)
+
+
+def language_url(uid, page="language.html"):
+    base = MINIAPP_URL.split("?")[0].split("#")[0]
+    base = base.rsplit("/", 1)[0] + "/" if base.endswith(".html") else base.rstrip("/") + "/"
+    current = get_lang(uid)
+    personal = language_menu.saved_codes(get_setting(f"languages:{uid}", ""))
+    if current not in language_menu.DEFAULTS and current not in personal:
+        personal.insert(0, current)
+    while True:
+        query = urllib.parse.urlencode({"v": MINIAPP_VERSION, "cur": current, "ui": get_ui_lang(uid),
+                                         "scope": "default", "format": get_output_format(uid),
+                                         "choices": json.dumps([[c, language_label(c)] for c in personal], ensure_ascii=False)})
+        if len(base) + len(query) < 1850 or not personal:
+            break
+        personal.pop()
+    return base+page+"?"+query
 
 
 def language_button(uid: int):
     if not MINIAPP_URL:
-        return BTN_LANGUAGE
-    base = MINIAPP_URL.split("?")[0].split("#")[0]
-    base = base.rsplit("/", 1)[0] + "/" if base.endswith(".html") else base.rstrip("/") + "/"
-    saved = get_setting(f"languages:{uid}", "")
-    current = get_lang(uid)
-    personal = language_menu.saved_codes(saved)
-    if current not in language_menu.DEFAULTS and current not in personal:
-        personal.insert(0, current)
-    # Keep Telegram keyboard URL bounded even with long Unicode personal language names.
-    while True:
-        query = urllib.parse.urlencode({"v": MINIAPP_VERSION, "cur": current,
-                                        "choices": json.dumps([[c, language_label(c)] for c in personal], ensure_ascii=False)})
-        if len(base) + len(query) < 1850 or not personal:
-            break
-        personal.pop()
-    return telebot.types.KeyboardButton(BTN_LANGUAGE, web_app=telebot.types.WebAppInfo(url=base+"language.html?"+query))
+        return L(uid, BTN_LANGUAGE)
+    return telebot.types.KeyboardButton(L(uid, BTN_LANGUAGE), web_app=telebot.types.WebAppInfo(url=language_url(uid)))
+
+
+def settings_button(uid):
+    if not MINIAPP_URL:
+        return L(uid, BTN_SETTINGS)
+    return telebot.types.KeyboardButton(L(uid, BTN_SETTINGS), web_app=telebot.types.WebAppInfo(url=language_url(uid, "settings.html")))
 
 
 def main_menu_keyboard(uid: int):
@@ -2231,22 +2269,19 @@ def main_menu_keyboard(uid: int):
             kb.row(telebot.types.KeyboardButton(BTN_A_TPL_APP, web_app=telebot.types.WebAppInfo(url=miniapp_url(uid, admin=True))))
         else:
             kb.row(BTN_A_TPL_ADD, BTN_A_TPL_DEL)
-        kb.row(language_button(uid))
+        kb.row(settings_button(uid))
         return kb
-    kb.row(BTN_CREATE, templates_button(uid))
-    kb.row(BTN_BALANCE, BTN_INVITE)
-    kb.row(BTN_PROMO, BTN_ZIP)
-    kb.row(BTN_NEWS, language_button(uid))
-    kb.row(BTN_HELP)
+    kb.row(L(uid, BTN_CREATE))
+    kb.row(templates_button(uid), L(uid, BTN_BALANCE))
+    kb.row(L(uid, BTN_ZIP), L(uid, BTN_NEWS))
+    kb.row(settings_button(uid))
     return kb
 
 
 def invite_text(uid: int) -> str:
     link = invite_link(uid)
-    return (
-        f"👥 Do'stingizni taklif qiling: har bir qo'shilgan do'st uchun +{REFERRAL_BONUS} bepul slayd.\n"
-        f"Sizning havolangiz:\n{link}"
-    )
+    return L(uid, f"👥 Do'stingizni taklif qiling: har bir qo'shilgan do'st uchun +{REFERRAL_BONUS} bepul slayd.\n"
+                  "Sizning havolangiz:") + "\n" + link
 
 
 def invite_keyboard(uid: int):
@@ -2254,21 +2289,21 @@ def invite_keyboard(uid: int):
     if not link:
         return None
     kb = telebot.types.InlineKeyboardMarkup()
-    share = f"https://t.me/share/url?url={url_quote(link)}&text={url_quote('Slayd (taqdimot) tayyorlab beradigan bot 👇')}"
-    kb.add(telebot.types.InlineKeyboardButton("📤 Do'stga yuborish", url=share))
+    share = f"https://t.me/share/url?url={url_quote(link)}&text={url_quote(L(uid, 'Slayd (taqdimot) tayyorlab beradigan bot 👇'))}"
+    kb.add(telebot.types.InlineKeyboardButton(L(uid, "📤 Do'stga yuborish"), url=share))
     return kb
 
 
 def file_limit_text(uid: int) -> str:
     if uid in ADMIN_IDS:
-        return "cheksiz"
-    return f"bugun {uploads_today(uid)}/{FILE_DAILY_LIMIT}"
+        return L(uid,"cheksiz")
+    return L(uid,f"bugun {uploads_today(uid)}/{FILE_DAILY_LIMIT}")
 
 
 def balance_text(uid: int) -> str:
     cur = get_template(uid)
-    tpl = TEMPLATE_BY_ID[cur]["name"] if cur in TEMPLATE_BY_ID else "tasodifiy"
-    credits = "cheksiz" if uid in ADMIN_IDS else f"{get_credits(uid)} ta"
+    tpl = TEMPLATE_BY_ID[cur]["name"] if cur in TEMPLATE_BY_ID else L(uid,"tasodifiy")
+    credits = L(uid,"cheksiz") if uid in ADMIN_IDS else L(uid,f"{get_credits(uid)} ta")
     return (
         f"💳 Balans: {credits} slayd\n"
         f"👥 Taklif qilgan do'stlaringiz: {get_invited_count(uid)} ta\n"
@@ -2277,11 +2312,11 @@ def balance_text(uid: int) -> str:
     )
 
 
-def balance_keyboard():
+def balance_keyboard(uid=None):
     kb = telebot.types.InlineKeyboardMarkup()
-    kb.row(telebot.types.InlineKeyboardButton("👥 Do'st taklif qilish", callback_data="menu:invite"),
-           telebot.types.InlineKeyboardButton("🎟 Promokod", callback_data="menu:promo"))
-    kb.row(telebot.types.InlineKeyboardButton("🎨 Shablonni o'zgartirish", callback_data="menu:tpl"))
+    kb.row(telebot.types.InlineKeyboardButton(L(uid, "👥 Do'st taklif qilish"), callback_data="menu:invite"),
+           telebot.types.InlineKeyboardButton(L(uid, "🎟 Promokod"), callback_data="menu:promo"))
+    kb.row(telebot.types.InlineKeyboardButton(L(uid, "🎨 Shablonni o'zgartirish"), callback_data="menu:tpl"))
     return kb
 
 
@@ -3309,9 +3344,9 @@ def template_keyboard(uid: int):
     cur = get_template(uid)
     kb = telebot.types.InlineKeyboardMarkup(row_width=5)
     kb.add(*[telebot.types.InlineKeyboardButton(
-        ("✅" if t["id"] == cur else t["emoji"]) + str(i), callback_data=f"tpl:{t['id']}") for i, t in enumerate(TEMPLATES, 1)])
-    kb.add(telebot.types.InlineKeyboardButton("🔍 Shablonlarni alohida ko'rish", callback_data=f"tplview:{first_tpl_id(cur)}"))
-    kb.add(telebot.types.InlineKeyboardButton(("✅ " if cur == 0 else "") + "🎲 Tasodifiy (har safar boshqa)", callback_data="tpl:0"))
+        L(uid, ("✅" if t["id"] == cur else t["emoji"]) + str(i)), callback_data=f"tpl:{t['id']}") for i, t in enumerate(TEMPLATES, 1)])
+    kb.add(telebot.types.InlineKeyboardButton(L(uid, "🔍 Shablonlarni alohida ko'rish"), callback_data=f"tplview:{first_tpl_id(cur)}"))
+    kb.add(telebot.types.InlineKeyboardButton(L(uid, ("✅ " if cur == 0 else "") + "🎲 Tasodifiy (har safar boshqa)"), callback_data="tpl:0"))
     return kb
 
 
@@ -3322,17 +3357,17 @@ def single_template_keyboard(tid: int, uid: int):
     i = ids.index(tid) if tid in ids else 0
     prev_id, next_id = ids[(i - 1) % n], ids[(i + 1) % n]
     kb = telebot.types.InlineKeyboardMarkup()
-    kb.row(telebot.types.InlineKeyboardButton("⬅️", callback_data=f"tplview:{prev_id}"),
-           telebot.types.InlineKeyboardButton(f"{i + 1}/{n}", callback_data="noop"),
-           telebot.types.InlineKeyboardButton("➡️", callback_data=f"tplview:{next_id}"))
-    kb.row(telebot.types.InlineKeyboardButton("✅ Tanlangan" if cur == tid else "✅ Shuni tanlash", callback_data=f"tplpick:{tid}"))
-    kb.row(telebot.types.InlineKeyboardButton("📋 Hammasi bir rasmda", callback_data="tplall"))
+    kb.row(telebot.types.InlineKeyboardButton(L(uid, "⬅️"), callback_data=f"tplview:{prev_id}"),
+           telebot.types.InlineKeyboardButton(L(uid, f"{i + 1}/{n}"), callback_data="noop"),
+           telebot.types.InlineKeyboardButton(L(uid, "➡️"), callback_data=f"tplview:{next_id}"))
+    kb.row(telebot.types.InlineKeyboardButton(L(uid, "✅ Tanlangan" if cur == tid else "✅ Shuni tanlash"), callback_data=f"tplpick:{tid}"))
+    kb.row(telebot.types.InlineKeyboardButton(L(uid, "📋 Hammasi bir rasmda"), callback_data="tplall"))
     return kb
 
 
 def template_caption(uid: int) -> str:
     cur = get_template(uid)
-    current = TEMPLATE_BY_ID[cur]["name"] if cur in TEMPLATE_BY_ID else "tasodifiy"
+    current = TEMPLATE_BY_ID[cur]["name"] if cur in TEMPLATE_BY_ID else L(uid,"tasodifiy")
     return (
         "🎨 Slayd shablonini tanlang. Rasmda har biri: chapda oddiy slayd, o'ngda titul.\n\n"
         f"Hozirgi tanlov: {current}\n\n"
@@ -3342,7 +3377,7 @@ def template_caption(uid: int) -> str:
 
 def single_caption(tid: int, uid: int) -> str:
     t = TEMPLATE_BY_ID[tid]
-    mark = "  ✅ Tanlangan" if get_template(uid) == tid else ""
+    mark = "  "+L(uid,"✅ Tanlangan") if get_template(uid) == tid else ""
     return f"{t['emoji']} {tpl_pos(tid)}/{len(TEMPLATES)} · {t['name']}{mark}\n\nTepada: oddiy slayd, pastda: titul slayd."
 
 
@@ -3352,18 +3387,18 @@ def send_all_templates(chat_id: int, uid: int):
     caption = template_caption(uid)
     try:
         if _sheet_file_id:
-            bot.send_photo(chat_id, _sheet_file_id, caption=caption, reply_markup=kb)
+            bot.send_photo(chat_id, _sheet_file_id, caption=L(uid, caption), reply_markup=kb)
             return
         with _sheet_lock:
             if _sheet_bytes is None:
                 _sheet_bytes = build_template_sheet()
-        sent = bot.send_photo(chat_id, io.BytesIO(_sheet_bytes), caption=caption, reply_markup=kb)
+        sent = bot.send_photo(chat_id, io.BytesIO(_sheet_bytes), caption=L(uid, caption), reply_markup=kb)
         if getattr(sent, "photo", None):
             _sheet_file_id = sent.photo[-1].file_id
     except Exception as e:
         print("Shablon rasmi yuborilmadi:", safe_err(e))
         names = " · ".join(f"{t['id']} {t['name']}" for t in TEMPLATES)
-        bot.send_message(chat_id, caption + "\n\n" + names, reply_markup=kb)
+        bot.send_message(chat_id, L(uid, caption + "\n\n" + names), reply_markup=kb)
 
 
 def _single_media(tid: int):
@@ -3379,7 +3414,7 @@ def _single_media(tid: int):
 
 def send_single_template(chat_id: int, uid: int, tid: int):
     try:
-        sent = bot.send_photo(chat_id, _single_media(tid), caption=single_caption(tid, uid),
+        sent = bot.send_photo(chat_id, _single_media(tid), caption=L(uid, single_caption(tid, uid)),
                               reply_markup=single_template_keyboard(tid, uid))
         if getattr(sent, "photo", None):
             _single_file_ids[tid] = sent.photo[-1].file_id
@@ -3448,7 +3483,7 @@ def cancel_wait(uid: int):
 
 def draft_summary_text(d: dict, uid: int) -> str:
     cur = get_template(uid)
-    tpl = TEMPLATE_BY_ID[cur]["name"] if cur in TEMPLATE_BY_ID else "tasodifiy"
+    tpl = TEMPLATE_BY_ID[cur]["name"] if cur in TEMPLATE_BY_ID else L(uid,"tasodifiy")
     author = h_esc(d.get("author") or "—")
     extra = h_esc(d.get("extra") or "—")
     return (
@@ -3463,15 +3498,15 @@ def draft_summary_text(d: dict, uid: int) -> str:
     )
 
 
-def draft_keyboard(d: dict):
+def draft_keyboard(d: dict, uid=None):
     B = telebot.types.InlineKeyboardButton
     kb = telebot.types.InlineKeyboardMarkup()
-    kb.row(B("👤 Ism familiya" + (" ✅" if d.get("author") else ""), callback_data="draft:author"))
-    kb.row(B("📝 Qo'shimcha ma'lumotlar" + (" ✅" if d.get("extra") else ""), callback_data="draft:extra"))
-    kb.row(B("🎨 Shablon", callback_data="draft:tpl"), B("🌐 Til", callback_data="draft:lang"))
+    kb.row(B(L(uid, "👤 Ism familiya" + (" ✅" if d.get("author") else "")), callback_data="draft:author"))
+    kb.row(B(L(uid, "📝 Qo'shimcha ma'lumotlar" + (" ✅" if d.get("extra") else "")), callback_data="draft:extra"))
+    kb.row(B(L(uid, "🎨 Shablon"), callback_data="draft:tpl"), B(L(uid, "🌐 Til"), callback_data="draft:lang"))
     has_info = bool(d.get("author") or d.get("extra"))
-    kb.row(B("🚀 Boshlash" if has_info else "▶️ Davom etish", callback_data="draft:go"),
-           B("❌ Bekor qilish", callback_data="draft:cancel"))
+    kb.row(B(L(uid, "🚀 Boshlash" if has_info else "▶️ Davom etish"), callback_data="draft:go"),
+           B(L(uid, "❌ Bekor qilish"), callback_data="draft:cancel"))
     return kb
 
 
@@ -3480,14 +3515,14 @@ def refresh_panel(uid: int):
     d = get_draft(uid)
     if not d or "topic" not in d:
         return
-    text, kb = draft_summary_text(d, uid), draft_keyboard(d)
+    text, kb = draft_summary_text(d, uid), draft_keyboard(d, uid)
     try:
-        bot.edit_message_text(text, d["chat_id"], d["panel_msg_id"], parse_mode="HTML", reply_markup=kb)
+        bot.edit_message_text(L(uid, text), d["chat_id"], d["panel_msg_id"], parse_mode="HTML", reply_markup=kb)
     except Exception as e:
         if "not modified" in str(e):
             return
         try:
-            sent = bot.send_message(d["chat_id"], text, parse_mode="HTML", reply_markup=kb)
+            sent = bot.send_message(d["chat_id"], L(uid, text), parse_mode="HTML", reply_markup=kb)
             d["panel_msg_id"] = sent.message_id
         except Exception as e2:
             print("Oynani yangilab bo'lmadi:", safe_err(e2))
@@ -3503,6 +3538,7 @@ def delete_quietly(chat_id, message_id):
 
 def finish_status(chat_id, wait_msg, text, uid=None):
     """Keep a single progress message: third-party clients may archive deleted messages."""
+    text = L(uid, text)
     if wait_msg is not None:
         try:
             bot.edit_message_text(text, chat_id, wait_msg.message_id)
@@ -3619,21 +3655,132 @@ def release_delivery_action(uid, chat_id, did, action):
         _db.commit()
 
 
-def result_keyboard(did: int, rated: bool = False):
+def get_output_format(uid):
+    value = get_setting(f"output_format:{uid}", "pptx")
+    return value if value in ("pptx", "pdf", "both") else "pptx"
+
+
+def pdf_files(did, uid, chat_id):
+    with db_lock:
+        return _db.execute("SELECT topic, pptx_file_id, pdf_file_id FROM deliveries WHERE id=? AND uid=? AND chat_id=?",
+                           (did, uid, chat_id)).fetchone()
+
+
+def remember_document(did, kind, sent):
+    # Telegram file IDs are cached in SQLite instead of storing large files on disk.
+    try:
+        fid = getattr(getattr(sent, "document", None), "file_id", None)
+        if not fid or kind not in ("pptx", "pdf"):
+            return
+        with db_lock:
+            _db.execute(f"UPDATE deliveries SET {kind}_file_id=? WHERE id=?", (fid, did))
+            _db.commit()
+    except Exception as e:
+        print("Fayl ID saqlanmadi:", safe_err(e, 100))
+
+
+def send_presentation(chat_id, uid, did, path, pretty, caption, rated=False):
+    """Deliver selected format. A failed optional PDF never loses the original PPTX."""
+    fmt = get_output_format(uid)
+    keyboard = result_keyboard(did, rated=rated, uid=uid)
+    out = path + ".pdf"
+    def send(kind, file, markup, text):
+        with open(file, "rb") as f:
+            sent = bot.send_document(chat_id, f, caption=L(uid, text), reply_markup=markup,
+                                     visible_file_name=f"{pretty}.{kind}")
+        remember_document(did, kind, sent)
+    # PDF-only: render first, but fall back to PPTX on any converter/delivery failure.
+    try:
+        if fmt == "pdf":
+            try:
+                pdf_renderer.convert(path, out)
+                send("pdf", out, keyboard, caption)
+                return
+            except Exception as e:
+                print("PDF xatosi:", safe_err(e,100))
+        send("pptx", path, keyboard, caption)
+        if fmt in ("pdf", "both"):
+            try:
+                if fmt == "both":
+                    pdf_renderer.convert(path, out)
+                    send("pdf", out, None, "✅ PDF tayyor!")
+                else:
+                    raise RuntimeError("PDF failed")
+            except Exception as e:
+                print("PDF xatosi:", safe_err(e,100))
+                try:
+                    bot.send_message(chat_id, L(uid, "PDF hozir tayyorlanmadi. PowerPoint faylingiz yuborildi."))
+                except Exception:
+                    pass
+    finally:
+        _remove(out)
+
+
+_pdf_slots = threading.BoundedSemaphore(1)
+_pdf_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pdf")
+
+
+def process_pdf_request(uid, chat_id, did):
+    try:
+        if is_banned(uid) or (uid not in ADMIN_IDS and is_closed()):
+            return
+        row = pdf_files(did, uid, chat_id)
+        if not row:
+            return
+        topic, source_id, cached = row
+        if cached:
+            bot.send_document(chat_id, cached, caption=L(uid, "✅ PDF tayyor!"))
+            return
+        if not source_id:
+            bot.send_message(chat_id, L(uid, "Bu eski fayl PDF uchun saqlanmagan. Yangi taqdimot yarating."))
+            return
+        if not pdf_renderer.available():
+            bot.send_message(chat_id, L(uid, "PDF konvertori hozir mavjud emas. PowerPoint faylingiz saqlangan."))
+            return
+        import tempfile
+        info = bot.get_file(source_id)
+        if not info.file_size or info.file_size > pdf_renderer.MAX_SOURCE:
+            raise ValueError("PDF source size")
+        with tempfile.TemporaryDirectory(prefix="etaqdimot_request_") as temp:
+            source = os.path.join(temp, "slides.pptx")
+            dest = os.path.join(temp, "slides.pdf")
+            data = bot.download_file(info.file_path)
+            if len(data) > pdf_renderer.MAX_SOURCE:
+                raise ValueError("PDF source size")
+            with open(source, "wb") as f:
+                f.write(data)
+            del data
+            pdf_renderer.convert(source, dest)
+            with open(dest, "rb") as f:
+                sent = bot.send_document(chat_id, f, caption=L(uid, "✅ PDF tayyor!"),
+                                         visible_file_name=(safe_filename(topic)[:60].strip(" .") or "taqdimot")+".pdf")
+            remember_document(did, "pdf", sent)
+    except Exception as e:
+        print("PDF so'rovi xatosi:", safe_err(e,100))
+        try:
+            bot.send_message(chat_id, L(uid, "PDF tayyorlab bo'lmadi. Birozdan keyin qayta urinib ko'ring."))
+        except Exception:
+            pass
+    finally:
+        _pdf_slots.release()
+
+
+def result_keyboard(did: int, rated: bool = False, uid=None):
     """Har bir asl faylda mustaqil bitta qayta yasash va bitta tahrir."""
     B = telebot.types.InlineKeyboardButton
     kb = telebot.types.InlineKeyboardMarkup()
     can_rebuild, can_edit = delivery_action_flags(did)
+    kb.row(B(L(uid, "📥 PDF formatda olish"), callback_data=f"pdf:{did}"))
     if not rated:
-        kb.row(B("👍", callback_data=f"fb:1:{did}"), B("👎", callback_data=f"fb:0:{did}"))
+        kb.row(B(L(uid, "👍"), callback_data=f"fb:1:{did}"), B(L(uid, "👎"), callback_data=f"fb:0:{did}"))
     buttons = []
     if can_rebuild:
-        buttons.append(B("🔄 Qayta yasash", callback_data=f"rb:{did}"))
+        buttons.append(B(L(uid, "🔄 Qayta yasash"), callback_data=f"rb:{did}"))
     if can_edit:
-        buttons.append(B("✏️ Tahrirlash", callback_data=f"ed:{did}"))
+        buttons.append(B(L(uid, "✏️ Tahrirlash"), callback_data=f"ed:{did}"))
     if buttons:
         kb.row(*buttons)
-    return kb if buttons or not rated else None
+    return kb
 
 
 def source_already_rated(message):
@@ -3652,7 +3799,7 @@ def refresh_delivery_actions(uid, chat_id, did, mid, rated):
             if rec and rec["state"] in ("reason", "text"):
                 return   # ochiq shikoyat tugmalarini almashtirmaslik kerak
             bot.edit_message_reply_markup(chat_id, mid,
-                reply_markup=result_keyboard(did, rated=rated or rec is not None))
+                reply_markup=result_keyboard(did, rated=rated or rec is not None, uid=uid))
         except Exception as e:
             if "not modified" not in str(e).lower():
                 print("Taqdimot amallari yangilanmadi:", safe_err(e, 100))
@@ -3677,12 +3824,12 @@ BTN_LANG_BACK = "↩️ Asosiy menyu"
 def lang_keyboard(custom=False, uid=None):
     kb = telebot.types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
     if not custom:
-        entries = [label for _, label in language_menu.choices(get_setting(f"languages:{uid}", ""), get_lang(uid))] if uid is not None else list(LANG_BUTTONS.values())
+        entries = [L(uid,label) for _, label in language_menu.choices(get_setting(f"languages:{uid}", ""), get_lang(uid))] if uid is not None else list(LANG_BUTTONS.values())
         kb.row(entries[0])
         for i in range(1, len(entries), 2):
             kb.row(*entries[i:i+2])
-        kb.row(BTN_LANG_CUSTOM)
-    kb.row(BTN_LANG_BACK)
+        kb.row(L(uid,BTN_LANG_CUSTOM))
+    kb.row(L(uid,BTN_LANG_BACK))
     return kb
 
 
@@ -3747,9 +3894,7 @@ def process_edit_job(chat_id: int, uid: int, did: int, instruction: str, wait_ms
         caption = (f"✅ O'zgartirildi!\n📌 Mavzu: {row['topic']}\n📄 Slaydlar: {len(data)} bet\n"
                    f"✏️ So'rov: {short}\n🎨 Shablon: {tpl_name}")
         pretty = safe_filename(row["topic"])[:60].strip(" .") or "taqdimot"
-        with open(out_file, "rb") as f:
-            bot.send_document(chat_id, f, caption=caption, reply_markup=result_keyboard(new_id, rated=True),
-                              visible_file_name=f"{pretty}.pptx")
+        send_presentation(chat_id, uid, new_id, out_file, pretty, caption, rated=True)
         delivered = True
         finish_status(chat_id, wait_msg, "✅ Tahrir yakunlandi. Fayl yuborildi.", uid)
     except Exception as e:
@@ -3770,10 +3915,10 @@ def start_edit(chat_id: int, uid: int, did: int, instruction: str, source_mid=No
         if is_banned(uid):
             return False
         if feedback_open_for_delivery(uid, chat_id, did) or feedback_waiting(uid, chat_id):
-            bot.send_message(chat_id, "Avval ochiq shikoyatni yoping.")
+            bot.send_message(chat_id, L(uid, "Avval ochiq shikoyatni yoping."))
             return False
         if not reserve_delivery_action(uid, chat_id, did, "edit"):
-            bot.send_message(chat_id, "Bu faylni tahrirlash imkoni tugagan.")
+            bot.send_message(chat_id, L(uid, "Bu faylni tahrirlash imkoni tugagan."))
             refresh_delivery_actions(uid, chat_id, did, source_mid, rated)
             return False
     queued = False
@@ -3792,10 +3937,10 @@ def start_edit(chat_id: int, uid: int, did: int, instruction: str, source_mid=No
                 active_users.add(uid)
                 queued = True
         if reason:
-            bot.send_message(chat_id, "⏳ Oldingi so'rovingiz hali tayyorlanmoqda." if reason == "busy"
-                             else "⏳ Navbat to'la, birozdan keyin qayta urinib ko'ring.")
+            bot.send_message(chat_id, L(uid, "⏳ Oldingi so'rovingiz hali tayyorlanmoqda." if reason == "busy"
+                             else "⏳ Navbat to'la, birozdan keyin qayta urinib ko'ring."))
             return False
-        wait = bot.send_message(chat_id, "✏️ O'zgartirilmoqda...")
+        wait = bot.send_message(chat_id, L(uid, "✏️ O'zgartirilmoqda..."))
         slide_pool.submit(process_edit_job, chat_id, uid, did, instruction, wait, source_mid, rated)
         started = True
         return True
@@ -3844,8 +3989,8 @@ def build_sample_image():
 def send_sample(chat_id: int):
     try:
         bot.send_photo(chat_id, io.BytesIO(build_sample_image()),
-                       caption="📄 Mana shunday dizayndagi taqdimotlar tayyorlayman.\n"
-                               "Mavzuni yozing, masalan: «Yaponiya tarixi 10 ta slayd».")
+                       caption=L(chat_id, "📄 Mana shunday dizayndagi taqdimotlar tayyorlayman.\n"
+                               "Mavzuni yozing, masalan: «Yaponiya tarixi 10 ta slayd»."))
     except Exception as e:
         print("Namuna yuborilmadi:", safe_err(e, 100))
 
@@ -3864,14 +4009,14 @@ def process_slide_job(chat_id: int, uid: int, topic: str, count: int, wait_msg, 
     try:
         if queued:
             try:
-                bot.edit_message_text("⚙️ Tayyorlanmoqda...", chat_id, wait_msg.message_id)
+                bot.edit_message_text(L(uid, "⚙️ Tayyorlanmoqda..."), chat_id, wait_msg.message_id)
             except Exception:
                 pass
         data = generate_slide_data(topic, count, extra_info=extra, deadline=time.time() + JOB_TIMEOUT_SEC, lang=lang)
         phase = "rendering"
         shown = localize_slides(data, lang)
         tpl_name = build_pptx(shown, out_file, get_template(uid), author=author, extra=extra, lang=lang)
-        left = "cheksiz" if uid in ADMIN_IDS else f"{get_credits(uid)} ta"
+        left = L(uid,"cheksiz") if uid in ADMIN_IDS else L(uid,f"{get_credits(uid)} ta")
         status = "✅ Qayta yaratildi!" if rebuild_source else "✅ Tayyor!"
         caption = f"{status}\n📌 Mavzu: {topic}\n📄 Slaydlar: {len(data)} bet"
         if data[0].get("source") == "Vikipediya":
@@ -3885,9 +4030,7 @@ def process_slide_job(chat_id: int, uid: int, topic: str, count: int, wait_msg, 
         did = save_delivery(uid, chat_id, topic, count, author, extra, lang, data,
                             origin="rebuild" if rebuild_source else "original",
                             parent_id=rebuild_source["did"] if rebuild_source else None)
-        with open(out_file, "rb") as f:
-            bot.send_document(chat_id, f, caption=caption, reply_markup=result_keyboard(did),
-                              visible_file_name=f"{pretty_name}.pptx")
+        send_presentation(chat_id, uid, did, out_file, pretty_name, caption)
         delivered = True   # fayl yetkazildi: shundan keyin xato bo'lsa ham kredit qaytarilmaydi
         finish_status(chat_id, wait_msg, "✅ Taqdimot tayyor. Fayl yuborildi.", uid)
         try:
@@ -3929,16 +4072,16 @@ def start_slide_generation(chat_id: int, uid: int, topic: str, count: int, autho
             position = jobs_waiting + jobs_running
     kb = main_menu_keyboard(uid)
     if reason == "busy_user":
-        bot.send_message(chat_id, "⏳ Oldingi so'rovingiz hali tayyorlanmoqda. Tayyor bo'lgach yangisini yuboring.", reply_markup=kb)
+        bot.send_message(chat_id, L(uid, "⏳ Oldingi so'rovingiz hali tayyorlanmoqda. Tayyor bo'lgach yangisini yuboring."), reply_markup=kb)
         return False
     if reason == "queue_full":
-        bot.send_message(chat_id, "😔 Hozir so'rovlar juda ko'p. Bir necha daqiqadan keyin qayta urinib ko'ring. (Balansingizdan yechilmadi.)", reply_markup=kb)
+        bot.send_message(chat_id, L(uid, "😔 Hozir so'rovlar juda ko'p. Bir necha daqiqadan keyin qayta urinib ko'ring. (Balansingizdan yechilmadi.)"), reply_markup=kb)
         return False
     if not free and not try_consume(uid):
         with job_lock:
             jobs_waiting -= 1
             active_users.discard(uid)
-        bot.send_message(chat_id, "😔 Bepul slaydlaringiz tugadi.\n\n" + invite_text(uid), reply_markup=kb)
+        bot.send_message(chat_id, L(uid, "😔 Bepul slaydlaringiz tugadi.\n\n" + invite_text(uid)), reply_markup=kb)
         return False
 
     queued = position > SLIDE_WORKERS
@@ -3949,7 +4092,7 @@ def start_slide_generation(chat_id: int, uid: int, topic: str, count: int, autho
         wait_text = "⏳ Tayyorlanmoqda..."
     wait_msg = None
     try:
-        wait_msg = bot.send_message(chat_id, wait_text)
+        wait_msg = bot.send_message(chat_id, L(uid, wait_text))
         slide_pool.submit(process_slide_job, chat_id, uid, topic, count, wait_msg, queued, author, extra, lang, free, rebuild_source)
         return True
     except Exception as e:
@@ -3978,10 +4121,10 @@ REJECT_TEXT = {
 }
 
 
-def zip_keyboard():
+def zip_keyboard(uid=None):
     B = telebot.types.InlineKeyboardButton
     kb = telebot.types.InlineKeyboardMarkup()
-    kb.row(B("📦 ZIP qilish", callback_data="zip:run"), B("🗑 Tozalash", callback_data="zip:clear"))
+    kb.row(B(L(uid, "📦 ZIP qilish"), callback_data="zip:run"), B(L(uid, "🗑 Tozalash"), callback_data="zip:clear"))
     return kb
 
 
@@ -4014,13 +4157,13 @@ def flush_upload_batch(uid: int):
         lines.append(f"✅ {b['added']} ta fayl qo'shildi. Jami: {len(get_user_files(uid))} ta.")
         lines.append(f"📊 Limit: {file_limit_text(uid)}")
     for kind, n in b["rej"].items():
-        lines.append(REJECT_TEXT[kind].format(n=n, mb=FILE_MAX_MB, lim=FILE_DAILY_LIMIT))
+        lines.append(L(uid, REJECT_TEXT[kind].format(n=n, mb=FILE_MAX_MB, lim=FILE_DAILY_LIMIT)))
     if b["added"]:
         lines.append("")
         lines.append("Yana fayl yuboring yoki pastdagi tugma bilan ZIP qiling.")
         lines.append(f"⏱ Fayllar {FILE_TTL_MIN} daqiqadan keyin o'chiriladi.")
     try:
-        bot.reply_to(b["msg"], "\n".join(lines), reply_markup=zip_keyboard() if b["added"] else None)
+        bot.reply_to(b["msg"], L(uid, "\n".join(lines)), reply_markup=zip_keyboard(uid) if b["added"] else None)
     except Exception as e:
         print("Fayl xabarini yuborib bo'lmadi:", safe_err(e))
 
@@ -4061,22 +4204,22 @@ def run_zip(uid: int, chat_id: int):
     try:
         files = get_user_files(uid)
         if not files:
-            bot.send_message(chat_id, "Hali hech qanday fayl yuborilmadi.\n\nFayllarni yuboring, keyin ZIP qiling.", reply_markup=kb)
+            bot.send_message(chat_id, L(uid, "Hali hech qanday fayl yuborilmadi.\n\nFayllarni yuboring, keyin ZIP qiling."), reply_markup=kb)
             return
         if len(files) == 1:
             item = files[0]
             try:
                 with open(item["path"], "rb") as f:
-                    bot.send_document(chat_id, f, caption=f"📄 {item['name']}", visible_file_name=item["name"], reply_markup=kb)
+                    bot.send_document(chat_id, f, caption=L(uid, f"📄 {item['name']}"), visible_file_name=item["name"], reply_markup=kb)
             except Exception as e:
                 print("Faylni yuborishda xato:", safe_err(e))
-                bot.send_message(chat_id, "❌ Faylni yuborib bo'lmadi, qayta urinib ko'ring.", reply_markup=kb)
+                bot.send_message(chat_id, L(uid, "❌ Faylni yuborib bo'lmadi, qayta urinib ko'ring."), reply_markup=kb)
                 return
             clear_user_files(uid)
             return
 
         parts = split_parts(files, ZIP_PART_MB * MB)
-        wait = bot.send_message(chat_id, f"📦 {len(files)} ta fayl ZIP qilinmoqda...")
+        wait = bot.send_message(chat_id, L(uid, f"📦 {len(files)} ta fayl ZIP qilinmoqda..."))
         stamp = uuid.uuid4().hex[:10]
         created = []
         try:
@@ -4089,7 +4232,7 @@ def run_zip(uid: int, chat_id: int):
                 else:
                     caption = f"✅ ZIP {i}/{len(parts)}: {len(part)} ta fayl (hajm katta bo'lgani uchun qismlarga bo'lindi)"
                 with open(zip_name, "rb") as f:
-                    bot.send_document(chat_id, f, caption=caption, reply_markup=kb)
+                    bot.send_document(chat_id, f, caption=L(uid, caption), reply_markup=kb)
                 _remove(zip_name)
             finish_status(chat_id, wait, "✅ ZIP tayyor. Fayllar yuborildi.", uid)
             clear_user_files(uid)
@@ -4275,14 +4418,14 @@ if bot:
                     _notice_at.pop(k, None)
             _notice_at[uid] = now
             try:
-                bot.reply_to(message, CLOSED_TEXT)
+                bot.reply_to(message, L(message.from_user.id, CLOSED_TEXT))
             except Exception:
                 pass
 
     @bot.callback_query_handler(func=lambda c: _from_id(c) is not None and _from_id(c) not in ADMIN_IDS and is_closed())
     def closed_gate_cb(call):
         try:
-            bot.answer_callback_query(call.id, "Bot hozir yangilanmoqda, birozdan keyin urinib ko'ring")
+            bot.answer_callback_query(call.id, L(call.from_user.id, "Bot hozir yangilanmoqda, birozdan keyin urinib ko'ring"))
         except Exception:
             pass
 
@@ -4293,7 +4436,7 @@ if bot:
 
     def ack(call, text=None, alert=False):
         try:
-            bot.answer_callback_query(call.id, text, show_alert=alert)
+            bot.answer_callback_query(call.id, L(call.from_user.id, text), show_alert=alert)
         except Exception:
             pass
 
@@ -4309,15 +4452,15 @@ if bot:
             rec = feedback_waiting(uid, chat_id)
             if not rec:
                 return
-            if text in {v for k, v in globals().items() if k.startswith("BTN_") and isinstance(v, str)}:
-                bot.reply_to(message, "Avval shikoyatingizni yozing yoki /cancel orqali yoping.")
+            if interface.canonical(text) in {v for k, v in globals().items() if k.startswith("BTN_") and isinstance(v, str)}:
+                bot.reply_to(message, L(uid, "Avval shikoyatingizni yozing yoki /cancel orqali yoping."))
                 return
             if len(text) < 3 or len(text) > FB_TEXT_MAX:
-                bot.reply_to(message, f"Shikoyatingizni 3–{FB_TEXT_MAX} belgi orasida yozing yoki /cancel orqali yoping.")
+                bot.reply_to(message, L(uid, f"Shikoyatingizni 3–{FB_TEXT_MAX} belgi orasida yozing yoki /cancel orqali yoping."))
                 return
             if close_feedback(rec, reason="other", detail=text):
                 notify_complaint(rec, text)
-                bot.reply_to(message, "✅ Shikoyatingiz qabul qilindi. Fikringiz uchun rahmat!",
+                bot.reply_to(message, L(uid, "✅ Shikoyatingiz qabul qilindi. Fikringiz uchun rahmat!"),
                              reply_markup=main_menu_keyboard(uid))
 
     # ------------------------------------------------ /start va pastki menyu
@@ -4350,28 +4493,28 @@ if bot:
             try:
                 bot.send_message(
                     inviter,
-                    f"🎉 Do'stingiz botga qo'shildi! Sizga +{REFERRAL_BONUS} bepul slayd berildi.\n"
-                    f"Hozir balansingiz: {get_credits(inviter)} ta.",
+                    L(inviter, f"🎉 Do'stingiz botga qo'shildi! Sizga +{REFERRAL_BONUS} bepul slayd berildi.\n"
+                    f"Hozir balansingiz: {get_credits(inviter)} ta."),
                 )
             except Exception as e:
                 print("Taklif qilganga xabar yuborilmadi:", safe_err(e, 100))
-        greet = "Salom! 👋" if is_new else "Qaytganingiz bilan! 👋"
-        bonus = f"\n🎁 Sizga {FREE_START} ta bepul slayd berildi." if is_new else ""
-        credits = "cheksiz" if uid in ADMIN_IDS else f"{get_credits(uid)} ta"
+        greet = L(uid,"Salom! 👋" if is_new else "Qaytganingiz bilan! 👋")
+        bonus = L(uid,f"\n🎁 Sizga {FREE_START} ta bepul slayd berildi.") if is_new else ""
+        credits = L(uid,"cheksiz") if uid in ADMIN_IDS else L(uid,f"{get_credits(uid)} ta")
         bot.reply_to(
             message,
-            f"{greet} Men mavzu bo'yicha tayyor taqdimot (slayd) yasab beraman.{bonus}\n\n"
-            + news_block()
-            + "📌 Boshlash uchun pastdagi «📊 Taqdimot yaratish» tugmasini bosing yoki mavzuni yozing.\n"
+            L(uid,f"{greet} Men mavzu bo'yicha tayyor taqdimot (slayd) yasab beraman.")+bonus+"\n\n"
+            + (L(uid,"📢 Yangilik:")+"\n"+get_setting("news").strip()+"\n\n" if get_setting("news").strip() else "")
+            + L(uid,"📌 Boshlash uchun pastdagi «📊 Taqdimot yaratish» tugmasini bosing yoki mavzuni yozing.\n"
             "Masalan: Menejment asoslari 12 ta slayd\n\n"
-            f"💳 Balans: {credits} slayd\n\n" + invite_text(uid),
+            f"💳 Balans: {credits} slayd\n\n") + invite_text(uid),
             reply_markup=main_menu_keyboard(uid),
         )
         if is_new:
             threading.Thread(target=send_sample, args=(message.chat.id,), daemon=True).start()
 
     @bot.message_handler(commands=["help", "yordam"])
-    @bot.message_handler(func=lambda m: (m.text or "").strip() == BTN_HELP)
+    @bot.message_handler(func=lambda m: interface.canonical((m.text or "").strip()) == BTN_HELP)
     def cmd_help(message):
         if not guard(message):
             return
@@ -4380,37 +4523,174 @@ if bot:
         if uid in ADMIN_IDS:
             bot.reply_to(message, ADMIN_HELP, reply_markup=main_menu_keyboard(uid))
             return
-        bot.reply_to(message, HELP_TEXT, parse_mode="HTML", reply_markup=main_menu_keyboard(uid))
+        bot.reply_to(message, interface.HELP.get(get_ui_lang(uid), HELP_TEXT), parse_mode="HTML", reply_markup=main_menu_keyboard(uid))
 
-    def open_language_menu(uid, chat_id, custom=False):
+    def apply_interface(uid, chat_id, code):
+        if not set_ui_lang(uid, code):
+            return
+        d = get_draft(uid)
+        if d and "topic" in d and not d.get("lang_override"):
+            d["lang"] = code
+            set_draft(uid,d)
+            refresh_panel(uid)
+        if uid not in ADMIN_IDS:
+            try:
+                bot.set_my_commands([telebot.types.BotCommand(cmd,L(uid,label)) for cmd,label in (
+                    ("start","↩️ Asosiy menyu"),("shablon",BTN_TEMPLATES),("balans",BTN_BALANCE),
+                    ("zip",BTN_ZIP),("settings",BTN_SETTINGS),("yangilik",BTN_NEWS),("help",BTN_HELP))],
+                    scope=telebot.types.BotCommandScopeChat(chat_id))
+            except Exception as e:
+                print("Interfeys buyruqlari:",safe_err(e,100))
+        bot.send_message(chat_id, L(uid, f"✅ Interfeys tili: {interface.NAMES[code]}"), reply_markup=main_menu_keyboard(uid))
+
+    def apply_output_format(uid, chat_id, fmt):
+        if not isinstance(fmt, str) or fmt not in ("pptx", "pdf", "both"):
+            return
+        set_setting(f"output_format:{uid}", fmt)
+        label = {"pptx":"PowerPoint (.pptx)", "pdf":"PDF (.pdf)", "both":"PowerPoint + PDF"}[fmt]
+        bot.send_message(chat_id, L(uid, f"✅ Fayl formati: {label}"), reply_markup=main_menu_keyboard(uid))
+
+    @bot.callback_query_handler(func=lambda c:(c.data or "").startswith("pdf:"))
+    def cb_pdf(call):
+        uid = call.from_user.id
+        chat_id = call.message.chat.id
+        if not is_private(call.message) or chat_id != uid or is_banned(uid) or not cb_flood_ok(uid):
+            return ack(call)
+        try:
+            did = int(call.data.split(":", 1)[1])
+        except ValueError:
+            return ack(call)
+        if not pdf_files(did, uid, chat_id) or feedback_open_for_delivery(uid, chat_id, did):
+            return ack(call, "Bu fayl mavjud emas.", True)
+        if not _pdf_slots.acquire(blocking=False):
+            return ack(call, "PDF navbati band. Birozdan keyin qayta urinib ko'ring.", True)
+        ack(call, "PDF tayyorlanmoqda...")
+        try:
+            _pdf_pool.submit(process_pdf_request, uid, chat_id, did)
+        except Exception:
+            _pdf_slots.release()
+            ack(call)
+
+    def show_settings(uid, chat_id):
+        B = telebot.types.InlineKeyboardButton
+        kb = telebot.types.InlineKeyboardMarkup()
+        kb.row(*[B(("✓ " if code==get_ui_lang(uid) else "")+name, callback_data="setui:"+code) for code,name in interface.NAMES.items()])
+        kb.row(*[B(("✓ " if fmt == get_output_format(uid) else "") + label, callback_data="setfmt:"+fmt)
+                 for fmt,label in (("pptx","PPTX"),("pdf","PDF"),("both",L(uid,"Ikkalasi ham")))])
+        for label,action in ((BTN_LANGUAGE,"lang"),(BTN_INVITE,"invite"),(BTN_PROMO,"promo"),(BTN_HELP,"help")):
+            kb.row(B(L(uid,label),callback_data="setact:"+action))
+        kb.row(B(L(uid,BTN_LANG_BACK),callback_data="setact:back"))
+        bot.send_message(chat_id,L(uid,"⚙️ Sozlamalar"),reply_markup=kb)
+
+    @bot.message_handler(commands=["settings", "sozlamalar"])
+    @bot.message_handler(func=lambda m: interface.canonical((m.text or "").strip()) == BTN_SETTINGS)
+    def cmd_settings(message):
+        if is_private(message) and guard(message):
+            show_settings(message.from_user.id,message.chat.id)
+
+    def settings_action(uid, chat_id, action):
+        if action == "invite":
+            bot.send_message(chat_id, invite_text(uid), reply_markup=invite_keyboard(uid))
+        elif action == "promo":
+            ask_promo(chat_id,uid)
+        elif action == "help":
+            bot.send_message(chat_id, interface.HELP.get(get_ui_lang(uid), HELP_TEXT), parse_mode="HTML",reply_markup=main_menu_keyboard(uid))
+        elif action == "lang":
+            open_language_menu(uid,chat_id,scope="default")
+        elif action == "back":
+            bot.send_message(chat_id,L(uid,BTN_LANG_BACK),reply_markup=main_menu_keyboard(uid))
+
+    @bot.callback_query_handler(func=lambda c:(c.data or "").startswith(("setui:","setact:","setfmt:")))
+    def cb_settings(call):
+        uid=call.from_user.id
+        if not is_private(call.message) or call.message.chat.id!=uid or is_banned(uid) or not cb_flood_ok(uid):
+            return ack(call)
+        kind,code=call.data.split(":",1)
+        ack(call)
+        if kind=="setui":
+            apply_interface(uid,uid,code)
+        elif kind=="setfmt":
+            apply_output_format(uid,uid,code)
+        elif code in ("invite","promo","help","lang","back"):
+            settings_action(uid,uid,code)
+
+    def open_draft_language(uid,chat_id,d):
+        choices=language_menu.choices(get_setting(f"languages:{uid}",""),d.get("lang") or get_lang(uid))
+        d["lang_choices"]=[c for c,_ in choices]
+        d["step"]="draft_lang_pick"
+        d["lang_scope"]="draft"
+        set_draft(uid,d)
+        B=telebot.types.InlineKeyboardButton
+        kb=telebot.types.InlineKeyboardMarkup(row_width=2)
+        buttons=[B(("✓ " if c==d.get("lang") else "")+L(uid,label),callback_data=f"dlang:{i}") for i,(c,label) in enumerate(choices)]
+        kb.add(*buttons)
+        kb.row(B(L(uid,BTN_LANG_CUSTOM),callback_data="dlang:custom"),B(L(uid,"↩️ Orqaga"),callback_data="dlang:back"))
+        try:
+            bot.edit_message_text(L(uid,"🌐 Taqdimot qaysi tilda tayyorlansin?"),chat_id,d["panel_msg_id"],reply_markup=kb)
+        except Exception as e:
+            if "not modified" not in str(e).lower():
+                sent=bot.send_message(chat_id,L(uid,"🌐 Taqdimot qaysi tilda tayyorlansin?"),reply_markup=kb)
+                d["panel_msg_id"]=sent.message_id
+
+    @bot.callback_query_handler(func=lambda c:(c.data or "").startswith("dlang:"))
+    def cb_draft_language(call):
+        uid=call.from_user.id
+        if not is_private(call.message) or call.message.chat.id!=uid or is_banned(uid) or not cb_flood_ok(uid):
+            return ack(call)
+        d=get_draft(uid)
+        if not d or "topic" not in d or d.get("step") not in ("draft_lang_pick","lang_custom") or d.get("panel_msg_id")!=call.message.message_id:
+            return ack(call,L(uid,"Bu oyna eskirgan. Oxirgi taqdimot oynasidan foydalaning."),alert=True)
+        action=call.data.split(":",1)[1]
+        ack(call)
+        if action=="back":
+            d["step"]=None
+            d.pop("lang_scope",None)
+            refresh_panel(uid)
+        elif action=="custom":
+            d["step"]="lang_custom"
+            kb=telebot.types.InlineKeyboardMarkup()
+            kb.row(telebot.types.InlineKeyboardButton(L(uid,"↩️ Orqaga"),callback_data="dlang:back"))
+            bot.edit_message_text(L(uid,"🌐 Istalgan til nomini yozing. Masalan: Italian yoki हिन्दी."),uid,d["panel_msg_id"],reply_markup=kb)
+        elif action.isdigit() and int(action)<len(d.get("lang_choices",[])):
+            code=d["lang_choices"][int(action)]
+            if valid_language(code):
+                finish_language_menu(uid,uid,code,scope="draft")
+
+    def open_language_menu(uid, chat_id, custom=False, scope=None):
         cancel_wait(uid)
         d = get_draft(uid)
         if not d:
             d = {}
         d["step"] = "lang_custom" if custom else "lang_pick"
+        d["lang_scope"] = scope or d.get("lang_scope") or ("draft" if "topic" in d else "default")
         set_draft(uid, d)
         if custom:
             text = "🌐 Istalgan til nomini yozing. Masalan: Italian yoki हिन्दी."
         else:
             text = ("🌐 Taqdimot qaysi tilda tayyorlansin?\n"
                     "Mavzuni istalgan tilda yozishingiz mumkin.")
-        bot.send_message(chat_id, text, reply_markup=lang_keyboard(custom, uid))
+        bot.send_message(chat_id, L(uid, text), reply_markup=lang_keyboard(custom, uid))
 
-    def finish_language_menu(uid, chat_id, code=None):
+    def finish_language_menu(uid, chat_id, code=None, scope=None):
         d = get_draft(uid)
+        has_topic=bool(d and "topic" in d)
+        selected_scope=scope or (d.get("lang_scope") if d else None) or ("draft" if has_topic else "default")
         if code is not None:
-            set_lang(uid, code)
-        if d and "topic" in d:
-            if d.get("step") in ("lang_pick", "lang_custom"):
-                d["step"] = None
-            if code is not None:
-                d["lang"] = code
-            set_draft(uid, d)
+            set_lang(uid, code, persist_default=selected_scope!="draft" or not has_topic)
+        if has_topic:
+            if d.get("step") in ("lang_pick","lang_custom","draft_lang_pick"):
+                d["step"]=None
+            d.pop("lang_scope",None)
+            if code is not None and (selected_scope=="draft" or not d.get("lang_override")):
+                d["lang"]=code
+                if selected_scope=="draft":
+                    d["lang_override"]=True
+            set_draft(uid,d)
             refresh_panel(uid)
-        elif d and d.get("step") in ("lang_pick", "lang_custom"):
+        elif d and d.get("step") in ("lang_pick","lang_custom"):
             clear_draft(uid)
-        text = f"✅ Taqdimot tili: {language_label(code)}" if code is not None else "↩️ Asosiy menyu"
-        bot.send_message(chat_id, text, reply_markup=main_menu_keyboard(uid))
+        text=f"✅ Taqdimot tili: {language_label(code)}" if code is not None else BTN_LANG_BACK
+        bot.send_message(chat_id,L(uid,text),reply_markup=main_menu_keyboard(uid))
 
     def parse_language_name(name):
         name = name.strip()
@@ -4418,7 +4698,7 @@ if bot:
         return code if valid_language(code) else None
 
     @bot.message_handler(commands=["til", "lang"])
-    @bot.message_handler(func=lambda m: (m.text or "").strip() == BTN_LANGUAGE)
+    @bot.message_handler(func=lambda m: interface.canonical((m.text or "").strip()) == BTN_LANGUAGE)
     def btn_language(message):
         if not is_private(message) or not guard(message):
             return
@@ -4427,56 +4707,56 @@ if bot:
         if len(parts) == 2 and parts[0].startswith("/"):
             code = parse_language_name(parts[1])
             if code is None:
-                bot.reply_to(message, "Til nomini 1–40 harf bilan yozing. Masalan: /til Italian")
+                bot.reply_to(message, L(uid, "Til nomini 1–40 harf bilan yozing. Masalan: /til Italian"))
                 return
             cancel_wait(uid)
             finish_language_menu(uid, chat_id, code)
             return
         open_language_menu(uid, chat_id)
 
-    @bot.message_handler(func=lambda m: (m.text or "").strip() == BTN_CREATE)
+    @bot.message_handler(func=lambda m: interface.canonical((m.text or "").strip()) == BTN_CREATE)
     def btn_create(message):
         if not guard(message):
             return
         uid = message.from_user.id
         cancel_wait(uid)
         if uid not in ADMIN_IDS and get_credits(uid) <= 0:
-            bot.reply_to(message, "😔 Bepul slaydlaringiz tugadi.\n\n" + invite_text(uid), reply_markup=invite_keyboard(uid))
+            bot.reply_to(message, L(uid, "😔 Bepul slaydlaringiz tugadi.\n\n" + invite_text(uid)), reply_markup=invite_keyboard(uid))
             return
         bot.reply_to(
             message,
-            "✍️ Mavzu va slaydlar sonini yozib yuboring.\n\nMasalan: <i>Menejment asoslari 12 ta slayd</i>\n\n"
-            "Keyin xohlasangiz Ism familiya va qo'shimcha ma'lumot kiritasiz, yoki ▶️ Davom etasiz.",
+            L(uid, "✍️ Mavzu va slaydlar sonini yozib yuboring.\n\nMasalan: <i>Menejment asoslari 12 ta slayd</i>\n\n"
+            "Keyin xohlasangiz Ism familiya va qo'shimcha ma'lumot kiritasiz, yoki ▶️ Davom etasiz."),
             parse_mode="HTML", reply_markup=main_menu_keyboard(uid),
         )
 
     @bot.message_handler(commands=["balans", "balance", "hisob"])
-    @bot.message_handler(func=lambda m: (m.text or "").strip() == BTN_BALANCE)
+    @bot.message_handler(func=lambda m: interface.canonical((m.text or "").strip()) == BTN_BALANCE)
     def cmd_balance(message):
         if not guard(message):
             return
         uid = message.from_user.id
         cancel_wait(uid)
-        bot.reply_to(message, balance_text(uid), reply_markup=balance_keyboard())
+        bot.reply_to(message, L(uid, balance_text(uid)), reply_markup=balance_keyboard(uid))
 
     @bot.message_handler(commands=["taklif", "invite"])
-    @bot.message_handler(func=lambda m: (m.text or "").strip() == BTN_INVITE)
+    @bot.message_handler(func=lambda m: interface.canonical((m.text or "").strip()) == BTN_INVITE)
     def cmd_invite(message):
         if not guard(message):
             return
         uid = message.from_user.id
         cancel_wait(uid)
-        bot.reply_to(message, invite_text(uid), reply_markup=invite_keyboard(uid))
+        bot.reply_to(message, L(uid, invite_text(uid)), reply_markup=invite_keyboard(uid))
 
     @bot.message_handler(commands=["shablon", "template", "dizayn"])
-    @bot.message_handler(func=lambda m: (m.text or "").strip() == BTN_TEMPLATES)
+    @bot.message_handler(func=lambda m: interface.canonical((m.text or "").strip()) == BTN_TEMPLATES)
     def cmd_template(message):
         if not guard(message) or not flood_ok(message.from_user.id):
             return
         uid = message.from_user.id
         cancel_wait(uid)
         if MINIAPP_URL:   # eski klaviatura yoki /shablon: yangi klaviatura bilan Mini App tugmasini ko'rsatamiz
-            bot.reply_to(message, "🎨 Shablonlarni ko'rish va tanlash uchun pastdagi «🎨 Shablonlar» tugmasini bosing 👇",
+            bot.reply_to(message, L(uid, "🎨 Shablonlarni ko'rish va tanlash uchun pastdagi «🎨 Shablonlar» tugmasini bosing 👇"),
                          reply_markup=main_menu_keyboard(uid))
             return
         send_all_templates(message.chat.id, uid)
@@ -4487,7 +4767,7 @@ if bot:
             d["step"] = "promo"
         else:
             set_draft(uid, {"step": "promo"})
-        bot.send_message(chat_id, "🎟 Promokodni yuboring (masalan: BAHOR).\nBekor qilish: /cancel",
+        bot.send_message(chat_id, L(uid, "🎟 Promokodni yuboring (masalan: BAHOR).\nBekor qilish: /cancel"),
                          reply_markup=main_menu_keyboard(uid))
 
     def do_redeem(chat_id: int, uid: int, code: str):
@@ -4495,10 +4775,10 @@ if bot:
             return
         ok, res = redeem_promo(uid, code)
         if ok:
-            bot.send_message(chat_id, f"🎉 Promokod qabul qilindi! Sizga +{res} bepul slayd berildi.\n💳 Balans: {get_credits(uid)} ta",
+            bot.send_message(chat_id, L(uid, f"🎉 Promokod qabul qilindi! Sizga +{res} bepul slayd berildi.\n💳 Balans: {get_credits(uid)} ta"),
                              reply_markup=main_menu_keyboard(uid))
         else:
-            bot.send_message(chat_id, f"❌ {res}", reply_markup=main_menu_keyboard(uid))
+            bot.send_message(chat_id, L(uid, f"❌ {res}"), reply_markup=main_menu_keyboard(uid))
 
     @bot.message_handler(commands=["promo", "kod"])
     def cmd_promo(message):
@@ -4511,13 +4791,13 @@ if bot:
         else:
             ask_promo(message.chat.id, uid)
 
-    @bot.message_handler(func=lambda m: (m.text or "").strip() == BTN_PROMO)
+    @bot.message_handler(func=lambda m: interface.canonical((m.text or "").strip()) == BTN_PROMO)
     def btn_promo(message):
         if guard(message):
             ask_promo(message.chat.id, message.from_user.id)
 
     @bot.message_handler(commands=["zip"])
-    @bot.message_handler(func=lambda m: (m.text or "").strip() == BTN_ZIP)
+    @bot.message_handler(func=lambda m: interface.canonical((m.text or "").strip()) == BTN_ZIP)
     def cmd_zip(message):
         if not guard(message):
             return
@@ -4526,8 +4806,8 @@ if bot:
         if not get_user_files(uid):
             bot.reply_to(
                 message,
-                f"📦 Fayllarni ZIP qilish uchun avval fayllarni yuboring (kuniga {FILE_DAILY_LIMIT} tagacha, "
-                f"{FILE_TTL_MIN} daqiqa saqlanadi). Keyin shu tugmani qayta bosing.",
+                L(uid, f"📦 Fayllarni ZIP qilish uchun avval fayllarni yuboring (kuniga {FILE_DAILY_LIMIT} tagacha, "
+                f"{FILE_TTL_MIN} daqiqa saqlanadi). Keyin shu tugmani qayta bosing."),
                 reply_markup=main_menu_keyboard(uid),
             )
             return
@@ -4538,22 +4818,24 @@ if bot:
         if not guard(message):
             return
         clear_user_files(message.from_user.id)
-        bot.reply_to(message, "🗑 Yig'ilgan fayllar tozalandi.", reply_markup=main_menu_keyboard(message.from_user.id))
+        bot.reply_to(message, L(message.from_user.id, "🗑 Yig'ilgan fayllar tozalandi."), reply_markup=main_menu_keyboard(message.from_user.id))
 
     @bot.message_handler(commands=["yangilik", "news"])
-    @bot.message_handler(func=lambda m: (m.text or "").strip() == BTN_NEWS)
+    @bot.message_handler(func=lambda m: interface.canonical((m.text or "").strip()) == BTN_NEWS)
     def cmd_news(message):
         if not is_private(message) or not guard(message):
             return
         cancel_wait(message.from_user.id)
-        block = news_block()
+        uid=message.from_user.id
+        news=get_setting("news").strip()
+        block=(L(uid,"📢 Yangilik:")+"\n"+news) if news else ""
         if NEWS_CHANNEL:
             kb = telebot.types.InlineKeyboardMarkup()
-            kb.add(telebot.types.InlineKeyboardButton("📢 Rasmiy kanal", url=f"https://t.me/{NEWS_CHANNEL[1:]}"))
+            kb.add(telebot.types.InlineKeyboardButton(L(uid, "📢 Rasmiy kanal"), url=f"https://t.me/{NEWS_CHANNEL[1:]}"))
             bot.reply_to(message, (block.strip() + "\n\n" if block else "") +
-                         "eTaqdimot yangiliklari va e'lonlari rasmiy kanalimizda.", reply_markup=kb)
+                         L(uid,"eTaqdimot yangiliklari va e'lonlari rasmiy kanalimizda."), reply_markup=kb)
         else:
-            bot.reply_to(message, block.strip() if block else "📢 Hozircha yangilik yo'q.",
+            bot.reply_to(message, block.strip() if block else L(uid,"📢 Hozircha yangilik yo'q."),
                          reply_markup=main_menu_keyboard(message.from_user.id))
 
     @bot.message_handler(commands=["cancel", "bekor"])
@@ -4563,7 +4845,7 @@ if bot:
         edit_pending.pop(uid, None)
         clear_draft(uid)
         pending_actions.pop(uid, None)
-        bot.reply_to(message, "❌ Bekor qilindi.", reply_markup=main_menu_keyboard(uid))
+        bot.reply_to(message, L(uid, "❌ Bekor qilindi."), reply_markup=main_menu_keyboard(uid))
 
     # ------------------------------------------------ tugmalar (inline)
     @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("menu:"))
@@ -4578,12 +4860,12 @@ if bot:
         action = call.data.split(":", 1)[1]
         chat_id = call.message.chat.id
         if action == "invite":
-            bot.send_message(chat_id, invite_text(uid), reply_markup=invite_keyboard(uid))
+            bot.send_message(chat_id, L(uid, invite_text(uid)), reply_markup=invite_keyboard(uid))
         elif action == "promo":
             ask_promo(chat_id, uid)
         elif action == "tpl":
             if MINIAPP_URL:
-                bot.send_message(chat_id, "🎨 Shablonlarni ko'rish va tanlash uchun pastdagi «🎨 Shablonlar» tugmasini bosing 👇",
+                bot.send_message(chat_id, L(uid, "🎨 Shablonlarni ko'rish va tanlash uchun pastdagi «🎨 Shablonlar» tugmasini bosing 👇"),
                                  reply_markup=main_menu_keyboard(uid))
             else:
                 send_all_templates(chat_id, uid)
@@ -4607,7 +4889,7 @@ if bot:
         set_template(uid, n)
         ack(call, f"✅ Tanlandi: {TEMPLATE_BY_ID[n]['name'] if n else 'Tasodifiy'}")
         try:
-            bot.edit_message_caption(template_caption(uid), call.message.chat.id, call.message.message_id,
+            bot.edit_message_caption(L(uid, template_caption(uid)), call.message.chat.id, call.message.message_id,
                                      reply_markup=template_keyboard(uid))
         except Exception as e:
             if "not modified" not in str(e):
@@ -4628,7 +4910,7 @@ if bot:
         ack(call)
         chat_id, mid = call.message.chat.id, call.message.message_id
         try:
-            media = telebot.types.InputMediaPhoto(_single_media(tid), caption=single_caption(tid, uid))
+            media = telebot.types.InputMediaPhoto(_single_media(tid), caption=L(uid, single_caption(tid, uid)))
             sent = bot.edit_message_media(media, chat_id, mid, reply_markup=single_template_keyboard(tid, uid))
             if getattr(sent, "photo", None):
                 _single_file_ids[tid] = sent.photo[-1].file_id
@@ -4654,7 +4936,7 @@ if bot:
         set_template(uid, tid)
         ack(call, f"✅ Tanlandi: {TEMPLATE_BY_ID[tid]['name']}")
         try:
-            bot.edit_message_caption(single_caption(tid, uid), call.message.chat.id, call.message.message_id,
+            bot.edit_message_caption(L(uid, single_caption(tid, uid)), call.message.chat.id, call.message.message_id,
                                      reply_markup=single_template_keyboard(tid, uid))
         except Exception as e:
             if "not modified" not in str(e):
@@ -4683,7 +4965,7 @@ if bot:
         else:
             clear_user_files(uid)
             ack(call, "Tozalandi")
-            bot.send_message(chat_id, "🗑 Yig'ilgan fayllar tozalandi.", reply_markup=main_menu_keyboard(uid))
+            bot.send_message(chat_id, L(uid, "🗑 Yig'ilgan fayllar tozalandi."), reply_markup=main_menu_keyboard(uid))
 
     @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("draft:"))
     def cb_draft(call):
@@ -4712,10 +4994,10 @@ if bot:
                                              author=d.get("author", ""), extra=d.get("extra", ""), lang=d.get("lang") or "uz")
             if started:
                 if d.get("step") in ("lang_pick", "lang_custom"):
-                    bot.send_message(chat_id, "↩️ Asosiy menyu", reply_markup=main_menu_keyboard(uid))
+                    bot.send_message(chat_id, L(uid, "↩️ Asosiy menyu"), reply_markup=main_menu_keyboard(uid))
                 delete_quietly(chat_id, d.get("prompt_msg_id"))
                 try:
-                    bot.edit_message_text(f"✅ So'rov qabul qilindi!\n📌 Mavzu: {d['topic']}", chat_id, call.message.message_id)
+                    bot.edit_message_text(L(uid, f"✅ So'rov qabul qilindi!\n📌 Mavzu: {d['topic']}"), chat_id, call.message.message_id)
                 except Exception:
                     pass
             else:
@@ -4740,14 +5022,14 @@ if bot:
                 text = ("📝 Qo'shimcha ma'lumot yozing (masalan: TATU, 305-guruh, o'qituvchi: Karimov A.).\n"
                         "U titul slaydda ham ko'rinadi va slayd mazmuniga ko'rsatma bo'ladi.")
             kb = telebot.types.InlineKeyboardMarkup()
-            kb.add(telebot.types.InlineKeyboardButton("↩️ Orqaga", callback_data="draft:back"))
+            kb.add(telebot.types.InlineKeyboardButton(L(uid, "↩️ Orqaga"), callback_data="draft:back"))
             d["prompt_msg_id"] = None
             ack(call)
             try:
-                bot.edit_message_text(text, chat_id, d["panel_msg_id"], reply_markup=kb)
+                bot.edit_message_text(L(uid, text), chat_id, d["panel_msg_id"], reply_markup=kb)
             except Exception as e:
                 if "not modified" not in str(e).lower():
-                    sent = bot.send_message(chat_id, text, reply_markup=kb)
+                    sent = bot.send_message(chat_id, L(uid, text), reply_markup=kb)
                     delete_quietly(chat_id, d["panel_msg_id"])
                     d["panel_msg_id"] = sent.message_id
         elif action == "back":
@@ -4760,11 +5042,8 @@ if bot:
         elif action == "lang":
             if is_banned(uid):
                 return ack(call)
-            if MINIAPP_URL:
-                ack(call, "Pastdagi 🌐 Til tugmasini bosing.")
-            else:
-                ack(call)
-                open_language_menu(uid, chat_id)
+            ack(call)
+            open_draft_language(uid,chat_id,d)
         elif action == "tpl":
             ack(call)
             d["step"] = None
@@ -4774,7 +5053,7 @@ if bot:
                 # tg.sendData faqat pastki (reply) klaviaturadagi web_app tugmasidan ishlaydi
                 kb = telebot.types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True)
                 kb.row(templates_button(uid))
-                sent = bot.send_message(chat_id, "🎨 Shablon tanlash uchun pastdagi «🎨 Shablonlar» tugmasini bosing 👇",
+                sent = bot.send_message(chat_id, L(uid, "🎨 Shablon tanlash uchun pastdagi «🎨 Shablonlar» tugmasini bosing 👇"),
                                         reply_markup=kb)
                 d["prompt_msg_id"] = sent.message_id
             else:
@@ -4782,11 +5061,11 @@ if bot:
         elif action == "cancel":
             clear_draft(uid)
             if d.get("step") in ("lang_pick", "lang_custom"):
-                bot.send_message(chat_id, "↩️ Asosiy menyu", reply_markup=main_menu_keyboard(uid))
+                bot.send_message(chat_id, L(uid, "↩️ Asosiy menyu"), reply_markup=main_menu_keyboard(uid))
             delete_quietly(chat_id, d.get("prompt_msg_id"))
             ack(call, "Bekor qilindi")
             try:
-                bot.edit_message_text("❌ Bekor qilindi.", chat_id, call.message.message_id)
+                bot.edit_message_text(L(uid, "❌ Bekor qilindi."), chat_id, call.message.message_id)
             except Exception:
                 pass
 
@@ -4976,11 +5255,11 @@ if bot:
         ack(call)
         B = telebot.types.InlineKeyboardButton
         kb = telebot.types.InlineKeyboardMarkup()
-        kb.row(B("❌ Bekor qilish", callback_data="edc"))
+        kb.row(B(L(uid, "❌ Bekor qilish"), callback_data="edc"))
         sent = bot.send_message(
             chat_id,
-            "✏️ Nimani o'zgartirmoqchisiz? Oddiy so'zlar bilan yozing.\n\n"
-            "Masalan:\n• 3-slaydni qisqartiring\n• Xulosani kuchaytiring\n• Hamma matnni soddaroq qiling\n• Oxiriga «Tavsiyalar» slaydini qo'shing",
+            L(uid, "✏️ Nimani o'zgartirmoqchisiz? Oddiy so'zlar bilan yozing.\n\n"
+            "Masalan:\n• 3-slaydni qisqartiring\n• Xulosani kuchaytiring\n• Hamma matnni soddaroq qiling\n• Oxiriga «Tavsiyalar» slaydini qo'shing"),
             reply_markup=kb)
         edit_pending[uid] = {"did": did, "ts": time.time(), "prompt": sent.message_id,
                              "source_mid": call.message.message_id, "rated": source_already_rated(call.message)}
@@ -5406,7 +5685,7 @@ if bot:
         notified = ""
         if n > 0:
             try:
-                bot.send_message(row[0], f"🎁 Sizga +{n} bepul slayd berildi!\n💳 Balans: {new_balance} ta")
+                bot.send_message(row[0], L(row[0], f"🎁 Sizga +{n} bepul slayd berildi!\n💳 Balans: {new_balance} ta"))
             except Exception:
                 notified = "\n(foydalanuvchiga xabar yetmadi)"
         bot.reply_to(message, f"✅ {row[1] and '@' + row[1] or row[0]}: {n:+d}. Yangi balans: {new_balance}{notified}")
@@ -5662,12 +5941,25 @@ if bot:
             obj = json.loads(raw) if len(raw) <= 6000 else None
         except Exception:
             obj = None
+        if isinstance(obj,dict) and "ui" in obj:
+            code=obj.get("ui")
+            if isinstance(code,str) and code in interface.LANGS:
+                apply_interface(uid,message.chat.id,code)
+            return
+        if isinstance(obj,dict) and "format" in obj:
+            apply_output_format(uid,message.chat.id,obj.get("format"))
+            return
+        if isinstance(obj,dict) and "setting" in obj:
+            action=obj.get("setting")
+            if action in ("invite","promo","help","lang","back"):
+                settings_action(uid,message.chat.id,action)
+            return
         if isinstance(obj, dict) and "lang" in obj:
             code = obj.get("lang")
             if valid_language(code):
-                finish_language_menu(uid, message.chat.id, code)
+                finish_language_menu(uid, message.chat.id, code,scope="default" if obj.get("scope")=="default" else None)
             else:
-                bot.send_message(message.chat.id, "❌ Til nomi noto'g'ri.", reply_markup=main_menu_keyboard(uid))
+                bot.send_message(message.chat.id, L(uid, "❌ Til nomi noto'g'ri."), reply_markup=main_menu_keyboard(uid))
             return
         if isinstance(obj, dict) and "a" in obj:   # admin Mini App'i: shablon qo'shish/o'chirish/import
             admin_webapp_action(message, obj)
@@ -5679,21 +5971,21 @@ if bot:
             if tid != 0 and tid not in TEMPLATE_BY_ID:
                 raise ValueError("noma'lum shablon")
         except Exception:
-            bot.send_message(message.chat.id, "❌ Tanlovni o'qib bo'lmadi. Shablonlar oynasini qayta oching.",
+            bot.send_message(message.chat.id, L(uid, "❌ Tanlovni o'qib bo'lmadi. Shablonlar oynasini qayta oching."),
                          reply_markup=main_menu_keyboard(uid))
             return
         set_template(uid, tid)
         d = get_draft(uid)
         has_draft = bool(d and "topic" in d)
-        name = TEMPLATE_BY_ID[tid]["name"] if tid else "Tasodifiy (har safar boshqa)"
+        name = TEMPLATE_BY_ID[tid]["name"] if tid else L(uid,"Tasodifiy (har safar boshqa)")
         # klaviatura qayta yuboriladi: Mini App tugmasi yangi tanlovni (?cur=) biladigan bo'ladi
-        bot.send_message(message.chat.id, f"✅ Shablon tanlandi: {name}", reply_markup=main_menu_keyboard(uid))
+        bot.send_message(message.chat.id, L(uid, f"✅ Shablon tanlandi: {name}"), reply_markup=main_menu_keyboard(uid))
         if has_draft:   # qoralama oynasi chatning pastiga qayta chiqariladi
             delete_quietly(d.get("chat_id"), d.get("prompt_msg_id"))
             delete_quietly(d.get("chat_id"), d.get("panel_msg_id"))
             d["prompt_msg_id"] = None
-            sent = bot.send_message(message.chat.id, draft_summary_text(d, uid), parse_mode="HTML",
-                                    reply_markup=draft_keyboard(d))
+            sent = bot.send_message(message.chat.id, L(uid, draft_summary_text(d, uid)), parse_mode="HTML",
+                                    reply_markup=draft_keyboard(d, uid))
             d["panel_msg_id"] = sent.message_id
 
     # ------------------------------------------------ oddiy matn: kutilayotgan javob yoki yangi mavzu
@@ -5711,29 +6003,31 @@ if bot:
 
         if text.startswith("/"):
             cancel_wait(uid)
-            bot.reply_to(message, "Noma'lum buyruq. Yordam: /help", reply_markup=main_menu_keyboard(uid))
+            bot.reply_to(message, L(uid, "Noma'lum buyruq. Yordam: /help"), reply_markup=main_menu_keyboard(uid))
             return
 
         # Til klaviaturasidagi javoblar mavzu yoki tahrir sifatida talqin qilinmaydi.
         step = d.get("step") if d else None
-        if text == BTN_LANG_BACK and step not in ("author", "extra", "promo", "tpl_text"):
+        if interface.canonical(text) == BTN_LANG_BACK and step not in ("author", "extra", "promo", "tpl_text"):
             finish_language_menu(uid, chat_id)
             return
+        if step == "draft_lang_pick":
+            return bot.reply_to(message,L(uid,"Pastdagi tillardan birini tanlang yoki Asosiy menyuga qayting."))
         if step in ("lang_pick", "lang_custom"):
-            if step == "lang_pick" and text == BTN_LANG_CUSTOM:
+            if step == "lang_pick" and interface.canonical(text) == BTN_LANG_CUSTOM:
                 open_language_menu(uid, chat_id, custom=True)
                 return
-            code = dict((label, code) for code, label in language_menu.choices(get_setting(f"languages:{uid}", ""), get_lang(uid))).get(text, LANG_BUTTON_CODES.get(text))
+            code = dict((L(uid,label), code) for code, label in language_menu.choices(get_setting(f"languages:{uid}", ""), get_lang(uid))).get(text, LANG_BUTTON_CODES.get(text))
             if code is None and step == "lang_custom":
                 code = parse_language_name(text)
             if code is not None:
                 finish_language_menu(uid, chat_id, code)
                 return
             if step == "lang_custom":
-                bot.reply_to(message, "Til nomini 1–40 harf bilan yozing yoki Asosiy menyuga qayting.",
-                             reply_markup=lang_keyboard(custom=True))
+                bot.reply_to(message, L(uid, "Til nomini 1–40 harf bilan yozing yoki Asosiy menyuga qayting."),
+                             reply_markup=lang_keyboard(custom=True,uid=uid))
             else:
-                bot.reply_to(message, "Pastdagi tillardan birini tanlang yoki Asosiy menyuga qayting.",
+                bot.reply_to(message, L(uid, "Pastdagi tillardan birini tanlang yoki Asosiy menyuga qayting."),
                              reply_markup=lang_keyboard(uid=uid))
             return
 
@@ -5741,7 +6035,7 @@ if bot:
         if ep and time.time() - ep["ts"] < 900:   # tahrirlash: keyingi matn o'zgartirish so'rovi
             delete_quietly(chat_id, ep.get("prompt"))
             if len(text) < 3:
-                bot.reply_to(message, "Nimani o'zgartirish kerakligini batafsilroq yozing.")
+                bot.reply_to(message, L(uid, "Nimani o'zgartirish kerakligini batafsilroq yozing."))
                 edit_pending[uid] = ep
                 return
             start_edit(chat_id, uid, ep["did"], text, ep.get("source_mid"), ep.get("rated", False))
@@ -5751,7 +6045,7 @@ if bot:
             if uid in ADMIN_IDS and d.get("step") == "tpl_text":
                 wizard_text_input(uid, chat_id, message, text)
             else:
-                bot.reply_to(message, "Pastdagi tugmalardan birini tanlang yoki /cancel bosing.")
+                bot.reply_to(message, L(uid, "Pastdagi tugmalardan birini tanlang yoki /cancel bosing."))
             return
 
         step = d.get("step") if d else None
@@ -5774,7 +6068,7 @@ if bot:
             return
 
         if not any(c.isalpha() or c.isdigit() for c in text):
-            bot.reply_to(message, "Mavzuni yozing, masalan: Menejment asoslari 10 ta slayd",
+            bot.reply_to(message, L(uid, "Mavzuni yozing, masalan: Menejment asoslari 10 ta slayd"),
                          reply_markup=main_menu_keyboard(uid))
             return
         if not flood_ok(uid):
@@ -5782,10 +6076,10 @@ if bot:
         # oyna ochishdan oldin: kredit bormi, oldingi so'rov tugaganmi
         if uid not in ADMIN_IDS:
             if get_credits(uid) <= 0:
-                bot.reply_to(message, "😔 Bepul slaydlaringiz tugadi.\n\n" + invite_text(uid), reply_markup=invite_keyboard(uid))
+                bot.reply_to(message, L(uid, "😔 Bepul slaydlaringiz tugadi.\n\n" + invite_text(uid)), reply_markup=invite_keyboard(uid))
                 return
             if uid in active_users:
-                bot.reply_to(message, "⏳ Oldingi so'rovingiz hali tayyorlanmoqda. Tayyor bo'lgach yangisini yuboring.")
+                bot.reply_to(message, L(uid, "⏳ Oldingi so'rovingiz hali tayyorlanmoqda. Tayyor bo'lgach yangisini yuboring."))
                 return
         topic, count = parse_request(text)
         if d:                                   # oldingi oyna va savol xabarlarini yig'ishtiramiz
@@ -5793,8 +6087,8 @@ if bot:
             delete_quietly(chat_id, d.get("prompt_msg_id"))
         draft = {"topic": topic, "count": count, "author": "", "extra": "", "step": None, "chat_id": chat_id, "lang": get_lang(uid)}
         set_draft(uid, draft)
-        sent = bot.send_message(chat_id, draft_summary_text(draft, uid), parse_mode="HTML",
-                                reply_markup=draft_keyboard(draft))
+        sent = bot.send_message(chat_id, L(uid, draft_summary_text(draft, uid)), parse_mode="HTML",
+                                reply_markup=draft_keyboard(draft, uid))
         draft["panel_msg_id"] = sent.message_id
 
 
@@ -6329,6 +6623,7 @@ def run_bot():
             telebot.types.BotCommand("promo", "Promokod kiritish"),
             telebot.types.BotCommand("zip", "Fayllarni ZIP qilish"),
             telebot.types.BotCommand("yangilik", "Yangiliklar"),
+            telebot.types.BotCommand("settings", "Sozlamalar"),
             telebot.types.BotCommand("help", "Yordam"),
         ])
     except Exception as e:
@@ -6372,6 +6667,7 @@ def run_bot():
     apply_start_closed()
     channel_store.recover()
     print(f"Bot rejimi: {get_mode().upper()} (o'zgartirish: /mode test | /mode live)")
+    print("PDF konvertori:", "mavjud (LibreOffice)" if pdf_renderer.available() else "mavjud emas; PPTX ishlaydi")
     print("Mini App (shablonlar):", MINIAPP_URL or "o'chiq (MINIAPP_URL kiritilmagan, oddiy galereya ishlaydi)")
     if not (PEXELS_API_KEY or PIXABAY_API_KEY):
         print("Eslatma: PIXABAY_API_KEY topilmadi, taqdimotlar rasmsiz chiqadi")

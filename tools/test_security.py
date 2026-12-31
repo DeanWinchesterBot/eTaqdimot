@@ -19,7 +19,7 @@ for n in tree.body:
         for f in n.body:
             if isinstance(f,ast.FunctionDef):
                 f.decorator_list=[]; nodes[f.name]=f
-ns=dict(miniapp=miniapp,hashlib=hashlib,hmac=hmac,json=json,time=time,urllib=urllib,BOT_TOKEN='local-test-token',
+ns=dict(L=lambda uid,text:text,miniapp=miniapp,hashlib=hashlib,hmac=hmac,json=json,time=time,urllib=urllib,BOT_TOKEN='local-test-token',
         ADMIN_IDS={17},MINIAPP_URL='https://example.test/bot/index.html',MINIAPP_VERSION='1',API_URL='',
         _b36=lambda v:str(v),dash_data=lambda:{'e':'20261230','n':[1]*90,'s':[2]*90,'a':[1]*90,
           'ap':[1,2,3],'t':52,'b':4,'c':119,'r':1,'ts':105,'nt':1,'sd':2,'ad':1,'z':'0900','fb':[0]*7})

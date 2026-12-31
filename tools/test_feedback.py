@@ -2,7 +2,7 @@ import ast, sqlite3, threading, json, time
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from etaqdimot import database as storage
+from etaqdimot import database as storage, interface
 from types import SimpleNamespace as N
 tree=ast.parse((Path(__file__).resolve().parents[1] / 'app.py').read_text())
 nodes={}
@@ -38,7 +38,7 @@ db=sqlite3.connect(':memory:',check_same_thread=False)
 db.execute('CREATE TABLE feedback (id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, rating INTEGER, reason TEXT, created_at TEXT)')
 db.execute("INSERT INTO feedback(uid,rating,reason,created_at) VALUES (12,0,'design',datetime('now'))")
 db.commit()
-ns=dict(storage=storage,sqlite3=sqlite3,_db=db, db_lock=threading.Lock(),threading=threading,json=json,time=time,bot=b,ADMIN_IDS={999},
+ns=dict(L=lambda uid,text:text,interface=interface,storage=storage,sqlite3=sqlite3,_db=db, db_lock=threading.Lock(),threading=threading,json=json,time=time,bot=b,ADMIN_IDS={999},
     telebot=N(types=N(InlineKeyboardButton=Button, InlineKeyboardMarkup=KB)), safe_err=lambda e,*a:str(e),
     is_banned=lambda uid:False, cb_flood_ok=lambda uid:True,guard=lambda m:True,
     main_menu_keyboard=lambda uid:"MAIN",cancel_wait=lambda uid:None,edit_pending={},
@@ -67,7 +67,7 @@ def actions(mid,uid=10):
 def state(mid,uid=10): return ns['get_feedback'](uid,uid,mid)
 def msg(text,uid=10): return N(from_user=N(id=uid),chat=N(id=uid,type='private'),text=text)
 def hidden(mid): assert not any(x.startswith(('rb:','ed:')) for x in actions(mid))
-def restored(mid,did): assert actions(mid)==[f'rb:{did}',f'ed:{did}']
+def restored(mid,did): assert actions(mid)==[f'pdf:{did}',f'rb:{did}',f'ed:{did}']
 click(f'fb:0:{did1}',100)
 hidden(100)
 assert len(actions(100))==6 and state(100)['state']=='reason'

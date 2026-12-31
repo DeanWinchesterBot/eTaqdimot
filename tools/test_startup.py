@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as tmp:
     app.TEMPLATES[:] = app.BUILTIN_TEMPLATES
     app.generate_slide_data = lambda *a,**kw: slides
     assert app.register_user(101,"first")[0]
-    assert app.get_lang(101) == "auto"
+    assert app.get_lang(101) == "uz"
     assert app.get_credits(101) == app.FREE_START
     assert app.start_slide_generation(101,101,"Logistika sohasi bilimlari",2,lang=app.get_lang(101))
     assert sent[0][0] == 101 and sent[0][1].startswith(b"PK")

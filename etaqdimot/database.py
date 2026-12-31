@@ -61,6 +61,10 @@ def ensure_schema(db):
         db.execute("UPDATE deliveries SET origin='legacy_edit' WHERE COALESCE(edits,0)>0")
     if "parent_id" not in delivery_columns:
         db.execute("ALTER TABLE deliveries ADD COLUMN parent_id INTEGER")
+    if "pptx_file_id" not in delivery_columns:
+        db.execute("ALTER TABLE deliveries ADD COLUMN pptx_file_id TEXT")
+    if "pdf_file_id" not in delivery_columns:
+        db.execute("ALTER TABLE deliveries ADD COLUMN pdf_file_id TEXT")
     db.execute("DELETE FROM deliveries WHERE created_at < datetime('now', '-30 day')")
     db.execute("CREATE INDEX IF NOT EXISTS idx_slides_uid ON slides_log(uid)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_slides_created ON slides_log(created_at)")

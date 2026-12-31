@@ -3,7 +3,7 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from etaqdimot.text import LANGS, valid_language, language_label
-from etaqdimot import language_menu, database
+from etaqdimot import language_menu, database, interface
 import sqlite3
 from types import SimpleNamespace
 src=ast.parse((Path(__file__).resolve().parents[1] / 'app.py').read_text())
@@ -36,12 +36,12 @@ def set_setting(key,value):
 refreshed=[]
 ns=dict(LANGS=LANGS,valid_language=valid_language,language_label=language_label,bot=bot,telebot=SimpleNamespace(types=SimpleNamespace(ReplyKeyboardMarkup=KB)),
     time=time,threading=threading,DRAFT_TTL_MIN=20,
-    get_setting=get_setting,set_setting=set_setting,language_menu=language_menu,_db=db,db_lock=threading.Lock(),API_URL='',API_PORT=0,
+    get_setting=get_setting,set_setting=set_setting,language_menu=language_menu,interface=interface,_db=db,db_lock=threading.Lock(),API_URL='',API_PORT=0,
     refresh_panel=lambda uid:refreshed.append(uid), is_private=lambda m:True, guard=lambda m:True,
     register_user=lambda *a:None,is_banned=lambda uid:False,cb_flood_ok=lambda uid:True,ack=lambda *a:None,
     pending_actions={}, edit_pending={}, cancel_feedback=lambda *a:None, ADMIN_IDS={99}, MINIAPP_URL="", flood_ok=lambda uid:False,
-    templates_button=lambda uid:"🎨 Shablonlar")
-names=['get_lang','set_lang','LANG_BUTTONS','LANG_BUTTON_CODES','BTN_LANG_CUSTOM','BTN_LANG_BACK','lang_keyboard',
+    templates_button=lambda uid:"🎨 Shablonlar",settings_button=lambda uid:"⚙️ Sozlamalar")
+names=['get_ui_lang','L','set_ui_lang','get_lang','set_lang','LANG_BUTTONS','LANG_BUTTON_CODES','BTN_LANG_CUSTOM','BTN_LANG_BACK','lang_keyboard',
 'user_drafts','draft_lock','DRAFT_TTL','set_draft','get_draft','clear_draft','cancel_wait','open_language_menu','finish_language_menu','parse_language_name','btn_language','handle_text','cb_lang','cmd_cancel','main_menu_keyboard','language_button']
 names.extend(k for k in nodes if k.startswith('BTN_') and k not in names)
 exec(compile(ast.Module(body=[nodes[n] for n in names],type_ignores=[]),'<isolated app>','exec'),ns)
@@ -54,7 +54,7 @@ def open_menu(uid=1):
     assert ns['get_draft'](uid)['step']=='lang_pick'
 def main_return(uid=1):
     rows=bot.sent[-1][2].rows
-    assert any(ns['BTN_LANGUAGE'] in row for row in rows)
+    assert any(ns['BTN_SETTINGS'] in row for row in rows)
     assert (ns['BTN_A_STATS'] in rows[0]) if uid==99 else (ns['BTN_CREATE'] in rows[0])
 assert set(language_menu.DEFAULTS)==set(ns['LANG_BUTTONS'])
 assert len(ns['LANG_BUTTONS'])==13
@@ -95,7 +95,7 @@ assert ns['get_draft'](1)['topic']=='Mavzu'
 main_return()
 open_menu()
 ns['btn_language'](msg('/til Japanese'))
-assert ns['get_lang'](1)=='custom:Japanese' and ns['get_draft'](1)['lang']=='custom:Japanese'
+assert ns['get_lang'](1)=='custom:Italian' and ns['get_draft'](1)['lang']=='custom:Japanese'
 main_return()
 open_menu()
 ns['cmd_cancel'](msg('/cancel'))
@@ -104,4 +104,11 @@ main_return()
 ns['cb_lang'](SimpleNamespace(data='lang:en',from_user=SimpleNamespace(id=1),message=msg('')))
 assert ns['get_lang'](1)=='en'
 main_return()
+assert ns["set_ui_lang"](1,"ru")
+assert ns["get_lang"](1)=="ru" and ns["get_ui_lang"](1)=="ru"
+assert ns["get_ui_lang"](99)=="uz"
+assert interface.canonical(ns["L"](1,ns["BTN_CREATE"]))==ns["BTN_CREATE"]
+assert ns["set_ui_lang"](1,"en")
+assert ns["get_lang"](1)=="en"
+assert not ns["set_ui_lang"](1,"bad")
 print('PASS: 13 regional options, admin/user menus, custom validation, back, draft preservation, /til, /cancel and old callbacks')

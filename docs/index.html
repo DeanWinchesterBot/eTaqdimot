@@ -139,7 +139,7 @@
       </div>
     </div>
   </div>
-  <h1>Shablonni tanlang</h1>
+  <h1 id="pickerTitle">Shablonni tanlang</h1>
   <div class="cats" id="cats" hidden></div>
   <div class="grid" id="grid"></div>
 </div>
@@ -293,6 +293,11 @@ function roundRectPath(ctx, x, y, w, h, r) {
 }
 
 // Slaydning kichik nusxasini chizadi (botdagi rasm bilan bir xil dizayn). kind: "content" yoki "title"
+const pickerParams=new URLSearchParams(location.search);
+const pickerUI=pickerParams.get("mode")==="admin"?"uz":pickerParams.get("ui")||"uz";
+const pickerTranslations={
+"Shablonni tanlang":["Выберите шаблон","Choose a template"],"Slayd":["Слайд","Slide"],"Titul":["Титульный","Cover"],"Ichki slayd":["Внутренний слайд","Content slide"],"Tasodifiy":["Случайный","Random"],"hozirgi":["текущий","current"],"Hammasi":["Все","All"],"Katta ko'rish":["Увеличить","Enlarge"],"Yopish":["Закрыть","Close"],"fayl shabloni, ko'rinish taxminiy":["Файл шаблона, примерный вид","File template, approximate preview"],"🎲 Tasodifiy: har safar taqdimot uchun boshqa shablon tanlanadi":["🎲 Каждый раз выбирается случайный шаблон","🎲 A random template is selected each time"],"Biznes":["Бизнес","Business"],"Ta’lim":["Образование","Education"],"Universal":["Универсальный","Universal"],"Madaniyat":["Культура","Culture"],"Texnologiya":["Технологии","Technology"],"Ijodiy":["Творчество","Creative"],"Tarix":["История","History"],"Tabiat":["Природа","Nature"],"Tibbiyot":["Медицина","Medicine"],"Taqdimot mavzusi":["Тема презентации","Presentation topic"],"Asosiy g‘oyalar":["Основные идеи","Main ideas"],"Mavzuning qisqacha tavsifi":["Краткое описание темы","Brief topic overview"],"Muallif: Ism familiya":["Автор: Имя Фамилия","Author: Full name"],"Mavzuga oid muhim xulosa":["Важный вывод","Key takeaway"],"Asosiy g‘oya: Mavzuni tushunarli qilib izohlash.":["Главная идея: Понятное объяснение темы.","Main idea: Explain the topic clearly."],"Tahlil: Dalil va misollar orqali fikrni ochib berish.":["Анализ: Доказательства и примеры.","Analysis: Evidence and examples."],"Natija: Muhim xulosani amaliyot bilan bog‘lash.":["Результат: Связь вывода с практикой.","Result: Connect conclusions to practice."]};
+function I(t){const tr=pickerTranslations[t];return tr&&pickerUI!=="uz"?tr[pickerUI==="ru"?0:1]:t}
 function drawSlide(canvas, t, kind) {
   const w = canvas.clientWidth;
   if (!w) return;
@@ -329,7 +334,7 @@ function drawSlide(canvas, t, kind) {
       for (; fs>=4; fs--) {
         ctx.font=(bold ? "bold " : "")+fs+"px "+(t.font==="Georgia" || t.font==="Cambria" ? "Georgia,serif" : "Arial,sans-serif");
         lines=[]; line="";
-        String(value).split(/\s+/).forEach(word=>{
+        String(I(value)).split(/\s+/).forEach(word=>{
           const next=(line+" "+word).trim();
           if (line && ctx.measureText(next).width>maxW) { lines.push(line); line=word; }
           else line=next;
@@ -516,7 +521,7 @@ drawSlide = function (canvas, t, kind) {
     $("ov").scrollTop=0;
     document.body.style.overflow="hidden";
     ["title","content"].forEach(kd=>{
-      const label=document.createElement("div");label.className="ov-label";label.textContent=kd==="title"?"Titul":"Ichki slayd";
+      const label=document.createElement("div");label.className="ov-label";label.textContent=I(kd==="title"?"Titul":"Ichki slayd");
       const c=document.createElement("canvas");c.dataset.kind=kd;c.style.aspectRatio="16/9";
       $("ovBody").append(label,c);
     });
@@ -533,6 +538,8 @@ drawSlide = function (canvas, t, kind) {
 
   /* ======================= oddiy foydalanuvchi: shablon tanlash ======================= */
   function initPicker() {
+    $("pickerTitle").textContent=I("Shablonni tanlang");$("pvRandom").textContent=I($("pvRandom").textContent);$("ovX").setAttribute("aria-label",I("Yopish"));
+    document.querySelectorAll("#tabs button").forEach(b=>b.textContent=I(b.textContent));
     let cur = parseInt(params.get("cur") || "0", 10);
     if (!(cur === 0 || TEMPLATES.some(t => t.id === cur))) cur = 0;   // 0 = tasodifiy
     let picked = cur;
@@ -541,12 +548,12 @@ drawSlide = function (canvas, t, kind) {
     const byId = id => TEMPLATES.find(t => t.id === id);
     const pv = $("pv"), pvRandom = $("pvRandom"), pvName = $("pvName"), grid = $("grid");
     const thumbs = {};
-    const nameOf = id => id === 0 ? "Tasodifiy" : byId(id).name;
+    const nameOf = id => id === 0 ? I("Tasodifiy") : byId(id).name;
 
     function renderPreview() {
       if (picked === 0) {
         pv.style.display = "none"; pvRandom.style.display = "flex";
-        pvName.textContent = "🎲 Tasodifiy";
+        pvName.textContent = "🎲 "+I("Tasodifiy");
       } else {
         pvRandom.style.display = "none"; pv.style.display = "block";
         const t = byId(view);
@@ -555,7 +562,7 @@ drawSlide = function (canvas, t, kind) {
         const label = document.createElement("span");
         label.textContent = t.emoji + " " + posOf(t.id) + ". " + t.name;
         const small = document.createElement("small");
-        small.textContent = t.img ? "" : (t.file ? "fayl shabloni, ko'rinish taxminiy" : (t.category || t.font));
+        small.textContent = t.img ? "" : (t.file ? I("fayl shabloni, ko'rinish taxminiy") : I(t.category || t.font));
         pvName.appendChild(label); pvName.appendChild(small);
       }
     }
@@ -565,7 +572,7 @@ drawSlide = function (canvas, t, kind) {
       });
     }
     function updateButton() {
-      const text = picked === cur ? "" : "✅ " + nameOf(picked) + " shablonini tanlash";
+      const text = picked === cur ? "" : "✅ " + (pickerUI==="ru"?"Выбрать "+nameOf(picked):pickerUI==="en"?"Select "+nameOf(picked):nameOf(picked)+" shablonini tanlash");
       bindMain(text, () => send({ t: picked }));
     }
     function pick(id) {
@@ -577,8 +584,8 @@ drawSlide = function (canvas, t, kind) {
     function buildGrid() {
       const rand = document.createElement("button");
       rand.type = "button"; rand.className = "card rand"; rand.dataset.id = "0";
-      rand.innerHTML = '<div class="dice">🎲</div><span class="lbl">Tasodifiy</span>';
-      if (cur === 0) { const b = document.createElement("span"); b.className = "cur"; b.textContent = "hozirgi"; rand.appendChild(b); }
+      rand.innerHTML = '<div class="dice">🎲</div><span class="lbl">'+I("Tasodifiy")+'</span>';
+      if (cur === 0) { const b = document.createElement("span"); b.className = "cur"; b.textContent = I("hozirgi"); rand.appendChild(b); }
       rand.addEventListener("click", () => pick(0));
       grid.appendChild(rand);
       TEMPLATES.forEach(t => {
@@ -588,9 +595,9 @@ drawSlide = function (canvas, t, kind) {
         const lbl = document.createElement("span");
         lbl.className = "lbl"; lbl.textContent = labelOf(t);
         el.appendChild(cv); el.appendChild(lbl);
-        if (t.id === cur) { const b = document.createElement("span"); b.className = "cur"; b.textContent = "hozirgi"; el.appendChild(b); }
+        if (t.id === cur) { const b = document.createElement("span"); b.className = "cur"; b.textContent = I("hozirgi"); el.appendChild(b); }
         const eye = document.createElement("span");
-        eye.className = "eye"; eye.textContent = "👁"; eye.setAttribute("role", "button"); eye.setAttribute("aria-label", "Katta ko'rish");
+        eye.className = "eye"; eye.textContent = "👁"; eye.setAttribute("role", "button"); eye.setAttribute("aria-label", I("Katta ko'rish"));
         eye.addEventListener("click", e => { e.stopPropagation(); openOverlay(t); });
         el.appendChild(eye);
         el.addEventListener("click", () => pick(t.id));
@@ -607,7 +614,7 @@ drawSlide = function (canvas, t, kind) {
       box.hidden = false;
       ["", ...cats].forEach(c => {
         const b = document.createElement("button");
-        b.type = "button"; b.dataset.cat = c; b.textContent = c || "Hammasi";
+        b.type = "button"; b.dataset.cat = c; b.textContent = I(c || "Hammasi");
         if (!c) b.className = "on";
         box.appendChild(b);
       });

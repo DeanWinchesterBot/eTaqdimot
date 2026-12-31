@@ -14,7 +14,7 @@ assert.equal(templates.length,1);assert.equal(templates[0].id,101);assert.equal(
 assert.equal(env.parse("101|bad|x|999|2").length,0);
 // Real modal functions, layout fake returns zero width if drawing before unhide.
 const nodes={ov:{hidden:true,scrollTop:0},ovName:{},ovBody:{children:[],replaceChildren(){this.children=[]},append(...x){this.children.push(...x)},querySelectorAll(){return this.children.filter(x=>x.tag==="canvas")}}};
-const draws=[];const context={document:{body:{style:{}},createElement(tag){return {tag,style:{},dataset:{},get clientWidth(){return nodes.ov.hidden?0:350}}}},$:id=>nodes[id],requestAnimationFrame:fn=>fn(),
+const draws=[];const context={I:x=>x,document:{body:{style:{}},createElement(tag){return {tag,style:{},dataset:{},get clientWidth(){return nodes.ov.hidden?0:350}}}},$:id=>nodes[id],requestAnimationFrame:fn=>fn(),
 drawSlide:(canvas,t,kind)=>{assert.ok(canvas.clientWidth>0);draws.push([t.id,kind]);}};
 vm.createContext(context);
 const overlay=source.slice(source.indexOf("  let overlayTemplate=null;"),source.indexOf('  $("ovX").addEventListener'));
@@ -38,3 +38,16 @@ p.get("personal").children[0].onclick();assert.deepEqual(p.sent,[{lang:"custom:I
 p=languageInstance([]);assert.equal(p.get("personal").children.length,0);p.get("language").value="日本語";p.get("add").onsubmit({preventDefault(){}});
 assert.deepEqual(p.sent,[{lang:"custom:日本語"}]);
 console.log("PASS: modal renders after unhide, 40 Studio variants, custom template decoding, silent language picker, private lists");
+const settings=fs.readFileSync(path.join(__dirname,"../docs/settings.html"),"utf8").split("<script>").pop().split("</script>")[0];
+const makeSettings=()=>{
+ const elements={},sent=[];
+ const mk=()=>({children:[],append(...b){this.children.push(...b)}});
+ const get=id=>elements[id]||(elements[id]=mk());
+ vm.runInNewContext(settings,{URLSearchParams,location:{search:"?ui=en&format=pptx&cur=uz",hash:""},document:{getElementById:get,createElement:mk},window:{Telegram:{WebApp:{ready(){},expand(){},sendData(x){sent.push(JSON.parse(x))}}}}});
+ return {get,sent};
+};
+let ui=makeSettings();assert.equal(ui.get("title").textContent,"⚙️ Settings");assert.equal(ui.sent.length,0);
+ui.get("formats").children[0].onclick();assert.equal(ui.sent.length,0);
+ui.get("formats").children[2].onclick();assert.deepEqual(ui.sent,[{format:"both"}]);
+ui=makeSettings();ui.get("ui").children[1].onclick();assert.deepEqual(ui.sent,[{ui:"ru"}]);
+console.log("PASS: silent settings opening, three UI languages, three output formats, only selection sends");
