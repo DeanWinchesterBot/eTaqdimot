@@ -3,7 +3,6 @@ import os
 import shutil
 import subprocess
 import tempfile
-import threading
 from pathlib import Path
 from .resources import HEAVY_RENDER
 
@@ -13,7 +12,7 @@ _render = HEAVY_RENDER
 
 
 def available():
-    return os.environ.get("PDF_ENABLED", "1") == "1" and bool(shutil.which("soffice") or shutil.which("libreoffice"))
+    return os.environ.get("PDF_ENABLED", "1") == "1"
 
 
 def convert(source, target):
@@ -22,19 +21,30 @@ def convert(source, target):
         raise RuntimeError("PDF renderer unavailable")
     if os.path.getsize(source) > MAX_SOURCE:
         raise ValueError("PDF source too large")
-    # Avoid launching a heavyweight renderer when a small container is already full.
-    # cgroup v2 may be absent; the host remains the final memory authority.
+    # Use LibreOffice only when present and there is enough headroom. Otherwise use native renderer.
+    office = shutil.which("soffice") or shutil.which("libreoffice")
+    headroom = None
     try:
         limit = Path("/sys/fs/cgroup/memory.max").read_text().strip()
         current = int(Path("/sys/fs/cgroup/memory.current").read_text())
-        if limit != "max" and int(limit) - current < 150 * 1024 * 1024:
-            raise RuntimeError("Insufficient memory for PDF")
+        if limit != "max":
+            headroom = int(limit) - current
+            if headroom < 150 * 1024 * 1024:
+                office = None
     except (OSError, ValueError):
         pass
     if not _render.acquire(blocking=False):
         raise RuntimeError("PDF renderer busy")
     try:
-        office = shutil.which("soffice") or shutil.which("libreoffice")
+        if not office or os.environ.get("PDF_NATIVE_ONLY") == "1":
+            if headroom is not None and headroom < 45 * 1024 * 1024:
+                raise RuntimeError("Insufficient memory for PDF")
+            from . import pdf_native
+            pdf_native.convert(source,target)
+            if not 0 < os.path.getsize(target) <= MAX_OUTPUT:
+                os.remove(target)
+                raise ValueError("PDF output too large")
+            return
         with tempfile.TemporaryDirectory(prefix="etaqdimot_pdf_") as temp:
             work = Path(temp)
             src = work / "slides.pptx"

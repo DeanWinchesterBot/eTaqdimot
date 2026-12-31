@@ -204,7 +204,7 @@ def content_plan(t,title,points,number=2,highlight="",image=False,force_rows=Fal
     z.append(text(.55,6.65,2.30,.45,str(number),headcolor,13,False,"left") if mode=="sidebar" else text(12.05,.38,.48,.45,str(number),headcolor,13,False,"right"))
     if image:
         # Images are reserved a separate column and text stays on a roomy area.
-        iw=min(3.05,w*.28)
+        iw=min(2.65,w*.25)
         z.append(["image",x+w-iw,y,iw,h])
         w-=iw+.20
     points=points or [""]

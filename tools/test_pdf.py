@@ -101,6 +101,6 @@ if renderer.available():
         deck.save(source)
         renderer.convert(source,target)
         assert target.read_bytes().startswith(b'%PDF-')
-        print('PASS: real LibreOffice PPTX-to-PDF render')
+        print('PASS: real PPTX-to-PDF render')
 else:
-    print('SKIP: LibreOffice is not installed; converter intentionally optional')
+    print('SKIP: PDF is disabled')

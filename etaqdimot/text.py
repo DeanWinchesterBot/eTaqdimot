@@ -266,3 +266,43 @@ def localize_slides(slides: list, lang: str) -> list:
 def localize_text(text: str, lang: str) -> str:
     return uz_to_cyrillic(text) if lang == "uzc" else uz_to_new_alphabet(text) if lang == "uzn" else text
 
+
+
+def resolve_language(topic, selected="auto", fallback="uz"):
+    """Prefer explicit selection. Resolve common local-language topics before calling AI."""
+    if selected != "auto":
+        return selected
+    s = _norm_apostrophe(topic or "").casefold()
+    words = set(re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", s))
+    if re.search(r"[\u3040-\u30ff]", s): return "ja"
+    if re.search(r"[\uac00-\ud7af]", s): return "ko"
+    if re.search(r"[\u4e00-\u9fff]", s): return "zh"
+    if re.search(r"[\u0900-\u097f]", s): return "hi"
+    if re.search(r"[ўҳ]", s) or words & {"тарихи","асослари","ҳақида","мавзуси"}: return "uzc"
+    if re.search(r"[әіңүұқөһ]", s): return "kk"
+    if re.search(r"[а-яё]", s): return "ru"
+    uz_markers = {"tarixi","tarix","asoslari","haqida","mavzusi","sohasi","bilimlari","rivojlanishi","ahamiyati",
+                  "tizimi","boshqaruvi","boshqarish","iqtisodiyoti","o'zbekiston","yaponiya","o'rni","usullari",
+                  "ta'lim","fanining","turlari","tushunchasi","jarayoni","o'zgarishi","shakllanishi"}
+    if words & uz_markers or re.search(r"\b[og]'[a-z]", s):
+        return "uz"
+    if words & {"the","and","of","history","management","introduction","about","english","basics","development"}:
+        return "en"
+    # Don't guess an unrelated Latin-script language from a short/ambiguous proper name.
+    if words and len(words) <= 2 and fallback in ("uz","en","ru") and not re.search(r"[^a-z0-9 '.,!?-]",s):
+        return fallback
+    return "auto"
+
+
+def require_language(slides, lang):
+    """Reject clear Azerbaijani/Turkish leakage in canonical Uzbek output."""
+    if lang not in ("uz","uzc","uzn"):
+        return slides
+    value = " ".join(" ".join([str(s.get("title","")), *map(str,s.get("points",[])), str(s.get("highlight",""))])
+                     for s in slides).casefold()
+    # Azerbaijani ə is not a standard Uzbek letter; use count to tolerate a proper noun.
+    foreign = len(re.findall(r"[ə]", value))
+    markers = re.findall(r"\b(?:və|ilə|üçün|haqqında|dövrü|mədəniyyət|inkişaf|müasir|qədim|əsas|olaraq|tərəfindən|təşkil|həyat|olunur|edilir)\b",value)
+    if foreign >= 3 or len(markers) >= 4:
+        raise ValueError("AI returned the wrong language (expected Uzbek)")
+    return slides

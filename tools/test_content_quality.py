@@ -74,7 +74,7 @@ import os
 import random
 import re
 import time
-from etaqdimot.text import clean_slides, language_instruction
+from etaqdimot.text import clean_slides, language_instruction, require_language
 prompts=[]
 answers=iter([[title,thin],[title,good]])
 def generate(**kwargs):
@@ -85,7 +85,7 @@ class FakeClock:
     sleep=staticmethod(lambda _:None)
 ns.update(content_quality=content, client=N(models=N(generate_content=generate)), fallback_providers=lambda:[],
           time=FakeClock(), research_topic=lambda *_:"", wiki_research=lambda *_:"",
-          re=re,json=json,os=os,random=random,language_instruction=language_instruction,
+          re=re,json=json,os=os,random=random,language_instruction=language_instruction,require_language=require_language,
           clean_slides=clean_slides, GEMINI_MODEL="mock", AI_PRIMARY="gemini",
           JOB_TIMEOUT_SEC=300,_time_left=lambda _:100,
           types=N(GenerateContentConfig=lambda **kw:kw))
