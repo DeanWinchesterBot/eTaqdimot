@@ -35,7 +35,7 @@ from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 
 from etaqdimot import database as storage, miniapp, content as content_quality, images as image_quality, backup as backup_core
-from etaqdimot import design_studio, announcements, language_menu, interface, pdf as pdf_renderer, resources, security
+from etaqdimot import design_studio, announcements, language_menu, interface, pdf as pdf_renderer, resources, security, survey
 from etaqdimot.text import (
     LANGS, _AUTHOR_LABEL, parse_request, clean_slides, parse_json_array,
     valid_language, language_label, language_instruction, resolve_language, require_language,
@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2026-12-31-security-v10"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2026-12-31-survey-v11"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -970,6 +970,7 @@ def set_ban(uid: int, flag: bool):
 
 ADMIN_HELP = (
     "🛡 Xavfsizlik: /security\n"
+    "📊 Tadqiqot: /surveyadmin\n"
     "🛠 Admin buyruqlari:\n\n"
     "/stats — umumiy statistika\n"
     "/user <id yoki @nom> — foydalanuvchi haqida\n"
@@ -2308,10 +2309,11 @@ BTN_A_NEWS = "📢 Yangilik"
 BTN_A_MODE = "🔁 Rejim"
 BTN_A_HELP = "❓ Buyruqlar"
 BTN_A_SECURITY = "🛡 Xavfsizlik"
+BTN_A_SURVEY = "📊 Tadqiqot"
 BTN_A_TPL_ADD = "➕ Shablon qo'shish"
 BTN_A_TPL_DEL = "🗑 Shablon o'chirish"
 BTN_A_TPL_APP = "🎨 Shablonlarni boshqarish"
-ADMIN_BUTTONS = {BTN_A_STATS, BTN_A_USERS, BTN_A_PROMOS, BTN_A_NEWS, BTN_A_MODE, BTN_A_HELP, BTN_A_TPL_ADD, BTN_A_TPL_DEL, BTN_A_SECURITY}
+ADMIN_BUTTONS = {BTN_A_STATS, BTN_A_USERS, BTN_A_PROMOS, BTN_A_NEWS, BTN_A_MODE, BTN_A_HELP, BTN_A_TPL_ADD, BTN_A_TPL_DEL, BTN_A_SECURITY, BTN_A_SURVEY}
 
 CLOSED_TEXT = "🛠 Bot hozir yangilanmoqda va sinovdan o'tmoqda. Tez orada hammaga ochiladi, biroz kuting!"
 
@@ -2405,7 +2407,7 @@ def main_menu_keyboard(uid: int):
             kb.row(BTN_A_STATS, BTN_A_USERS)
         kb.row(BTN_A_PROMOS, BTN_A_NEWS)
         kb.row(BTN_A_MODE, BTN_A_HELP)
-        kb.row(BTN_A_SECURITY)
+        kb.row(BTN_A_SECURITY, BTN_A_SURVEY)
         if MINIAPP_URL:   # shablonlarni boshqarish Mini App'da ochiladi
             kb.row(telebot.types.KeyboardButton(BTN_A_TPL_APP, web_app=telebot.types.WebAppInfo(url=miniapp_url(uid, admin=True))))
         else:
@@ -4701,6 +4703,11 @@ if bot:
         except Exception:pass
 
     channel_panel.register()
+    # Only the dedicated survey routes are available during TEST; generation remains closed.
+    survey_panel = survey.Panel(bot, telebot.types, survey.Store(lambda: _db, db_lock, ADMIN_IDS), ADMIN_IDS,
+                               is_banned, register_user, cb_flood_ok, NEWS_CHANNEL,
+                               int(BOT_TOKEN.split(":",1)[0]), "eTaqdimot_bot")
+    survey_panel.register()
     # ------------------------------------------------ TEST rejimi: oddiy foydalanuvchilar to'xtatiladi
     @bot.message_handler(
         func=lambda m: _from_id(m) is not None and _from_id(m) not in ADMIN_IDS and is_closed(),
@@ -5418,6 +5425,8 @@ if bot:
             send_delete_menu(chat_id, message.from_user.id)
         elif text == BTN_A_SECURITY:
             bot.send_message(chat_id,security_text(),reply_markup=kb)
+        elif text == BTN_A_SURVEY:
+            survey_panel.admin(message.from_user.id)
         elif text == BTN_A_HELP:
             bot.send_message(chat_id, ADMIN_HELP, reply_markup=kb)
 
@@ -6982,6 +6991,7 @@ def run_bot():
             telebot.types.BotCommand("promo", "Promokod kiritish"),
             telebot.types.BotCommand("zip", "Fayllarni ZIP qilish"),
             telebot.types.BotCommand("yangilik", "Yangiliklar"),
+            telebot.types.BotCommand("survey", "So’rovnoma"),
             telebot.types.BotCommand("settings", "Sozlamalar"),
             telebot.types.BotCommand("help", "Yordam"),
         ])
@@ -6990,6 +7000,7 @@ def run_bot():
     admin_cmds = [
         telebot.types.BotCommand("admin", "Admin panel"),
         telebot.types.BotCommand("stats", "Statistika"),
+        telebot.types.BotCommand("surveyadmin", "Tadqiqot va so’rovnomalar"),
         telebot.types.BotCommand("users", "Foydalanuvchilar"),
         telebot.types.BotCommand("blocked", "Botni bloklaganlar"),
         telebot.types.BotCommand("user", "Foydalanuvchi haqida"),

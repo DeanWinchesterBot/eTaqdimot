@@ -1,6 +1,6 @@
 """SQLite schema and backwards-compatible migrations."""
 import sqlite3
-from . import announcements
+from . import announcements, survey
 
 def ensure_schema(db):
     """Jadval va ustunlarni yaratadi/to'ldiradi. Eski (zaxiradan tiklangan) bazani ham yangi tuzilishga keltiradi."""
@@ -83,4 +83,5 @@ def ensure_schema(db):
     db.commit()
     db.execute("CREATE TABLE IF NOT EXISTS custom_templates (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)")
     announcements.ensure_schema(db)
+    survey.ensure_schema(db)
 
