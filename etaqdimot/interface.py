@@ -7,7 +7,25 @@ NAMES = {"uz":"🇺🇿 O'zbekcha","ru":"🇷🇺 Русский","en":"🇬🇧
 
 # System messages and labels only. Fields in braces are preserved verbatim.
 # Each row: original Uzbek | Russian | English.
-_ROWS = """📊 Taqdimot yaratish	📊 Создать презентацию	📊 Create presentation
+_ROWS = """📚 O‘quv materiallari	📚 Учебные материалы	📚 Study materials
+📝 Konspekt	📝 Конспект	📝 Study notes
+📄 Referat	📄 Реферат	📄 Report
+📚 Mustaqil ish	📚 Самостоятельная работа	📚 Independent study
+📖 Glossariy	📖 Глоссарий	📖 Glossary
+✅ Test	✅ Тест	✅ Quiz
+📑 Tezis	📑 Тезисы	📑 Thesis outline
+📚 Qanday o‘quv materiali kerak?	📚 Какой учебный материал нужен?	📚 Which study material do you need?
+✍️ Mavzuni yozing (3–200 belgi).	✍️ Введите тему (3–200 символов).	✍️ Enter the topic (3–200 characters).
+📄 Word (.docx) · 1 kredit	📄 Word (.docx) · 1 кредит	📄 Word (.docx) · 1 credit
+📄 Word (.docx) · bepul (admin)	📄 Word (.docx) · бесплатно (админ)	📄 Word (.docx) · free (admin)
+1/3  📝 Matn tayyorlanmoqda...	1/3  📝 Подготовка текста...	1/3  📝 Writing content...
+2/3  📄 Word fayli yig'ilmoqda...	2/3  📄 Сборка Word-файла...	2/3  📄 Building Word file...
+3/3  📤 Fayl yuborilmoqda...	3/3  📤 Отправка файла...	3/3  📤 Sending file...
+✅ O‘quv materiali tayyor!	✅ Учебный материал готов!	✅ Study material ready!
+Manbalar va faktlarni topshirishdan oldin tekshiring.	Проверьте источники и факты перед сдачей.	Check sources and facts before submitting.
+❌ Material tayyorlanmadi. Kredit qaytarildi.	❌ Не удалось создать материал. Кредит возвращён.	❌ Material generation failed. Credit refunded.
+😔 Kreditlaringiz tugadi.	😔 У вас закончились кредиты.	😔 You're out of credits.
+📊 Taqdimot yaratish	📊 Создать презентацию	📊 Create presentation
 🎨 Shablonlar	🎨 Шаблоны	🎨 Templates
 🌐 Til	🌐 Язык	🌐 Language
 💳 Balans	💳 Баланс	💳 Balance
@@ -271,11 +289,11 @@ def canonical(value):
     return value
 
 
-MENU_LABELS = frozenset(("📊 Taqdimot yaratish","🎨 Shablonlar","🌐 Til","💳 Balans",
+MENU_LABELS = frozenset(("📚 O‘quv materiallari","📊 Taqdimot yaratish","🎨 Shablonlar","🌐 Til","💳 Balans",
                          "👥 Do'st taklif qilish","🎟 Promokod","📦 ZIP qilish","📢 Yangiliklar",
                          "ℹ️ Yordam","⚙️ Sozlamalar","↩️ Asosiy menyu","🌐 Boshqa til"))
 
 HELP = {
-"ru":"ℹ️ <b>Помощь</b>\n\n📊 Напишите тему и число слайдов (например, «Основы менеджмента, 12 слайдов»). Укажите имя, дополнительные сведения, дизайн и язык, затем нажмите «Продолжить».\n\n🎨 Шаблоны — выбор дизайна.\n💳 Баланс — кредиты, приглашения и промокод.\n📦 ZIP — отправьте файлы и объедините их.\n📢 Новости — официальный канал.\n⚙️ Настройки — язык интерфейса и презентаций.\n\nОтмена: /cancel",
-"en":"ℹ️ <b>Help</b>\n\n📊 Enter a topic and slide count (e.g. Management basics, 12 slides). Add your name, extra details, design and language, then tap Continue.\n\n🎨 Templates — choose a design.\n💳 Balance — credits, referrals and promo codes.\n📦 ZIP — upload files and combine them.\n📢 News — official channel.\n⚙️ Settings — interface and presentation language.\n\nCancel: /cancel",
+"ru":"ℹ️ <b>Помощь</b>\n\n📊 Напишите тему и число слайдов (например, «Основы менеджмента, 12 слайдов»). Укажите имя, дополнительные сведения, дизайн и язык, затем нажмите «Продолжить».\n\n📚 Учебные материалы — конспекты, рефераты, тесты и другие документы.\n🎨 Шаблоны — выбор дизайна.\n💳 Баланс — кредиты, приглашения и промокод.\n📦 ZIP — отправьте файлы и объедините их.\n📢 Новости — официальный канал.\n⚙️ Настройки — язык интерфейса и презентаций.\n\nОтмена: /cancel",
+"en":"ℹ️ <b>Help</b>\n\n📊 Enter a topic and slide count (e.g. Management basics, 12 slides). Add your name, extra details, design and language, then tap Continue.\n\n📚 Study materials — notes, reports, quizzes and other documents.\n🎨 Templates — choose a design.\n💳 Balance — credits, referrals and promo codes.\n📦 ZIP — upload files and combine them.\n📢 News — official channel.\n⚙️ Settings — interface and presentation language.\n\nCancel: /cancel",
 }

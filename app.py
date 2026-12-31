@@ -35,7 +35,7 @@ from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 
 from etaqdimot import accounts, ai as ai_core, pptx_renderer, database as storage, miniapp, content as content_quality, images as image_quality, backup as backup_core
-from etaqdimot import design_studio, announcements, language_menu, interface, pdf as pdf_renderer, resources, security, survey
+from etaqdimot import design_studio, announcements, language_menu, interface, pdf as pdf_renderer, resources, security, survey, study
 from etaqdimot.text import (
     LANGS, _AUTHOR_LABEL, parse_request, clean_slides, parse_json_array,
     valid_language, language_label, language_instruction, resolve_language, require_language,
@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2026-12-31-renderer-v16"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2026-12-31-study-v17"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -1371,6 +1371,7 @@ def build_pptx(slides_data: list, output_file: str, template: int = 0, author: s
 from html import escape as h_esc
 from urllib.parse import quote as url_quote
 
+BTN_STUDY = "📚 O‘quv materiallari"
 BTN_CREATE = "📊 Taqdimot yaratish"
 BTN_TEMPLATES = "🎨 Shablonlar"
 BTN_LANGUAGE = "🌐 Til"
@@ -1411,6 +1412,7 @@ HELP_TEXT = (
     "🎟 <b>Promokod:</b> kodni kiritib qo'shimcha slayd oling.\n"
     "📦 <b>ZIP qilish:</b> fayllarni yuboring, keyin ZIP qilib oling.\n"
     "📢 <b>Yangiliklar:</b> bot haqidagi so'nggi xabarlar.\n"
+    "📚 <b>O‘quv materiallari:</b> konspekt, referat, mustaqil ish, glossariy, test va tezis.\n"
     "⚙️ <b>Sozlamalar:</b> interfeys tili, taqdimot tili va boshqa imkoniyatlar.\n\n"
     "Bekor qilish: /cancel"
 )
@@ -1491,6 +1493,7 @@ def main_menu_keyboard(uid: int):
         kb.row(BTN_A_PROMOS, BTN_A_NEWS)
         kb.row(BTN_A_MODE, BTN_A_HELP)
         kb.row(BTN_A_SECURITY, BTN_A_SURVEY)
+        kb.row(L(uid, BTN_STUDY))
         if MINIAPP_URL:   # shablonlarni boshqarish Mini App'da ochiladi
             kb.row(telebot.types.KeyboardButton(BTN_A_TPL_APP, web_app=telebot.types.WebAppInfo(url=miniapp_url(uid, admin=True))))
         else:
@@ -1498,6 +1501,7 @@ def main_menu_keyboard(uid: int):
         kb.row(settings_button(uid))
         return kb
     kb.row(L(uid, BTN_CREATE))
+    kb.row(L(uid, BTN_STUDY))
     kb.row(templates_button(uid), L(uid, BTN_BALANCE))
     kb.row(zip_button(uid), L(uid, BTN_NEWS))
     kb.row(settings_button(uid))
@@ -3316,6 +3320,74 @@ def start_slide_generation(chat_id: int, uid: int, topic: str, count: int, autho
         return False
 
 
+# ---------------------------------------------------------------- lightweight learning documents
+def study_job(chat_id, uid, kind, topic, lang, wait_msg):
+    global jobs_waiting, jobs_running
+    with job_lock:
+        jobs_waiting -= 1
+        jobs_running += 1
+    delivered = False
+    try:
+        finish_status(chat_id, wait_msg, "1/3  📝 Matn tayyorlanmoqda...", uid)
+        data = study.generate(ai_service, kind, topic, lang, time.time()+JOB_TIMEOUT_SEC)
+        finish_status(chat_id, wait_msg, "2/3  📄 Word fayli yig'ilmoqda...", uid)
+        payload = study.document(data, kind, lang)
+        finish_status(chat_id, wait_msg, "3/3  📤 Fayl yuborilmoqda...", uid)
+        with io.BytesIO(payload) as f:
+            bot.send_document(chat_id, f, visible_file_name=safe_filename(topic)[:60]+".docx",
+                              caption=L(uid, "✅ O‘quv materiali tayyor!\nManbalar va faktlarni topshirishdan oldin tekshiring."),
+                              reply_markup=main_menu_keyboard(uid))
+        delivered = True
+        finish_status(chat_id, wait_msg, "✅ Tayyor!", uid)
+    except Exception as e:
+        print("Study job:", safe_err(e, 200))
+        if not delivered:
+            refund(uid)
+            finish_status(chat_id, wait_msg, "❌ Material tayyorlanmadi. Kredit qaytarildi.", uid)
+    finally:
+        with job_lock:
+            jobs_running -= 1
+            active_users.discard(uid)
+
+
+def start_study_job(chat_id, uid, kind, topic, lang):
+    global jobs_waiting
+    reason = None
+    with job_lock:
+        if uid in active_users:
+            reason = "⏳ Oldingi so'rovingiz hali tayyorlanmoqda."
+        elif jobs_waiting >= SLIDE_QUEUE_MAX:
+            reason = "⏳ Navbat to'la, birozdan keyin qayta urinib ko'ring."
+        else:
+            jobs_waiting += 1
+            active_users.add(uid)
+    if reason:
+        bot.send_message(chat_id, L(uid, reason), reply_markup=main_menu_keyboard(uid))
+        return False
+    charged = False
+    submitted = False
+    try:
+        if not try_consume(uid):
+            bot.send_message(chat_id, L(uid, "😔 Kreditlaringiz tugadi."), reply_markup=main_menu_keyboard(uid))
+            return False
+        charged = True
+        wait = bot.send_message(chat_id, L(uid, "⏳ Tayyorlanmoqda..."), reply_markup=main_menu_keyboard(uid))
+        slide_pool.submit(study_job, chat_id, uid, kind, topic, lang, wait)
+        submitted = True
+        return True
+    except Exception as e:
+        if charged: refund(uid)
+        print("Study queue:", safe_err(e))
+        finish_status(chat_id, locals().get("wait"), "❌ Xatolik chiqdi, qayta urinib ko'ring. Balansingiz qaytarildi." if charged else "❌ Xatolik chiqdi, qayta urinib ko'ring.", uid)
+        return False
+    finally:
+        # Once submitted, the worker owns the reservation even if it completed immediately.
+        if not submitted:
+            with job_lock:
+                jobs_waiting -= 1
+                active_users.discard(uid)
+
+
 # ---------------------------------------------------------------- fayl yuklash: bir nechta fayl uchun bitta umumiy xabar
 upload_batches = {}
 batch_lock = threading.Lock()
@@ -3924,6 +3996,63 @@ if bot:
             return
         open_language_menu(uid, chat_id)
 
+    @bot.message_handler(commands=["study", "material"])
+    @bot.message_handler(func=lambda m: interface.canonical((m.text or "").strip()) == BTN_STUDY)
+    def btn_study(message):
+        if not guard(message): return
+        uid = message.from_user.id
+        if feedback_waiting(uid, message.chat.id):
+            return bot.reply_to(message, L(uid, "Avval shikoyatingizni yozing yoki /cancel orqali yoping."))
+        clear_draft(uid)
+        edit_pending.pop(uid, None)
+        nonce = uuid.uuid4().hex[:12]
+        set_draft(uid, {"step":"study_menu","nonce":nonce})
+        kb = telebot.types.InlineKeyboardMarkup(row_width=2)
+        kb.add(*(telebot.types.InlineKeyboardButton(L(uid,label), callback_data=f"study:{nonce}:{kind}")
+                 for kind,label in study.LABELS.items()))
+        kb.add(telebot.types.InlineKeyboardButton(L(uid,"❌ Bekor qilish"), callback_data=f"study:{nonce}:cancel"))
+        bot.send_message(message.chat.id, L(uid,"📚 Qanday o‘quv materiali kerak?"), reply_markup=kb)
+
+    @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("study:"))
+    def cb_study(call):
+        uid=call.from_user.id
+        chat_id=call.message.chat.id
+        if not guard_proxy_study(call) or not cb_flood_ok(uid): return ack(call)
+        parts=call.data.split(":")
+        if len(parts)!=3: return ack(call)
+        _,nonce,action=parts
+        invalid=False
+        with draft_lock:
+            d=user_drafts.get(uid)
+            if not d or d.get("nonce")!=nonce or time.time()-d["ts"]>DRAFT_TTL:
+                invalid=True
+            elif action=="cancel":
+                user_drafts.pop(uid,None)
+            elif action in study.LABELS and d.get("step")=="study_menu":
+                nonce = uuid.uuid4().hex[:12]
+                d.update(step="study_topic",kind=action,nonce=nonce,ts=time.time())
+            elif action=="go" and d.get("step")=="study_confirm":
+                d=user_drafts.pop(uid)
+            else:
+                invalid=True
+        if invalid: return ack(call,"Bu oyna eskirgan. Mavzuni qaytadan yuboring.",alert=True)
+        ack(call)
+        try: bot.edit_message_reply_markup(chat_id,call.message.message_id,reply_markup=None)
+        except Exception: pass
+        if action=="cancel":
+            bot.send_message(chat_id,L(uid,"❌ Bekor qilindi."),reply_markup=main_menu_keyboard(uid))
+        elif action=="go":
+            start_study_job(chat_id,uid,d["kind"],d["study_topic"],d["lang"])
+        else:
+            kb=telebot.types.InlineKeyboardMarkup()
+            kb.add(telebot.types.InlineKeyboardButton(L(uid,"❌ Bekor qilish"),callback_data=f"study:{nonce}:cancel"))
+            bot.send_message(chat_id,L(uid,study.LABELS[action])+"\n"+L(uid,"✍️ Mavzuni yozing (3–200 belgi)."),reply_markup=kb)
+
+    def guard_proxy_study(call):
+        uid=call.from_user.id
+        return (is_private(call.message) and call.message.chat.id==uid and not is_banned(uid)
+                and (uid in ADMIN_IDS or not is_closed()) and not feedback_waiting(uid,uid))
+
     @bot.message_handler(func=lambda m: interface.canonical((m.text or "").strip()) == BTN_CREATE)
     def btn_create(message):
         if not guard(message):
@@ -4187,6 +4316,8 @@ if bot:
             return ack(call)
         action = call.data.split(":", 1)[1]
         current = get_draft(uid)
+        if current and current.get("step","") and str(current["step"]).startswith("study_"):
+            return ack(call,"Bu oyna eskirgan. Mavzuni qaytadan yuboring.",alert=True)
         if current and "topic" in current and (current.get("chat_id") != chat_id or
                 (current.get("panel_msg_id") and current["panel_msg_id"] != call.message.message_id)):
             return ack(call, "Bu oyna eskirgan. Oxirgi taqdimot oynasidan foydalaning.", alert=True)
@@ -5238,6 +5369,23 @@ if bot:
         if text.startswith("/"):
             cancel_wait(uid)
             bot.reply_to(message, L(uid, "Noma'lum buyruq. Yordam: /help"), reply_markup=main_menu_keyboard(uid))
+            return
+
+        if d and str(d.get("step","")).startswith("study_"):
+            if not flood_ok(uid): return
+            if d["step"] != "study_topic":
+                return bot.reply_to(message,L(uid,"Pastdagi tugmalardan birini tanlang yoki /cancel bosing."))
+            if not 3<=len(text)<=200 or not any(c.isalpha() for c in text):
+                return bot.reply_to(message,L(uid,"✍️ Mavzuni yozing (3–200 belgi)."))
+            with draft_lock:
+                if user_drafts.get(uid) is not d or d["step"]!="study_topic": return
+                lang=get_ui_lang(uid)
+                d.update(step="study_confirm",study_topic=text,lang=lang,nonce=uuid.uuid4().hex[:12],ts=time.time())
+            kb=telebot.types.InlineKeyboardMarkup()
+            kb.add(telebot.types.InlineKeyboardButton(L(uid,"🚀 Boshlash"),callback_data=f"study:{d['nonce']}:go"),
+                   telebot.types.InlineKeyboardButton(L(uid,"❌ Bekor qilish"),callback_data=f"study:{d['nonce']}:cancel"))
+            bot.send_message(chat_id,L(uid,study.LABELS[d["kind"]])+"\n"+L(uid,"📌 Mavzu: "+text)+"\n"+
+                             L(uid,"🌐 Til: "+interface.NAMES[lang])+"\n"+L(uid,"📄 Word (.docx) · bepul (admin)" if uid in ADMIN_IDS else "📄 Word (.docx) · 1 kredit"),reply_markup=kb)
             return
 
         # Til klaviaturasidagi javoblar mavzu yoki tahrir sifatida talqin qilinmaydi.
