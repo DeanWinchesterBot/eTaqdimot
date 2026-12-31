@@ -5,6 +5,7 @@ import hmac
 import json
 import threading
 import sqlite3
+import re
 from collections import deque
 import time
 import urllib.error
@@ -13,7 +14,7 @@ import urllib.request
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from etaqdimot import miniapp, database
+from etaqdimot import miniapp, database, security
 from types import SimpleNamespace as N
 
 tree = ast.parse((Path(__file__).resolve().parents[1] / "app.py").read_text())
@@ -49,7 +50,8 @@ database.ensure_schema(db)
 db.executemany("INSERT INTO users(id,credits,invited_count) VALUES(?,?,?)",[(17,4,1),(18,0,2),(19,5,3)])
 db.execute("INSERT INTO promos(code,credits,max_uses,used) VALUES('TEST',3,10,0)")
 db.commit()
-ns.update(_db=db,db_lock=threading.Lock(),REFERRAL_BONUS=1,REFERRAL_MAX=100,is_banned=lambda uid:uid==19,
+monitor=security.Monitor()
+ns.update(security_event=monitor.record,re=re,_db=db,db_lock=threading.Lock(),REFERRAL_BONUS=1,REFERRAL_MAX=100,is_banned=lambda uid:uid==19,
           is_closed=lambda:False,invite_link=lambda uid:f"https://t.me/testbot?start=ref_{uid}",flood_ok=lambda uid:True,
           _promo_fails={},PROMO_FAIL_MAX=5,deque=deque)
 names = ["verify_init_data","verify_bonus_auth","bonus_state","bonus_redeem","redeem_promo","get_credits","_promo_blocked","_promo_fail","start_api_server","analytics_webapp_url","stats_keyboard","main_menu_keyboard"]
@@ -114,6 +116,14 @@ try:
     assert request("/api/bonus/redeem",method="POST",body={"code":"TEST"})[0]==403
     assert request("/api/bonus/redeem",method="POST",launch=launch,body={"code":[]})[0]==400
     assert db.execute("SELECT credits FROM users WHERE id=17").fetchone()[0]==4
+    assert request("/api/users?page=9999999999999999999",signed(17))[0]==400
+    assert request("/api/users?page=0&page=1",signed(17))[0]==400
+    for _ in range(4): assert not request("/api/bonus/redeem",method="POST",launch=launch,body={"code":"UNKNOWN"})[2]["ok"]
+    database.ensure_schema(db)
+    assert ns["_promo_blocked"](18)
+    monitor.flush(db,ns["db_lock"])
+    assert db.execute("SELECT n FROM security_daily WHERE event='api_auth'").fetchone()[0]>0
+    assert db.execute("SELECT n FROM security_daily WHERE event='promo_failed'").fetchone()[0]>=5
 finally:
     srv.shutdown(); srv.server_close()
 ns["MINIAPP_URL"]=""

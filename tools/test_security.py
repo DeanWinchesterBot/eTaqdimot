@@ -19,7 +19,7 @@ for n in tree.body:
         for f in n.body:
             if isinstance(f,ast.FunctionDef):
                 f.decorator_list=[]; nodes[f.name]=f
-ns=dict(L=lambda uid,text:text,miniapp=miniapp,hashlib=hashlib,hmac=hmac,json=json,time=time,urllib=urllib,BOT_TOKEN='local-test-token',
+ns=dict(security_event=lambda _:None,L=lambda uid,text:text,miniapp=miniapp,hashlib=hashlib,hmac=hmac,json=json,time=time,urllib=urllib,BOT_TOKEN='local-test-token',
         ADMIN_IDS={17},MINIAPP_URL='https://example.test/bot/index.html',MINIAPP_VERSION='1',API_URL='',
         _b36=lambda v:str(v),dash_data=lambda:{'e':'20261230','n':[1]*90,'s':[2]*90,'a':[1]*90,
           'ap':[1,2,3],'t':52,'b':4,'c':119,'r':1,'ts':105,'nt':1,'sd':2,'ad':1,'z':'0900','fb':[0]*7})
@@ -50,7 +50,7 @@ ns['API_URL']='https://backend.example.test'
 q=urllib.parse.parse_qs(urllib.parse.urlsplit(ns['analytics_webapp_url']()).query)
 assert 'u' not in q and q['api']==['https://backend.example.test']
 for typ,expected in [('private',True),('group',False),('supergroup',False)]:
-    assert ns['is_admin_msg'](N(from_user=N(id=17),chat=N(type=typ)))==expected
+    assert ns['is_admin_msg'](N(from_user=N(id=17),chat=N(type=typ,id=17)))==expected
 # A stale panel or blocked account cannot modify the new/current draft.
 draft={'topic':'Topic','chat_id':17,'panel_msg_id':100,'step':None}
 acks=[]; ns.update(get_draft=lambda _:draft,ack=lambda *a,**k:acks.append((a,k)),

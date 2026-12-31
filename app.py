@@ -35,7 +35,7 @@ from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 
 from etaqdimot import database as storage, miniapp, content as content_quality, images as image_quality, backup as backup_core
-from etaqdimot import design_studio, announcements, language_menu, interface, pdf as pdf_renderer, resources
+from etaqdimot import design_studio, announcements, language_menu, interface, pdf as pdf_renderer, resources, security
 from etaqdimot.text import (
     LANGS, _AUTHOR_LABEL, parse_request, clean_slides, parse_json_array,
     valid_language, language_label, language_instruction, resolve_language, require_language,
@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2026-12-31-bonus-v9"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2026-12-31-security-v10"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -98,15 +98,7 @@ _SECRET_ENVS = ("BOT_TOKEN", "GEMINI_API_KEY", "PEXELS_API_KEY", "PIXABAY_API_KE
 
 def safe_err(e, n=200):
     """Xato matnini loglarga yozishdan oldin API kalitlari va bot tokenini yashiradi."""
-    msg = str(e)
-    msg = re.sub(r"(key=)[^&\s'\"]+", r"\1***", msg)
-    msg = re.sub(r"/bot\d+:[\w-]+", "/bot***", msg)
-    msg = re.sub(r"\b\d{6,}:[A-Za-z0-9_-]{30,}\b", "***", msg)
-    for name in _SECRET_ENVS:
-        val = (os.environ.get(name) or "").strip()
-        if len(val) >= 8:
-            msg = msg.replace(val, "***")
-    return msg[:n]
+    return security.redact(e, [(os.environ.get(name) or "").strip() for name in _SECRET_ENVS], n)
 
 
 class _SecretFilter(logging.Filter):
@@ -186,6 +178,21 @@ def ensure_schema():
 
 
 ensure_schema()
+security_monitor = security.Monitor()
+
+def security_event(event):
+    security_monitor.record(event)
+
+def security_text():
+    today,week=security_monitor.summary(_db,db_lock)
+    lines=["🛡 eTaqdimot xavfsizlik markazi", "", "Hodisa — bugun / 7 kun"]
+    lines.extend(f"• {label}: {today.get(key,0)} / {week.get(key,0)}" for key,label in security.LABELS.items())
+    lines.extend(["", "API: 8 parallel ulanish · 60 so'rov/daq foydalanuvchiga",
+                  "Promokod urinishlari: restartdan keyin ham saqlanadi",
+                  "Zaxira shifrlashi: "+("yoqilgan" if BACKUP_PASSWORD else "O'CHIRILGAN — BACKUP_PASSWORD sozlang"),
+                  "Jurnal: 30 kun, xabarlar va maxfiy kalitlar saqlanmaydi."])
+    return "\n".join(lines)
+
 print(f"Ma'lumotlar bazasi: {DB_PATH}")
 if not os.environ.get("DB_PATH") and not DB_PATH.startswith("/data/"):
     print("OGOHLANTIRISH: baza doimiy diskda emas. Server qayta ishga tushganda foydalanuvchilar, "
@@ -581,7 +588,7 @@ def bonus_redeem(uid,code):
 def start_api_server():
     return miniapp.start_api_server(API_PORT, MINIAPP_URL, verify_init_data,
                                     dash_data, users_query, detail_query, safe_err,
-                                    verify_bonus_auth, bonus_state, bonus_redeem)
+                                    verify_bonus_auth, bonus_state, bonus_redeem, security_event)
 
 
 # «Yoqmadi» bosilganda: ayblamasdan, qanday bo'lishini xohlagani so'raladi; javobda esa aniq yordam beriladi
@@ -813,6 +820,7 @@ def user_slide_info(uid: int):
 
 def create_promo(code: str, credits: int, max_uses: int) -> bool:
     code = code.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9_-]{1,30}",code) or not 1<=credits<=1000 or not 1<=max_uses<=100000: return False
     with db_lock:
         if _db.execute("SELECT 1 FROM promos WHERE code=?", (code,)).fetchone():
             return False
@@ -835,47 +843,44 @@ _promo_fails = {}
 
 
 def _promo_blocked(uid: int) -> bool:
-    if uid in ADMIN_IDS or PROMO_FAIL_MAX <= 0:
-        return False
-    dq = _promo_fails.get(uid)
-    if not dq:
-        return False
-    now = time.time()
-    while dq and now - dq[0] > 3600:
-        dq.popleft()
-    return len(dq) >= PROMO_FAIL_MAX
-
+    if uid in ADMIN_IDS or PROMO_FAIL_MAX <= 0: return False
+    now=int(time.time())
+    row=_db.execute("SELECT first,n FROM promo_failures WHERE uid=?",(uid,)).fetchone()
+    return bool(row and now-row[0]<3600 and row[1]>=PROMO_FAIL_MAX)
 
 def _promo_fail(uid: int):
-    if uid in ADMIN_IDS:
-        return
-    _promo_fails.setdefault(uid, deque()).append(time.time())
-    if len(_promo_fails) > 5000:
-        now = time.time()
-        for k in [k for k, v in _promo_fails.items() if not v or now - v[-1] > 3600]:
-            _promo_fails.pop(k, None)
-
+    if uid in ADMIN_IDS:return
+    now=int(time.time())
+    _db.execute("INSERT INTO promo_failures(uid,first,n) VALUES(?,?,1) ON CONFLICT(uid) DO UPDATE SET first=CASE WHEN excluded.first-first>=3600 THEN excluded.first ELSE first END,n=CASE WHEN excluded.first-first>=3600 THEN 1 ELSE n+1 END",(uid,now))
+    _db.commit()
 
 def redeem_promo(uid: int, code: str):
-    """Qaytaradi: (ok, xabar_yoki_kredit). Noto'g'ri kod urinishlari soat davomida cheklanadi."""
     code = (code or "").strip().upper()
     with db_lock:
         if _promo_blocked(uid):
+            security_event("promo_limit")
             return False, "Juda ko'p noto'g'ri urinish. Bir soatdan keyin qayta urinib ko'ring."
-        row = _db.execute("SELECT credits, max_uses, used FROM promos WHERE code=?", (code,)).fetchone()
+        if not _db.execute("SELECT 1 FROM users WHERE id=?",(uid,)).fetchone():
+            return False,"Bunday promokod topilmadi."
+        row = _db.execute("SELECT credits,max_uses,used FROM promos WHERE code=?",(code,)).fetchone() if re.fullmatch(r"[A-Z0-9_-]{1,30}",code) else None
         if not row:
-            _promo_fail(uid)
-            return False, "Bunday promokod topilmadi."
-        credits, max_uses, used = row
-        if used >= max_uses:
-            return False, "Bu promokod tugagan."
-        if _db.execute("SELECT 1 FROM promo_redeem WHERE code=? AND uid=?", (code, uid)).fetchone():
-            return False, "Siz bu promokodni allaqachon ishlatgansiz."
-        _db.execute("INSERT INTO promo_redeem (code, uid) VALUES (?,?)", (code, uid))
-        _db.execute("UPDATE promos SET used = used + 1 WHERE code=?", (code,))
-        _db.execute("UPDATE users SET credits = credits + ? WHERE id=?", (credits, uid))
-        _db.commit()
-        return True, credits
+            _promo_fail(uid);security_event("promo_failed")
+            return False,"Bunday promokod topilmadi."
+        credits,max_uses,used=row
+        if not 1<=credits<=1000 or not 0<=used<max_uses:
+            _promo_fail(uid);security_event("promo_failed")
+            return False,"Bu promokod tugagan."
+        if _db.execute("SELECT 1 FROM promo_redeem WHERE code=? AND uid=?",(code,uid)).fetchone():
+            _promo_fail(uid);security_event("promo_failed")
+            return False,"Siz bu promokodni allaqachon ishlatgansiz."
+        try:
+            _db.execute("INSERT INTO promo_redeem(code,uid) VALUES(?,?)",(code,uid))
+            _db.execute("UPDATE promos SET used=used+1 WHERE code=?",(code,))
+            _db.execute("UPDATE users SET credits=credits+? WHERE id=?",(credits,uid))
+            _db.commit()
+        except Exception:
+            _db.rollback();raise
+        return True,credits
 
 
 def get_setting(key: str, default: str = "") -> str:
@@ -964,6 +969,7 @@ def set_ban(uid: int, flag: bool):
 
 
 ADMIN_HELP = (
+    "🛡 Xavfsizlik: /security\n"
     "🛠 Admin buyruqlari:\n\n"
     "/stats — umumiy statistika\n"
     "/user <id yoki @nom> — foydalanuvchi haqida\n"
@@ -1157,10 +1163,13 @@ def cleanup_loop():
         time.sleep(60)
         try:
             cleanup_expired()
+            security_monitor.flush(_db,db_lock)
             if time.time() - last_db_cleanup >= 3600:
                 with db_lock:
                     _db.execute("DELETE FROM deliveries WHERE created_at < datetime('now', '-30 day')")
                     _db.execute("DELETE FROM pdf_attempts WHERE state='done' AND day < date('now', '-7 day')")
+                    _db.execute("DELETE FROM promo_failures WHERE first<?",(int(time.time())-3600,))
+                    _db.execute("DELETE FROM security_daily WHERE day<date('now','-30 days')")
                     _db.commit()
                     _db.execute("PRAGMA wal_checkpoint(PASSIVE)")
                 last_db_cleanup = time.time()
@@ -2298,10 +2307,11 @@ BTN_A_PROMOS = "🎟 Promokodlar"
 BTN_A_NEWS = "📢 Yangilik"
 BTN_A_MODE = "🔁 Rejim"
 BTN_A_HELP = "❓ Buyruqlar"
+BTN_A_SECURITY = "🛡 Xavfsizlik"
 BTN_A_TPL_ADD = "➕ Shablon qo'shish"
 BTN_A_TPL_DEL = "🗑 Shablon o'chirish"
 BTN_A_TPL_APP = "🎨 Shablonlarni boshqarish"
-ADMIN_BUTTONS = {BTN_A_STATS, BTN_A_USERS, BTN_A_PROMOS, BTN_A_NEWS, BTN_A_MODE, BTN_A_HELP, BTN_A_TPL_ADD, BTN_A_TPL_DEL}
+ADMIN_BUTTONS = {BTN_A_STATS, BTN_A_USERS, BTN_A_PROMOS, BTN_A_NEWS, BTN_A_MODE, BTN_A_HELP, BTN_A_TPL_ADD, BTN_A_TPL_DEL, BTN_A_SECURITY}
 
 CLOSED_TEXT = "🛠 Bot hozir yangilanmoqda va sinovdan o'tmoqda. Tez orada hammaga ochiladi, biroz kuting!"
 
@@ -2395,6 +2405,7 @@ def main_menu_keyboard(uid: int):
             kb.row(BTN_A_STATS, BTN_A_USERS)
         kb.row(BTN_A_PROMOS, BTN_A_NEWS)
         kb.row(BTN_A_MODE, BTN_A_HELP)
+        kb.row(BTN_A_SECURITY)
         if MINIAPP_URL:   # shablonlarni boshqarish Mini App'da ochiladi
             kb.row(telebot.types.KeyboardButton(BTN_A_TPL_APP, web_app=telebot.types.WebAppInfo(url=miniapp_url(uid, admin=True))))
         else:
@@ -2528,6 +2539,8 @@ def make_custom_template(tid: int, spec: dict) -> dict:
 
 # ---------------------------------------------------------------- fayl shablonlari (.pptx / .potx): internetdan yoki Telegram orqali
 _tpl_fetch_lock = threading.Lock()
+_validated_tpl={}
+_import_slots = threading.BoundedSemaphore(1)
 
 
 def tpl_path(tid: int) -> str:
@@ -2549,8 +2562,6 @@ def make_file_template(tid: int, spec: dict) -> dict:
 
 
 def _check_public_host(host, port):
-    if ALLOW_PRIVATE_URLS:
-        return
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError:
@@ -2581,12 +2592,17 @@ def download_template_url(url: str) -> bytes:
     t_end = time.time() + 60
     for _ in range(5):
         u = urlparse(url)
-        if u.scheme != "https" and not (ALLOW_PRIVATE_URLS and u.scheme == "http"):
-            raise ValueError("faqat https:// bilan boshlanadigan havola qabul qilinadi")
-        if not u.hostname:
-            raise ValueError("havola noto'g'ri")
-        _check_public_host(u.hostname, u.port or (443 if u.scheme == "https" else 80))
-        r = requests.get(url, headers=headers, stream=True, timeout=(10, 25), allow_redirects=False)
+        try:
+            host=security.trusted_template_url(url)
+            _check_public_host(host,443)
+        except ValueError:
+            security_event("import_denied");raise
+        sess=requests.Session()
+        sess.trust_env=False
+        try:
+            r=sess.get(url,headers=headers,stream=True,timeout=(8,15),allow_redirects=False)
+        except Exception:
+            sess.close();raise
         try:
             if r.status_code in (301, 302, 303, 307, 308):
                 url = urljoin(url, r.headers.get("Location", ""))
@@ -2604,6 +2620,7 @@ def download_template_url(url: str) -> bytes:
                     raise ValueError("yuklab olish juda uzoq davom etdi")
         finally:
             r.close()
+            sess.close()
         data = bytes(buf)
         if data[:2] != b"PK":
             raise ValueError("bu to'g'ridan-to'g'ri .pptx fayl havolasi emas (veb-sahifa). Faylni yuklab olib, botga yuboring")
@@ -2613,29 +2630,21 @@ def download_template_url(url: str) -> bytes:
 
 def validate_pptx_bytes(data: bytes) -> bytes:
     """PowerPoint fayli ekanini tekshiradi. .potx bo'lsa, .pptx ga aylantiradi."""
-    if data[:2] != b"PK":
-        raise ValueError("bu PowerPoint fayli emas")
     try:
-        zf = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile:
-        raise ValueError("fayl buzilgan (ZIP emas)")
-    infos = zf.infolist()
-    if len(infos) > 4000 or sum(i.file_size for i in infos) > 250 * MB:
-        raise ValueError("fayl juda katta ochiladi (xavfli ko'rinadi)")
-    names = set(zf.namelist())
-    if "[Content_Types].xml" not in names or "ppt/presentation.xml" not in names:
-        raise ValueError("bu PowerPoint (.pptx/.potx) fayli emas")
-    ct = zf.read("[Content_Types].xml").decode("utf-8", "ignore")
-    if "presentationml.template.main+xml" in ct:   # .potx -> .pptx
-        out = io.BytesIO()
-        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zo:
-            for it in infos:
-                buf = zf.read(it.filename)
-                if it.filename == "[Content_Types].xml":
-                    buf = ct.replace("presentationml.template.main+xml", "presentationml.presentation.main+xml").encode("utf-8")
-                zo.writestr(it.filename, buf)
-        return out.getvalue()
-    return data
+        ct=security.inspect_pptx(data,max_input=min(MAX_TEMPLATE_MB,15)*MB)
+    except ValueError:
+        security_event("import_denied");raise
+    if "presentationml.template.main+xml" not in ct: return data
+    out=io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as zf, zipfile.ZipFile(out,"w",zipfile.ZIP_DEFLATED) as zo:
+        for it in zf.infolist():
+            if it.filename=="[Content_Types].xml":
+                zo.writestr(it.filename,ct.replace("presentationml.template.main+xml","presentationml.presentation.main+xml"))
+            else:
+                with zf.open(it) as src,zo.open(it.filename,"w") as dst:
+                    for chunk in iter(lambda:src.read(65536),b""):dst.write(chunk)
+    return out.getvalue()
+
 
 
 _A_NS = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
@@ -2759,10 +2768,13 @@ def import_template(data: bytes, name: str, src_type: str, src: str, orig: str =
 def ensure_template_file(t: dict) -> str:
     """Shablon fayli diskda bo'lsa shuni qaytaradi; yo'q bo'lsa (server diski tozalangan), manbadan qayta oladi."""
     path = tpl_path(t["id"])
-    if os.path.exists(path) and os.path.getsize(path) > 1000:
-        return path
     with _tpl_fetch_lock:
-        if os.path.exists(path) and os.path.getsize(path) > 1000:
+        if os.path.exists(path) and os.path.getsize(path)>1000:
+            st=os.stat(path)
+            stamp=(st.st_mtime_ns,st.st_size)
+            if _validated_tpl.get(path)!=stamp:
+                with open(path,"rb") as f:validate_pptx_bytes(f.read(min(MAX_TEMPLATE_MB,15)*MB+1))
+                _validated_tpl[path]=stamp
             return path
         if t.get("src_type") == "repo":
             with open(_repo_tpl_file(t["src"]), "rb") as f:
@@ -2770,7 +2782,7 @@ def ensure_template_file(t: dict) -> str:
         elif t.get("src_type") == "url":
             data = download_template_url(t["src"])
         elif t.get("src_type") == "tg" and bot:
-            data = bot.download_file(bot.get_file(t["src"]).file_path)
+            data = b"".join(resources.telegram_chunks(bot,requests,BOT_TOKEN,t["src"],min(MAX_TEMPLATE_MB,15)*MB))
         else:
             raise ValueError("shablon fayli topilmadi")
         data = validate_pptx_bytes(data)
@@ -3216,6 +3228,7 @@ def _render_python(t: dict):
     SW, SH = prs.slide_width, prs.slide_height
     W = 800
     H = max(1, int(W * SH / SW))
+    if not 200<=H<=3200:raise ValueError("Shablon o'lchami juda katta")
     k = W / SW
     ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main", "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
           "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships"}
@@ -3232,7 +3245,9 @@ def _render_python(t: dict):
         if blip:
             try:
                 part = owner.part.related_part(blip[0].get("{%s}embed" % ns["r"]))
-                pic = Image.open(io.BytesIO(part.blob)).convert("RGB").resize((W, H))
+                with Image.open(io.BytesIO(part.blob)) as source:
+                    if source.width*source.height>16_000_000:return False
+                    pic=source.convert("RGB").resize((W,H))
                 img.paste(pic)
                 return True
             except Exception:
@@ -3259,10 +3274,13 @@ def _render_python(t: dict):
                 if sh.is_placeholder or sh.width is None:
                     continue
                 box = (int(sh.left * k), int(sh.top * k), int((sh.left + sh.width) * k), int((sh.top + sh.height) * k))
+                if box[2]-box[0]>W*2 or box[3]-box[1]>H*2:continue
                 if box[2] <= box[0] or box[3] <= box[1]:
                     continue
                 if sh.shape_type == 13:   # rasm
-                    pic = Image.open(io.BytesIO(sh.image.blob)).convert("RGBA").resize((box[2] - box[0], box[3] - box[1]))
+                    with Image.open(io.BytesIO(sh.image.blob)) as source:
+                        if source.width*source.height>16_000_000:continue
+                        pic=source.convert("RGBA").resize((box[2]-box[0],box[3]-box[1]))
                     img.paste(pic, box[:2], pic)
                     d = ImageDraw.Draw(img, "RGBA")
                     continue
@@ -3327,7 +3345,8 @@ def file_template_images(t: dict):
             pass
     with _prev_lock:
         imgs = None
-        for fn in (_render_with_office, _render_python):
+        # Imported packages are not automatically processed using an external Office process.
+        for fn in (_render_python,):
             try:
                 imgs = fn(t)
             except Exception as e:
@@ -3746,12 +3765,16 @@ def _rate_ok(store: dict, uid: int, limit: int) -> bool:
 
 def flood_ok(uid: int) -> bool:
     """10 soniyada FLOOD_MAX tadan ko'p xabar yuborgan oddiy foydalanuvchini jim o'tkazib yuboradi."""
-    return _rate_ok(_flood, uid, FLOOD_MAX)
+    allowed=_rate_ok(_flood, uid, FLOOD_MAX)
+    if not allowed:security_event("bot_rate")
+    return allowed
 
 
 def cb_flood_ok(uid: int) -> bool:
     """Tugmalarni juda tez-tez bosishdan himoya."""
-    return _rate_ok(_cb_flood, uid, CB_FLOOD_MAX)
+    allowed=_rate_ok(_cb_flood, uid, CB_FLOOD_MAX)
+    if not allowed:security_event("bot_rate")
+    return allowed
 
 
 
@@ -4515,7 +4538,7 @@ def run_zip(uid: int, chat_id: int):
 
 # ---------------------------------------------------------------- Telegram: handlerlar
 def is_private(message) -> bool:
-    return getattr(message.chat, "type", "private") == "private"
+    return getattr(getattr(message,"chat",None),"type",None)=="private"
 
 
 def _from_id(obj):
@@ -4669,6 +4692,14 @@ def prepare_release_announcement():
 
 
 if bot:
+    @bot.callback_query_handler(func=lambda c: not is_private(getattr(c,"message",None)) or
+                                getattr(getattr(c.message,"chat",None),"id",None)!=_from_id(c) or
+                                (_from_id(c) is not None and is_banned(_from_id(c))))
+    def private_callback_gate(call):
+        security_event("admin_denied" if _from_id(call) in ADMIN_IDS else "bot_denied")
+        try:bot.answer_callback_query(call.id,"Ruxsat yo'q",show_alert=True)
+        except Exception:pass
+
     channel_panel.register()
     # ------------------------------------------------ TEST rejimi: oddiy foydalanuvchilar to'xtatiladi
     @bot.message_handler(
@@ -4698,8 +4729,12 @@ if bot:
 
     def guard(message) -> bool:
         """Ro'yxatga oladi va bloklangan foydalanuvchini to'xtatadi. Davom etish mumkin bo'lsa True."""
+        if not is_private(message) or message.chat.id!=message.from_user.id:
+            security_event("bot_denied");return False
+        if is_banned(message.from_user.id):
+            security_event("bot_denied");return False
         register_user(message.from_user.id, message.from_user.username)
-        return not is_banned(message.from_user.id)
+        return True
 
     def ack(call, text=None, alert=False):
         try:
@@ -5345,7 +5380,14 @@ if bot:
 
     # ------------------------------------------------ admin
     def is_admin_msg(message) -> bool:
-        return is_private(message) and message.from_user.id in ADMIN_IDS
+        allowed=is_private(message) and message.from_user.id in ADMIN_IDS and getattr(message.chat,"id",None)==message.from_user.id
+        if not allowed:security_event("admin_denied")
+        return allowed
+
+    @bot.message_handler(commands=["security","xavfsizlik"])
+    def cmd_security(message):
+        if not is_admin_msg(message):return
+        bot.send_message(message.chat.id,security_text(),reply_markup=main_menu_keyboard(message.from_user.id))
 
     @bot.message_handler(commands=["admin"])
     @bot.message_handler(func=lambda m: (m.text or "").strip() == BTN_ADMIN)
@@ -5374,6 +5416,8 @@ if bot:
             wizard_start(chat_id, message.from_user.id)
         elif text == BTN_A_TPL_DEL:
             send_delete_menu(chat_id, message.from_user.id)
+        elif text == BTN_A_SECURITY:
+            bot.send_message(chat_id,security_text(),reply_markup=kb)
         elif text == BTN_A_HELP:
             bot.send_message(chat_id, ADMIN_HELP, reply_markup=kb)
 
@@ -5771,14 +5815,19 @@ if bot:
             return
         begin_restore(message, doc.file_id, doc.file_size or 0)
 
-    @bot.callback_query_handler(func=lambda c: (c.data or "") in ("rst:yes", "rst:no"))
+    @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("rst:"))
     def cb_restore(call):
         uid = call.from_user.id
-        if uid not in ADMIN_IDS:
-            return ack(call)
+        if uid not in ADMIN_IDS or not is_private(call.message) or call.message.chat.id!=uid:
+            security_event("restore_denied");return ack(call)
         chat_id, mid = call.message.chat.id, call.message.message_id
+        parts=(call.data or "").split(":")
+        with restore_lock:
+            current=pending_restore.get(uid)
+            if len(parts)!=3 or parts[2] not in ("yes","no") or not current or parts[1]!=current.get("nonce"):
+                security_event("restore_denied");return ack(call,"Tasdiq eskirgan.",True)
+            p=pending_restore.pop(uid)
         ack(call)
-        p = pending_restore.pop(uid, None)
 
         def say(text):
             try:
@@ -5791,19 +5840,23 @@ if bot:
                 _remove_db(p["path"])
             say("⌛ Tasdiqlash muddati tugadi. Faylni qaytadan yuboring.")
             return
-        if call.data == "rst:no":
+        if parts[2]=="no":
             _remove_db(p["path"])
             say("❌ Tiklash bekor qilindi. Baza o'zgarmadi.")
             return
         safety = None
         try:
-            safety = apply_restore(p["path"])
+            if not BACKUP_PASSWORD: raise ValueError("BACKUP_PASSWORD sozlanmagan")
+            with job_lock:
+                if jobs_running or jobs_waiting: raise ValueError("Taqdimot navbati band")
+                safety = apply_restore(p["path"])
         except Exception as e:
             print("Tiklashda xato:", safe_err(e))
             say("❌ Tiklashda xatolik chiqdi. Baza o'zgartirilmagan bo'lishi mumkin, loglarni tekshiring.")
             return
         finally:
             _remove_db(p["path"])
+        security_event("restore_done")
         s = stats_summary()
         say(f"✅ Baza tiklandi: {s['total']} foydalanuvchi · {s['slides_total']} slayd · {s['credits']} kredit.")
         safety_enc = None
@@ -6161,6 +6214,7 @@ if bot:
             return
         max_bytes = FILE_MAX_MB * MB
         if size > max_bytes:
+            security_event("file_limit")
             note_upload(uid, message, "big")
             return
         est = size or max_bytes   # hajm noma'lum bo'lsa, eng yomon holatni hisobga olamiz
@@ -6533,6 +6587,7 @@ def send_delete_menu(chat_id: int, uid: int, note: str = "", edit_msg_id=None):
 
 
 # ---------------------------------------------------------------- zaxira nusxa (adminlarga) va tiklash
+restore_lock=threading.Lock()
 pending_restore = {}   # admin_id -> {"path": tiklanadigan fayl, "ts": vaqt}
 RESTORE_TTL = 600
 
@@ -6567,7 +6622,10 @@ def decrypt_backup_bytes(data: bytes) -> bytes:
 
 def send_backup(chat_ids=None, reason: str = "avtomatik") -> int:
     """Baza nusxasini adminlarga fayl qilib yuboradi. Qaytaradi: nechta adminga yetdi."""
-    ids = list(chat_ids) if chat_ids else sorted(ADMIN_IDS)
+    ids = [cid for cid in (list(chat_ids) if chat_ids else sorted(ADMIN_IDS)) if cid in ADMIN_IDS]
+    if not BACKUP_PASSWORD:
+        print("Zaxira yuborilmadi: BACKUP_PASSWORD sozlanmagan.")
+        return 0
     if not ids or not bot:
         return 0
     s = stats_summary()
@@ -6581,11 +6639,12 @@ def send_backup(chat_ids=None, reason: str = "avtomatik") -> int:
     try:
         make_db_snapshot(tmp)
         path, name = tmp, f"etaqdimot_{stamp}.db"
-        if os.path.getsize(tmp) > 40 * MB:   # Telegram: 50 MB gacha; katta bo'lsa siqamiz
+        if os.path.getsize(tmp) > 18 * MB:   # Telegram: 50 MB gacha; katta bo'lsa siqamiz
             zpath = tmp + ".zip"
             with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 zf.write(tmp, f"etaqdimot_{stamp}.db")
             path, name = zpath, f"etaqdimot_{stamp}.zip"
+        if os.path.getsize(path)>19*MB: raise ValueError("Zaxira Telegram tiklash limitidan katta")
         if BACKUP_PASSWORD:
             enc_path = encrypt_backup_file(path)
             path, name = enc_path, name + ".enc"
@@ -6616,7 +6675,7 @@ def backup_loop():
     while True:
         time.sleep(60)
         try:
-            if not BACKUP_ENABLED or not ADMIN_IDS:
+            if not BACKUP_ENABLED or not ADMIN_IDS or not BACKUP_PASSWORD:
                 continue
             last = float(get_setting("last_backup", "0") or 0)
             if backup_due(local_now().tm_hour, last, time.time()):
@@ -6628,14 +6687,16 @@ def backup_loop():
 def prepare_restore_file(data: bytes) -> str:
     """Yuborilgan fayl (.db yoki ichida bitta .db bor .zip) ni vaqtinchalik faylga yozadi."""
     path = f"restore_{uuid.uuid4().hex[:10]}.db"
+    if len(data)>20*MB: raise ValueError("Zaxira fayli juda katta")
     data = decrypt_backup_bytes(data)
     try:
         if data[:2] == b"PK":
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                if len(zf.infolist())>20: raise ValueError("ZIP tarkibi noto'g'ri")
                 members = [m for m in zf.infolist() if not m.is_dir() and m.filename.lower().endswith(".db")]
                 if len(members) != 1:
                     raise ValueError("ZIP ichida aynan bitta .db fayl bo'lishi kerak")
-                if members[0].file_size > 200 * MB:
+                if members[0].file_size > 64 * MB:
                     raise ValueError("fayl juda katta")
                 with zf.open(members[0]) as src, open(path, "wb") as dst:
                     while True:
@@ -6656,6 +6717,11 @@ def inspect_db_file(path: str) -> dict:
     """Tiklanadigan fayl yaroqli eTaqdimot bazasimi, tekshiradi va qisqacha ma'lumot qaytaradi."""
     conn = sqlite3.connect(path)
     try:
+        conn.execute("PRAGMA trusted_schema=OFF")
+        end=time.monotonic()+8
+        conn.set_progress_handler(lambda: int(time.monotonic()>end),1000)
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type IN ('trigger','view') LIMIT 1").fetchone():
+            raise ValueError("Bazada ruxsat etilmagan trigger/view mavjud")
         conn.execute("PRAGMA query_only=ON")   # tekshirish paytida fayl o'zgarmasligi uchun
         if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise ValueError("fayl buzilgan")
@@ -6681,12 +6747,18 @@ def apply_restore(path: str) -> str:
     try:
         with db_lock:
             _db.commit()
-            src.backup(_db, progress=_backup_guard())
             try:
-                _db.execute("PRAGMA journal_mode=WAL")
+                src.backup(_db, progress=_backup_guard())
+                _db.execute("PRAGMA trusted_schema=OFF")
+                ensure_schema()
             except Exception:
-                pass
-            ensure_schema()
+                _db.rollback()
+                with sqlite3.connect(safety) as previous:
+                    previous.backup(_db,progress=_backup_guard())
+                _db.commit()
+                raise
+            try:_db.execute("PRAGMA journal_mode=WAL")
+            except Exception:pass
     finally:
         src.close()
     _mode_cache.update(v=None, t=0.0)
@@ -6697,21 +6769,24 @@ def apply_restore(path: str) -> str:
 
 def purge_restore():
     now = time.time()
-    for uid in [u for u, p in pending_restore.items() if now - p["ts"] > RESTORE_TTL]:
-        p = pending_restore.pop(uid, None)
-        if p:
-            _remove_db(p["path"])
+    with restore_lock:
+        expired=[pending_restore.pop(uid) for uid in list(pending_restore) if now-pending_restore[uid]["ts"]>RESTORE_TTL]
+    for p in expired:_remove_db(p["path"])
 
 
 def begin_restore(message, file_id: str, size: int):
     uid, chat_id = message.from_user.id, message.chat.id
+    if uid not in ADMIN_IDS or not is_private(message) or chat_id!=uid:
+        security_event("restore_denied");return
+    if not BACKUP_PASSWORD:
+        bot.reply_to(message,"Tiklash uchun BACKUP_PASSWORD sozlanishi kerak.");return
     if size and size > 20 * MB:
         bot.reply_to(message, "❌ Telegram bot 20 MB dan katta faylni yuklab ola olmaydi. Faylni ZIP qilib yuboring.")
         return
     wait = bot.reply_to(message, "⏳ Fayl tekshirilmoqda...")
     path = None
     try:
-        data = bot.download_file(bot.get_file(file_id).file_path)
+        data = b"".join(resources.telegram_chunks(bot,requests,BOT_TOKEN,file_id,20*MB))
         path = prepare_restore_file(data)
         info = inspect_db_file(path)
     except Exception as e:
@@ -6723,14 +6798,15 @@ def begin_restore(message, file_id: str, size: int):
         except Exception:
             bot.send_message(chat_id, f"❌ Tiklab bo'lmaydi: {reason}.")
         return
-    old = pending_restore.pop(uid, None)
-    if old:
-        _remove_db(old["path"])
-    pending_restore[uid] = {"path": path, "ts": time.time()}
+    nonce=uuid.uuid4().hex[:16]
+    with restore_lock:
+        old=pending_restore.pop(uid,None)
+        pending_restore[uid]={"path":path,"ts":time.time(),"nonce":nonce}
+    if old:_remove_db(old["path"])
     cur = stats_summary()
     B = telebot.types.InlineKeyboardButton
     kb = telebot.types.InlineKeyboardMarkup()
-    kb.row(B("✅ Tiklash", callback_data="rst:yes"), B("❌ Bekor qilish", callback_data="rst:no"))
+    kb.row(B("✅ Tiklash", callback_data=f"rst:{nonce}:yes"), B("❌ Bekor qilish", callback_data=f"rst:{nonce}:no"))
     text = ("⚠️ Bazani tiklaymizmi?\n\n"
             f"📂 Fayldagi baza: {info['users']} foydalanuvchi · {info['slides']} slayd · "
             f"{info['credits']} kredit · {info['promos']} promokod · {info['templates']} ta o'z shabloni\n"
@@ -6788,6 +6864,11 @@ def _import_error_text(e: Exception) -> str:
 
 def run_import(chat_id: int, uid: int, kind: str, src: str, name: str = "", emoji: str = "📄", orig: str = "", size: int = 0):
     """kind: 'url' yoki 'tg'. Fon oqimida ishlaydi (yuklash uzoq davom etishi mumkin)."""
+    if uid not in ADMIN_IDS or chat_id!=uid:
+        security_event("admin_denied");return
+    if not _import_slots.acquire(blocking=False):
+        security_event("file_limit")
+        bot.send_message(chat_id,"Shablon importi band. Keyinroq urinib ko'ring.");return
     wait = None
     try:
         wait = bot.send_message(chat_id, "⏳ Shablon yuklab olinmoqda va tekshirilmoqda...")
@@ -6797,7 +6878,7 @@ def run_import(chat_id: int, uid: int, kind: str, src: str, name: str = "", emoj
         else:
             if size and size > 20 * MB:
                 raise ValueError("Telegram bot 20 MB dan katta faylni yuklab ola olmaydi")
-            data = bot.download_file(bot.get_file(src).file_path)
+            data = b"".join(resources.telegram_chunks(bot,requests,BOT_TOKEN,src,min(MAX_TEMPLATE_MB,15)*MB))
         tid = import_template(data, name, kind, src, orig=orig, emoji=emoji)
         try:
             file_template_images(TEMPLATE_BY_ID[tid])   # haqiqiy ko'rinishni oldindan tayyorlab qo'yamiz
@@ -6806,13 +6887,16 @@ def run_import(chat_id: int, uid: int, kind: str, src: str, name: str = "", emoj
         text = _import_ok_text(tid)
     except Exception as e:
         text = _import_error_text(e)
+    finally:
+        _import_slots.release()
     finish_status(chat_id, wait, text, uid)   # amaldan keyin: yangi holat Mini App manziliga tushadi
 
 
 def admin_webapp_action(message, obj: dict):
     """Admin Mini App'idan kelgan amal: add / del / restore / import."""
     uid, chat_id = message.from_user.id, message.chat.id
-    if uid not in ADMIN_IDS:
+    if uid not in ADMIN_IDS or not is_private(message) or chat_id!=uid:
+        security_event("admin_denied")
         bot.send_message(chat_id, "❌ Bu amal faqat admin uchun.")
         return
     act = str(obj.get("a"))

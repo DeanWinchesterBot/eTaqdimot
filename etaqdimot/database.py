@@ -13,6 +13,8 @@ def ensure_schema(db):
         "CREATE TABLE IF NOT EXISTS file_quota ("
         "uid INTEGER NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (uid, day))"
     )
+    db.execute("CREATE TABLE IF NOT EXISTS security_daily (day TEXT NOT NULL,event TEXT NOT NULL,n INTEGER NOT NULL,PRIMARY KEY(day,event))")
+    db.execute("CREATE TABLE IF NOT EXISTS promo_failures (uid INTEGER PRIMARY KEY,first INTEGER NOT NULL,n INTEGER NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS pdf_attempts ("
                "id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER NOT NULL, day TEXT NOT NULL, "
                "delivery_id INTEGER NOT NULL, state TEXT NOT NULL)")
