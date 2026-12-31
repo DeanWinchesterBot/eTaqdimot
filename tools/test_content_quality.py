@@ -6,7 +6,7 @@ import sys
 import threading
 from types import SimpleNamespace as N
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from etaqdimot import content, images
+from etaqdimot import content, images, pptx_renderer
 
 title={"title":"Japanese management","points":["Overview"]}
 points=[
@@ -58,15 +58,15 @@ def get(url, **kw):
     if url=="good": return Response(data=b"x"*2000)
     raise AssertionError("irrelevant photo downloaded")
 ns=dict(_photo_slots=threading.BoundedSemaphore(1),MB=1048576,resources=N(bounded_chunks=lambda r,limit:r.iter_content(limit),compact_photo=lambda raw,**kw:raw),image_quality=images,requests=N(get=get),PIXABAY_API_KEY="fake",PEXELS_API_KEY="fake",safe_err=str, _ctx=threading.local(), math=math)
-names=["_fetch_relevant_image","image_from_pixabay","image_from_pexels","count_lines","split_point","fit_pair","content_image_fits","content_grid_fits"]
+names=["_fetch_relevant_image","image_from_pixabay","image_from_pexels"]
 exec(compile(ast.Module(body=[nodes[n] for n in names],type_ignores=[]),"<quality regression>","exec"),ns)
 assert ns["image_from_pixabay"](q)==b"x"*2000
 assert ns["image_from_pexels"](q) is None
 assert "bad" not in calls
-assert ns["count_lines"]("日本語"*50,18,3)>1
-assert ns["count_lines"]("X"*300,18,3)>1
-assert not ns["content_image_fits"]({"points":["x"*1200]*3})
-assert not ns["content_grid_fits"]({"points":["x"*1200]*3})
+assert pptx_renderer.count_lines("日本語"*50,18,3)>1
+assert pptx_renderer.count_lines("X"*300,18,3)>1
+assert not pptx_renderer.content_image_fits({"points":["x"*1200]*3})
+assert not pptx_renderer.content_grid_fits({"points":["x"*1200]*3})
 print("PASS: explanatory depth, non-space languages, repeated content rejection, proofreading preservation, metadata ranking, no weak photo, dense layout guard")
 # Test the actual Gemini orchestration: thin response is retried, not delivered.
 import json
