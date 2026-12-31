@@ -17,6 +17,29 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'handle_complaint_text' in names and 'handle_text' in names
     assert names.index('handle_complaint_text') < names.index('handle_text')
     assert app.register_user(10,'test')[0]
+    # New Year bonus is limited to the three calendar days in Tashkent.
+    import datetime as dt
+    from unittest.mock import patch
+    tz = dt.timezone(dt.timedelta(hours=5))
+    start_ts = dt.datetime(2026, 12, 31, tzinfo=tz).timestamp()
+    end_ts = dt.datetime(2027, 1, 3, tzinfo=tz).timestamp()
+    assert app.NEW_YEAR_START == start_ts and app.NEW_YEAR_END == end_ts
+    assert app.new_year_signup_bonus(11, start_ts - 1) == 0
+    assert app.new_year_signup_bonus(11, start_ts) == 2
+    assert app.new_year_signup_bonus(11, end_ts - 1) == 2
+    assert app.new_year_signup_bonus(11, end_ts) == 0
+    assert app.new_year_signup_bonus(17, start_ts) == 0
+    original_bonus = app.new_year_signup_bonus
+    with patch.object(app, 'new_year_signup_bonus', wraps=lambda uid: original_bonus(uid, start_ts)):
+        assert app.register_user(11, 'holiday') == (True, None, app.FREE_START + 2)
+        assert app.register_user(11, 'holiday') == (False, None, 0)
+        assert app.get_credits(11) == app.FREE_START + 2
+        assert app.register_user(12, 'referred', 11) == (True, 11, app.FREE_START + 2)
+        assert app.get_credits(11) == app.FREE_START + 2 + app.REFERRAL_BONUS
+    with patch.object(app, 'new_year_signup_bonus', wraps=lambda uid: original_bonus(uid, end_ts)):
+        assert app.register_user(13, 'after') == (True, None, app.FREE_START)
+        assert app.get_credits(12) == app.FREE_START + 2
+        assert app.get_credits(13) == app.FREE_START
     did=app.save_delivery(10,10,'test',3,'','','uz',[])
     assert app.delivery_action_flags(did)==(True,True)
     assert app.reserve_delivery_action(10,10,did,'edit')
@@ -44,17 +67,17 @@ with tempfile.TemporaryDirectory() as tmp:
     app.generate_slide_data = lambda *a,**kw: slides
     assert app.register_user(101,"first")[0]
     assert app.get_lang(101) == "uz"
-    assert app.get_credits(101) == app.FREE_START
+    assert app.get_credits(101) == app.FREE_START + app.new_year_signup_bonus(101)
     assert app.start_slide_generation(101,101,"Logistika sohasi bilimlari",2,lang=app.get_lang(101))
     assert sent[0][0] == 101 and sent[0][1].startswith(b"PK")
-    assert app.get_credits(101) == app.FREE_START - 1
+    assert app.get_credits(101) == app.FREE_START + app.new_year_signup_bonus(101) - 1
     assert statuses[-1][2].startswith("✅") and not deleted
     assert not app.active_users and app.jobs_waiting == app.jobs_running == 0
     assert app.register_user(102,"second")[0]
     def fake_failure(*a,**kw): raise RuntimeError("mock provider outage")
     app.generate_slide_data = fake_failure
     assert app.start_slide_generation(102,102,"Logistika sohasi bilimlari",2,lang=app.get_lang(102))
-    assert app.get_credits(102) == app.FREE_START
+    assert app.get_credits(102) == app.FREE_START + app.new_year_signup_bonus(102)
     assert statuses[-1][2].startswith("❌") and not deleted and len(sent)==1
     assert not app.active_users and app.jobs_waiting == app.jobs_running == 0
     app.bot.stop_bot()

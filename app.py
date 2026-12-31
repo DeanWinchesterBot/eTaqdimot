@@ -12,6 +12,7 @@ import hmac
 import zlib
 import random
 import time
+from datetime import datetime, timezone, timedelta
 import sqlite3
 import logging
 import threading
@@ -59,7 +60,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2026-12-31-survey-v11"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2026-12-31-holiday-v12"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -206,9 +207,19 @@ except Exception:
 
 
 # ---------------------------------------------------------------- foydalanuvchilar va balans
+# New Year gift: 31 December 2026 through 2 January 2027, Tashkent (UTC+5).
+NEW_YEAR_START = datetime(2026, 12, 31, tzinfo=timezone(timedelta(hours=5))).timestamp()
+NEW_YEAR_END = datetime(2027, 1, 3, tzinfo=timezone(timedelta(hours=5))).timestamp()
+
+
+def new_year_signup_bonus(uid: int, now=None) -> int:
+    now = time.time() if now is None else now
+    return 2 if uid not in ADMIN_IDS and NEW_YEAR_START <= now < NEW_YEAR_END else 0
+
+
 def register_user(uid: int, username: str, ref: int = None):
-    """Foydalanuvchini ro'yxatga oladi. Yangi bo'lsa FREE_START beradi.
-    Qaytaradi: (yangi_mi, bonus_olgan_taklif_qilgan_id yoki None)."""
+    """Yangi foydalanuvchiga boshlang'ich kredit va amaldagi bayram bonusini beradi.
+    Qaytaradi: (yangi_mi, bonus_olgan_taklif_qilgan_id yoki None, berilgan_kredit)."""
     with db_lock:
         row = _db.execute("SELECT username, blocked FROM users WHERE id=?", (uid,)).fetchone()
         if row:
@@ -221,15 +232,16 @@ def register_user(uid: int, username: str, ref: int = None):
                 changed = True
             if changed:
                 _db.commit()
-            return False, None
+            return False, None, 0
         inviter, inviter_count = None, 0
         if ref and ref != uid:
             r = _db.execute("SELECT invited_count FROM users WHERE id=?", (ref,)).fetchone()
             if r:
                 inviter, inviter_count = ref, r[0]
+        granted = FREE_START + new_year_signup_bonus(uid)
         _db.execute(
             "INSERT INTO users (id, username, credits, invited_by, created_at) VALUES (?,?,?,?,datetime('now'))",
-            (uid, username or "", FREE_START, inviter),
+            (uid, username or "", granted, inviter),
         )
         rewarded = None
         if inviter:
@@ -242,7 +254,7 @@ def register_user(uid: int, username: str, ref: int = None):
             else:
                 _db.execute("UPDATE users SET invited_count = invited_count + 1 WHERE id=?", (inviter,))
         _db.commit()
-        return True, rewarded
+        return True, rewarded, granted
 
 
 def get_credits(uid: int) -> int:
@@ -4782,7 +4794,7 @@ if bot:
         parts = (message.text or "").split(maxsplit=1)
         if len(parts) > 1 and parts[1].startswith("ref_") and parts[1][4:].isdigit():
             ref = int(parts[1][4:])
-        is_new, inviter = register_user(uid, message.from_user.username, ref)
+        is_new, inviter, granted = register_user(uid, message.from_user.username, ref)
         if is_banned(uid):
             return
         cancel_feedback(uid, message.chat.id)
@@ -4808,7 +4820,13 @@ if bot:
             except Exception as e:
                 print("Taklif qilganga xabar yuborilmadi:", safe_err(e, 100))
         greet = L(uid,"Salom! 👋" if is_new else "Qaytganingiz bilan! 👋")
-        bonus = L(uid,f"\n🎁 Sizga {FREE_START} ta bepul slayd berildi.") if is_new else ""
+        bonus = L(uid,f"\n🎁 Sizga {granted} ta bepul slayd berildi.") if is_new else ""
+        if is_new and granted > FREE_START:
+            bonus += "\n" + {
+                "uz": "🎄 Yangi yil sovg'asi: +2 kredit (yuqoridagi jami ichida).",
+                "ru": "🎄 Новогодний подарок: +2 кредита (включены в сумму выше).",
+                "en": "🎄 New Year gift: +2 credits (included in the total above).",
+            }.get(get_ui_lang(uid), "🎄 Yangi yil sovg'asi: +2 kredit.")
         credits = L(uid,"cheksiz") if uid in ADMIN_IDS else L(uid,f"{get_credits(uid)} ta")
         bot.reply_to(
             message,
