@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2026-12-31-memory-v5"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2026-12-31-pdf-quota-v6"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -67,6 +67,7 @@ if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
     MINIAPP_URL = ""
 
 # ZIP funksiyasi limitlari (admin uchun cheklov yo'q)
+PDF_DAILY_LIMIT = 5
 FILE_DAILY_LIMIT = int(os.environ.get("FILE_DAILY_LIMIT", "15"))   # bir kunda yuklash mumkin bo'lgan fayllar
 FILE_TTL_MIN = int(os.environ.get("FILE_TTL_MIN", "30"))           # fayllar necha daqiqadan keyin o'chadi
 FILE_MAX_MB = int(os.environ.get("FILE_MAX_MB", "20"))             # bitta fayl (Telegram bot yuklab olish chegarasi)
@@ -1129,6 +1130,7 @@ def cleanup_loop():
             if time.time() - last_db_cleanup >= 3600:
                 with db_lock:
                     _db.execute("DELETE FROM deliveries WHERE created_at < datetime('now', '-30 day')")
+                    _db.execute("DELETE FROM pdf_attempts WHERE state='done' AND day < date('now', '-7 day')")
                     _db.commit()
                     _db.execute("PRAGMA wal_checkpoint(PASSIVE)")
                 last_db_cleanup = time.time()
@@ -3709,8 +3711,54 @@ def remember_document(did, kind, sent):
         print("Fayl ID saqlanmadi:", safe_err(e, 100))
 
 
+def reserve_pdf(uid, did):
+    """Atomically reserve one new conversion, including simultaneous auto/manual jobs."""
+    day = today_str()
+    with db_lock:
+        row = _db.execute("SELECT pdf_file_id FROM deliveries WHERE id=? AND uid=?", (did, uid)).fetchone()
+        if row is None:
+            return None, "missing"
+        if row[0]:
+            return None, "cached"
+        if _db.execute("SELECT 1 FROM pdf_attempts WHERE delivery_id=? AND state='pending'", (did,)).fetchone():
+            return None, "busy"
+        count = _db.execute("SELECT COUNT(*) FROM pdf_attempts WHERE uid=? AND day=?", (uid, day)).fetchone()[0]
+        if count >= PDF_DAILY_LIMIT:
+            return None, "limit"
+        cur = _db.execute("INSERT INTO pdf_attempts(uid,day,delivery_id,state) VALUES (?,?,?,'pending')",
+                          (uid,day,did))
+        _db.commit()
+        return cur.lastrowid, None
+
+
+def finish_pdf_reservation(token, success):
+    if token is None:
+        return
+    with db_lock:
+        if success:
+            _db.execute("UPDATE pdf_attempts SET state='done' WHERE id=? AND state='pending'", (token,))
+        else:
+            _db.execute("DELETE FROM pdf_attempts WHERE id=? AND state='pending'", (token,))
+        _db.commit()
+
+
+def pdf_quota_notice(uid, chat_id, reason, pptx=False):
+    if reason == "limit":
+        text = "📄 Bugungi 5 ta yangi PDF limiti tugadi. Ertaga qayta urinib ko'ring."
+        if pptx:
+            text += "\nPowerPoint faylingiz yuborildi."
+    elif reason == "busy":
+        text = "PDF navbati band. Birozdan keyin qayta urinib ko'ring."
+    else:
+        text = "PDF hozir tayyorlanmadi. PowerPoint faylingiz yuborildi." if pptx else "PDF tayyorlab bo'lmadi. Birozdan keyin qayta urinib ko'ring."
+    try:
+        bot.send_message(chat_id, L(uid, text))
+    except Exception:
+        pass
+
+
 def send_presentation(chat_id, uid, did, path, pretty, caption, rated=False):
-    """Deliver selected format. A failed optional PDF never loses the original PPTX."""
+    """Automatic PDF formats and manual requests share one daily limit."""
     fmt = get_output_format(uid)
     keyboard = result_keyboard(did, rated=rated, uid=uid)
     out = path + ".pdf"
@@ -3719,29 +3767,41 @@ def send_presentation(chat_id, uid, did, path, pretty, caption, rated=False):
             sent = bot.send_document(chat_id, f, caption=L(uid, text), reply_markup=markup,
                                      visible_file_name=f"{pretty}.{kind}")
         remember_document(did, kind, sent)
-    # PDF-only: render first, but fall back to PPTX on any converter/delivery failure.
+
+    def send_pdf(markup, text):
+        try:
+            token, reason = reserve_pdf(uid, did)
+        except Exception as e:
+            print("PDF limitini tekshirishda xato:", safe_err(e,100))
+            return "error"
+        if token is None:
+            return reason
+        success = False
+        try:
+            pdf_renderer.convert(path, out)
+            send("pdf", out, markup, text)
+            success = True
+            return None
+        except Exception as e:
+            print("PDF xatosi:", safe_err(e,100))
+            return "error"
+        finally:
+            try:
+                finish_pdf_reservation(token, success)
+            except Exception as e:
+                print("PDF limitini yangilashda xato:", safe_err(e,100))
+
     try:
+        reason = None
         if fmt == "pdf":
-            try:
-                pdf_renderer.convert(path, out)
-                send("pdf", out, keyboard, caption)
+            reason = send_pdf(keyboard, caption)
+            if reason is None:
                 return
-            except Exception as e:
-                print("PDF xatosi:", safe_err(e,100))
         send("pptx", path, keyboard, caption)
-        if fmt in ("pdf", "both"):
-            try:
-                if fmt == "both":
-                    pdf_renderer.convert(path, out)
-                    send("pdf", out, None, "✅ PDF tayyor!")
-                else:
-                    raise RuntimeError("PDF failed")
-            except Exception as e:
-                print("PDF xatosi:", safe_err(e,100))
-                try:
-                    bot.send_message(chat_id, L(uid, "PDF hozir tayyorlanmadi. PowerPoint faylingiz yuborildi."))
-                except Exception:
-                    pass
+        if fmt == "both":
+            reason = send_pdf(None, "✅ PDF tayyor!")
+        if reason:
+            pdf_quota_notice(uid, chat_id, reason, pptx=True)
     finally:
         _remove(out)
 
@@ -3751,6 +3811,8 @@ _pdf_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pdf")
 
 
 def process_pdf_request(uid, chat_id, did):
+    token = None
+    success = False
     try:
         if is_banned(uid) or (uid not in ADMIN_IDS and is_closed()):
             return
@@ -3767,6 +3829,15 @@ def process_pdf_request(uid, chat_id, did):
         if not pdf_renderer.available():
             bot.send_message(chat_id, L(uid, "PDF konvertori hozir mavjud emas. PowerPoint faylingiz saqlangan."))
             return
+        token, reason = reserve_pdf(uid, did)
+        if token is None:
+            if reason == "cached":
+                current = pdf_files(did, uid, chat_id)
+                if current and current[2]:
+                    bot.send_document(chat_id, current[2], caption=L(uid, "✅ PDF tayyor!"))
+            else:
+                pdf_quota_notice(uid, chat_id, reason)
+            return
         import tempfile
         with tempfile.TemporaryDirectory(prefix="etaqdimot_request_") as temp:
             source = os.path.join(temp, "slides.pptx")
@@ -3776,6 +3847,7 @@ def process_pdf_request(uid, chat_id, did):
             with open(dest, "rb") as f:
                 sent = bot.send_document(chat_id, f, caption=L(uid, "✅ PDF tayyor!"),
                                          visible_file_name=(safe_filename(topic)[:60].strip(" .") or "taqdimot")+".pdf")
+            success = True
             remember_document(did, "pdf", sent)
     except Exception as e:
         print("PDF so'rovi xatosi:", safe_err(e,100))
@@ -3784,7 +3856,12 @@ def process_pdf_request(uid, chat_id, did):
         except Exception:
             pass
     finally:
-        _pdf_slots.release()
+        try:
+            finish_pdf_reservation(token, success)
+        except Exception as e:
+            print("PDF limitini yangilashda xato:", safe_err(e,100))
+        finally:
+            _pdf_slots.release()
 
 
 def result_keyboard(did: int, rated: bool = False, uid=None):
@@ -6689,6 +6766,7 @@ def run_bot():
     apply_start_closed()
     channel_store.recover()
     print(f"Bot rejimi: {get_mode().upper()} (o'zgartirish: /mode test | /mode live)")
+    print(f"PDF: kuniga {PDF_DAILY_LIMIT} ta yangi konvertatsiya (har bir akkaunt); tayyor nusxalar limitsiz")
     print("PDF konvertori:", "mavjud (LibreOffice)" if pdf_renderer.available() else "mavjud emas; PPTX ishlaydi")
     print("Mini App (shablonlar):", MINIAPP_URL or "o'chiq (MINIAPP_URL kiritilmagan, oddiy galereya ishlaydi)")
     if not (PEXELS_API_KEY or PIXABAY_API_KEY):

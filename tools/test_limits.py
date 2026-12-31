@@ -20,7 +20,7 @@ def build(data,file,*args,**kwargs):
 ns['build_pptx']=build
 b.send_document=lambda chat,file,**kwargs: documents.append((chat,kwargs)) or N(message_id=300)
 ns['slide_pool']=N(submit=lambda fn,*args: jobs.append((fn,args)))
-for n in ['get_output_format','remember_document','send_presentation','process_edit_job','process_slide_job','start_slide_generation','_owned_delivery','cb_rebuild','cb_edit','cb_rebuild_no']:
+for n in ['get_output_format','remember_document','reserve_pdf','finish_pdf_reservation','pdf_quota_notice','send_presentation','process_edit_job','process_slide_job','start_slide_generation','_owned_delivery','cb_rebuild','cb_edit','cb_rebuild_no']:
     exec(compile(ast.Module(body=[nodes[n]],type_ignores=[]),'<limits>','exec'),ns)
 save=ns['save_delivery']; flags=ns['delivery_action_flags']; reserve=ns['reserve_delivery_action']; release=ns['release_delivery_action']; get=ns['get_delivery']
 def fresh(uid=10): return save(uid,uid,'Topic',10,'','','uz',[{"title":"sample","points":["one"]}])

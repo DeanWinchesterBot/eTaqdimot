@@ -211,6 +211,8 @@ Bu fayl mavjud emas.	Этот файл недоступен.	This file is unavai
 ✅ Fayl formati: {0}	✅ Формат файла: {0}	✅ File format: {0}
 Ikkalasi ham	Оба формата	Both
 ZIP navbati band. Birozdan keyin qayta urinib ko'ring.	Очередь ZIP занята. Попробуйте позже.	ZIP queue busy. Try again later.
+📄 Bugungi 5 ta yangi PDF limiti tugadi. Ertaga qayta urinib ko'ring.	📄 Дневной лимит 5 новых PDF исчерпан. Попробуйте завтра.	📄 Your daily limit of 5 new PDFs is reached. Try tomorrow.
+PowerPoint faylingiz yuborildi.	Файл PowerPoint отправлен.	Your PowerPoint file was sent.
 """
 EXACT = {}
 PATTERNS = []

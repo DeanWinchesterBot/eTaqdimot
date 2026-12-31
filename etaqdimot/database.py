@@ -13,6 +13,13 @@ def ensure_schema(db):
         "CREATE TABLE IF NOT EXISTS file_quota ("
         "uid INTEGER NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (uid, day))"
     )
+    db.execute("CREATE TABLE IF NOT EXISTS pdf_attempts ("
+               "id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER NOT NULL, day TEXT NOT NULL, "
+               "delivery_id INTEGER NOT NULL, state TEXT NOT NULL)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_pdf_quota ON pdf_attempts(uid, day)")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_pdf_pending ON pdf_attempts(delivery_id) WHERE state='pending'")
+    # A previous process cannot still own pending reservations after restart.
+    db.execute("DELETE FROM pdf_attempts WHERE state='pending'")
     db.execute(
         "CREATE TABLE IF NOT EXISTS slides_log ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, topic TEXT, slides INTEGER, created_at TEXT)"
