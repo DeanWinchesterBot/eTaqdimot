@@ -12,7 +12,6 @@ import hmac
 import zlib
 import random
 import time
-from datetime import datetime, timezone, timedelta
 import sqlite3
 import logging
 import threading
@@ -35,7 +34,7 @@ from pptx.enum.shapes import MSO_SHAPE, PP_PLACEHOLDER
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 
-from etaqdimot import database as storage, miniapp, content as content_quality, images as image_quality, backup as backup_core
+from etaqdimot import accounts, database as storage, miniapp, content as content_quality, images as image_quality, backup as backup_core
 from etaqdimot import design_studio, announcements, language_menu, interface, pdf as pdf_renderer, resources, security, survey
 from etaqdimot.text import (
     LANGS, _AUTHOR_LABEL, parse_request, clean_slides, parse_json_array,
@@ -60,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2026-12-31-growth-v13"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2026-12-31-accounts-v14"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -207,131 +206,44 @@ except Exception:
 
 
 # ---------------------------------------------------------------- foydalanuvchilar va balans
-# New Year gift: 31 December 2026 through 2 January 2027, Tashkent (UTC+5).
-NEW_YEAR_START = datetime(2026, 12, 31, tzinfo=timezone(timedelta(hours=5))).timestamp()
-NEW_YEAR_END = datetime(2027, 1, 3, tzinfo=timezone(timedelta(hours=5))).timestamp()
+# The shared SQLite store is initialized after schema migration. Existing callers keep their API.
+account_store = accounts.Store(lambda: _db, db_lock, ADMIN_IDS)
+NEW_YEAR_START = accounts.NEW_YEAR_START
+NEW_YEAR_END = accounts.NEW_YEAR_END
 
 
 def new_year_signup_bonus(uid: int, now=None) -> int:
-    now = time.time() if now is None else now
-    return 2 if uid not in ADMIN_IDS and NEW_YEAR_START <= now < NEW_YEAR_END else 0
+    return accounts.new_year_bonus(uid, ADMIN_IDS, now)
 
 
-SIGNUP_SOURCES = {
-    "src_instagram": "Instagram",
-    "src_channel": "Telegram kanal",
-    "src_tiktok": "TikTok",
-    "src_youtube": "YouTube",
-    "referral": "Do'st taklifi",
-    "untagged": "Belgisiz havola",
-    "unknown": "Eski / noma'lum",
-}
-TRACKED_PAYLOADS = frozenset(k for k in SIGNUP_SOURCES if k.startswith("src_"))
-
-
-def register_user(uid: int, username: str, ref: int = None, source: str = None):
-    """Yangi foydalanuvchiga boshlang'ich kredit va amaldagi bayram bonusini beradi.
-    Qaytaradi: (yangi_mi, bonus_olgan_taklif_qilgan_id yoki None, berilgan_kredit)."""
-    with db_lock:
-        row = _db.execute("SELECT username, blocked FROM users WHERE id=?", (uid,)).fetchone()
-        if row:
-            changed = False
-            if (row[0] or "") != (username or ""):
-                _db.execute("UPDATE users SET username=? WHERE id=?", (username or "", uid))
-                changed = True
-            if row[1]:
-                _db.execute("UPDATE users SET blocked=0 WHERE id=?", (uid,))
-                changed = True
-            if changed:
-                _db.commit()
-            return False, None, 0
-        inviter, inviter_count = None, 0
-        if ref and ref != uid:
-            r = _db.execute("SELECT invited_count FROM users WHERE id=?", (ref,)).fetchone()
-            if r:
-                inviter, inviter_count = ref, r[0]
-        granted = FREE_START + new_year_signup_bonus(uid)
-        signup_source = "referral" if inviter else (source if source in TRACKED_PAYLOADS else "untagged")
-        _db.execute(
-            "INSERT INTO users (id, username, credits, invited_by, created_at, signup_source) VALUES (?,?,?,?,datetime('now'),?)",
-            (uid, username or "", granted, inviter, signup_source),
-        )
-        rewarded = None
-        if inviter:
-            if REFERRAL_MAX <= 0 or inviter_count < REFERRAL_MAX:
-                _db.execute(
-                    "UPDATE users SET credits = credits + ?, invited_count = invited_count + 1 WHERE id=?",
-                    (REFERRAL_BONUS, inviter),
-                )
-                rewarded = inviter
-            else:
-                _db.execute("UPDATE users SET invited_count = invited_count + 1 WHERE id=?", (inviter,))
-        _db.commit()
-        return True, rewarded, granted
-
-
-def acquisition_summary():
-    """First signup only. Presentation success is counted at most once per user."""
-    with db_lock:
-        rows = _db.execute(
-            f"""SELECT signup_source, COUNT(*),
-                       SUM(CASE WHEN EXISTS(SELECT 1 FROM slides_log s WHERE s.uid=users.id) THEN 1 ELSE 0 END),
-                       SUM(CASE WHEN blocked=1 THEN 1 ELSE 0 END)
-                  FROM users WHERE {NOT_ADMIN} GROUP BY signup_source"""
-        ).fetchall()
-    return {key: (total, activated, blocked) for key, total, activated, blocked in rows}
-
-
-def acquisition_text():
-    data = acquisition_summary()
-    lines = ["📈 Reklama manbalari", "", "Manba — qo'shilgan / taqdimot yaratgan / bloklagan"]
-    for key, label in SIGNUP_SOURCES.items():
-        total, active, blocked = data.get(key, (0, 0, 0))
-        lines.append(f"• {label}: {total} / {active} / {blocked}")
-    lines.extend(["", "Faqat belgilangan havola orqali birinchi ro'yxatdan o'tish hisoblanadi.",
-                  "Eski va belgisiz kirishlar aniq manbaga bog'lanmaydi."])
-    return "\n".join(lines)
+def register_user(uid: int, username: str, ref: int = None):
+    return account_store.register(uid, username, ref, free_start=FREE_START,
+                                  signup_bonus=new_year_signup_bonus, referral_bonus=REFERRAL_BONUS,
+                                  referral_max=REFERRAL_MAX)
 
 
 def get_credits(uid: int) -> int:
-    with db_lock:
-        row = _db.execute("SELECT credits FROM users WHERE id=?", (uid,)).fetchone()
-        return row[0] if row else 0
+    return account_store.get_credits(uid)
 
 
 def get_template(uid: int) -> int:
-    with db_lock:
-        row = _db.execute("SELECT template FROM users WHERE id=?", (uid,)).fetchone()
-        return row[0] if row and row[0] else 0
+    return account_store.get_template(uid)
 
 
 def set_template(uid: int, n: int):
-    with db_lock:
-        _db.execute("UPDATE users SET template=? WHERE id=?", (n, uid))
-        _db.commit()
+    return account_store.set_template(uid, n)
 
 
 def get_invited_count(uid: int) -> int:
-    with db_lock:
-        row = _db.execute("SELECT invited_count FROM users WHERE id=?", (uid,)).fetchone()
-        return row[0] if row else 0
+    return account_store.get_invited_count(uid)
 
 
 def try_consume(uid: int) -> bool:
-    if uid in ADMIN_IDS:
-        return True
-    with db_lock:
-        cur = _db.execute("UPDATE users SET credits = credits - 1 WHERE id=? AND credits > 0", (uid,))
-        _db.commit()
-        return cur.rowcount == 1
+    return account_store.try_consume(uid)
 
 
 def refund(uid: int):
-    if uid in ADMIN_IDS:
-        return
-    with db_lock:
-        _db.execute("UPDATE users SET credits = credits + 1 WHERE id=?", (uid,))
-        _db.commit()
+    return account_store.refund(uid)
 
 
 _bot_username = None
@@ -348,36 +260,20 @@ def invite_link(uid: int) -> str:
 
 
 # ---------------------------------------------------------------- admin: kredit, statistika, promokod, ban
-USER_COLS = "id, username, credits, invited_count, created_at, blocked"
-
-
 def add_credits(uid: int, n: int) -> int:
-    with db_lock:
-        _db.execute("UPDATE users SET credits = MAX(0, credits + ?) WHERE id=?", (n, uid))
-        _db.commit()
-    return get_credits(uid)
+    return account_store.add_credits(uid, n)
 
 
 def find_user(arg: str):
-    arg = (arg or "").strip()
-    with db_lock:
-        if arg.lstrip("-").isdigit():
-            return _db.execute(f"SELECT {USER_COLS} FROM users WHERE id=?", (int(arg),)).fetchone()
-        name = arg.lstrip("@").lower()
-        if not name:
-            return None
-        return _db.execute(f"SELECT {USER_COLS} FROM users WHERE lower(username)=?", (name,)).fetchone()
+    return account_store.find_user(arg)
 
 
 def list_user_ids():
-    with db_lock:
-        return [r[0] for r in _db.execute(f"SELECT id FROM users WHERE blocked=0 AND {NOT_ADMIN}").fetchall()]
+    return account_store.list_user_ids()
 
 
 def mark_blocked(uid: int):
-    with db_lock:
-        _db.execute("UPDATE users SET blocked=1, blocked_at=COALESCE(blocked_at, datetime('now')) WHERE id=?", (uid,))
-        _db.commit()
+    return account_store.mark_blocked(uid)
 
 
 def show_banner(uid: int):
@@ -1001,19 +897,11 @@ def stats_text() -> str:
 
 
 def is_banned(uid: int) -> bool:
-    if uid in ADMIN_IDS:
-        return False
-    with db_lock:
-        return _db.execute("SELECT 1 FROM banned WHERE uid=?", (uid,)).fetchone() is not None
+    return account_store.is_banned(uid)
 
 
 def set_ban(uid: int, flag: bool):
-    with db_lock:
-        if flag:
-            _db.execute("INSERT OR IGNORE INTO banned (uid) VALUES (?)", (uid,))
-        else:
-            _db.execute("DELETE FROM banned WHERE uid=?", (uid,))
-        _db.commit()
+    return account_store.set_ban(uid, flag)
 
 
 ADMIN_HELP = (
@@ -1021,7 +909,6 @@ ADMIN_HELP = (
     "📊 Tadqiqot: /surveyadmin\n"
     "🛠 Admin buyruqlari:\n\n"
     "/stats — umumiy statistika\n"
-    "/sources — reklama manbalari va konversiyasi\n"
     "/user <id yoki @nom> — foydalanuvchi haqida\n"
     "/addcredit <id yoki @nom> <son> — kredit qo'shish (manfiy son ayiradi)\n"
     "/giftall <son> [xabar] — hammaga bonus kredit\n"
@@ -4831,7 +4718,7 @@ if bot:
         parts = (message.text or "").split(maxsplit=1)
         if len(parts) > 1 and parts[1].startswith("ref_") and parts[1][4:].isdigit():
             ref = int(parts[1][4:])
-        is_new, inviter, granted = register_user(uid, message.from_user.username, ref, parts[1] if len(parts) > 1 else None)
+        is_new, inviter, granted = register_user(uid, message.from_user.username, ref)
         if is_banned(uid):
             return
         cancel_feedback(uid, message.chat.id)
@@ -5994,11 +5881,6 @@ if bot:
         if is_admin_msg(message):
             send_stats(message.chat.id, delete_msg_id=message.message_id)
 
-    @bot.message_handler(commands=["sources"])
-    def cmd_sources(message):
-        if is_admin_msg(message):
-            bot.send_message(message.chat.id, acquisition_text())
-
     @bot.callback_query_handler(func=lambda c: c.data == "stats:refresh")
     def cb_stats_refresh(call):
         if not is_private(call.message) or call.from_user.id not in ADMIN_IDS:
@@ -7060,7 +6942,6 @@ def run_bot():
     admin_cmds = [
         telebot.types.BotCommand("admin", "Admin panel"),
         telebot.types.BotCommand("stats", "Statistika"),
-        telebot.types.BotCommand("sources", "Reklama manbalari"),
         telebot.types.BotCommand("surveyadmin", "Tadqiqot va so’rovnomalar"),
         telebot.types.BotCommand("users", "Foydalanuvchilar"),
         telebot.types.BotCommand("blocked", "Botni bloklaganlar"),

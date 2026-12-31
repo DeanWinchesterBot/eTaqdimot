@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from etaqdimot import miniapp, database, security
+from etaqdimot import miniapp, database, security, accounts
 from types import SimpleNamespace as N
 
 tree = ast.parse((Path(__file__).resolve().parents[1] / "app.py").read_text())
@@ -54,6 +54,7 @@ monitor=security.Monitor()
 ns.update(security_event=monitor.record,re=re,_db=db,db_lock=threading.Lock(),REFERRAL_BONUS=1,REFERRAL_MAX=100,is_banned=lambda uid:uid==19,
           is_closed=lambda:False,invite_link=lambda uid:f"https://t.me/testbot?start=ref_{uid}",flood_ok=lambda uid:True,
           _promo_fails={},PROMO_FAIL_MAX=5,deque=deque)
+ns["account_store"] = accounts.Store(lambda: ns["_db"], ns["db_lock"], ns["ADMIN_IDS"])
 names = ["verify_init_data","verify_bonus_auth","bonus_state","bonus_redeem","redeem_promo","get_credits","_promo_blocked","_promo_fail","start_api_server","analytics_webapp_url","stats_keyboard","main_menu_keyboard"]
 names += [k for k in nodes if k.startswith("BTN_")]
 exec(compile(ast.Module(body=[nodes[k] for k in names], type_ignores=[]), "<miniapp>", "exec"), ns)
