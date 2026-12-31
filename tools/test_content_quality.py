@@ -83,21 +83,18 @@ def generate(**kwargs):
 class FakeClock:
     time=staticmethod(time.time)
     sleep=staticmethod(lambda _:None)
-ns.update(content_quality=content, client=N(models=N(generate_content=generate)), fallback_providers=lambda:[],
-          time=FakeClock(), research_topic=lambda *_:"", wiki_research=lambda *_:"",
-          re=re,json=json,os=os,random=random,language_instruction=language_instruction,require_language=require_language,
-          clean_slides=clean_slides, GEMINI_MODEL="mock", AI_PRIMARY="gemini",
-          JOB_TIMEOUT_SEC=300,_time_left=lambda _:100,
-          types=N(GenerateContentConfig=lambda **kw:kw))
-exec(compile(ast.Module(body=[nodes["_generate_slide_data"]],type_ignores=[]),"<mock AI>","exec"),ns)
-result=ns["_generate_slide_data"]("Japanese management",2,lang="en")
+from etaqdimot import ai
+service = ai.Service(N(models=N(generate_content=generate)), N(GenerateContentConfig=lambda **kw:kw),
+                     N(), lambda e, *_:str(e), "mock", "gemini", 300,
+                     clock=FakeClock(), env={"RESEARCH":"0","USE_WIKI":"0","PROOFREAD":"0"})
+result=service.generate_slide_data("Japanese management",2,lang="en")
 assert result[1]["points"]==points and len(prompts)==2
 assert "ONE specific subtopic" in prompts[0]
 print("PASS: actual generation retries thin AI output before delivery")
 # If all attempts are complete but short, send the best valid deck rather than fail.
 answers=iter([[title,thin],[title,thin]])
 prompts.clear()
-result=ns["_generate_slide_data"]("Logistika sohasi bilimlari",2,lang="auto")
+result=service.generate_slide_data("Logistika sohasi bilimlari",2,lang="auto")
 assert result[1]["points"]==thin["points"] and len(prompts)==2
 assert "QUALITY RETRY" in prompts[1]
 assert content.require_complete(result,2)==result
@@ -110,11 +107,11 @@ for bad in [[title], [title,{"title":"Missing", "points":[]}]]:
         raise AssertionError("incomplete deck permitted")
 # When the second provider and first provider both fail to improve, recover complete deck.
 answers=iter([[title,thin],[title,thin]])
-ns["fallback_providers"]=lambda:[("mock","https://example.invalid","fake","mock")]
+service.fallback_providers=lambda:[("mock","https://example.invalid","fake","mock")]
 def fallback(*args, **kwargs):
     kwargs["remember"]([title,good])
     return [title,good]
-ns["fallback_slides"]=fallback
-result=ns["_generate_slide_data"]("Logistika sohasi bilimlari",2,lang="auto")
+service.fallback_slides=fallback
+result=service.generate_slide_data("Logistika sohasi bilimlari",2,lang="auto")
 assert result[1]["points"]==good["points"]
 print("PASS: complete short deck recovery, bounded retries, missing-page rejection and secondary-provider quality")
