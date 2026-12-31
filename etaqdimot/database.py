@@ -1,5 +1,6 @@
 """SQLite schema and backwards-compatible migrations."""
 import sqlite3
+from . import announcements
 
 def ensure_schema(db):
     """Jadval va ustunlarni yaratadi/to'ldiradi. Eski (zaxiradan tiklangan) bazani ham yangi tuzilishga keltiradi."""
@@ -66,5 +67,5 @@ def ensure_schema(db):
     db.execute("CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at)")
     db.commit()
     db.execute("CREATE TABLE IF NOT EXISTS custom_templates (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)")
-    db.commit()
+    announcements.ensure_schema(db)
 

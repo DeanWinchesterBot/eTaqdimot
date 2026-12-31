@@ -35,7 +35,7 @@ from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 
 from etaqdimot import database as storage, miniapp, content as content_quality, images as image_quality, backup as backup_core
-from etaqdimot import design_studio
+from etaqdimot import design_studio, announcements
 from etaqdimot.text import (
     LANGS, _AUTHOR_LABEL, parse_request, clean_slides, parse_json_array,
     valid_language, language_label, language_instruction,
@@ -59,7 +59,8 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2026-12-30-design-studio-v2"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2026-12-31-channel-v1"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
     print("OGOHLANTIRISH: MINIAPP_URL https:// bilan boshlanishi kerak. Mini App o'chirildi.")
@@ -951,6 +952,9 @@ ADMIN_HELP = (
     "/close = /mode test, /open = /mode live\n"
     "/setnews <matn> — yangilikni saqlash (yangi foydalanuvchilarga /start da ko'rsatiladi)\n"
     "/clearnews — yangilikni o'chirish\n"
+    "/channel — kanal e'lonlari va ulanishni tekshirish\n"
+    "/post <matn> — kanal uchun qoralama (rasm/video xabarga reply ham)\n"
+    "/postai <tafsilotlar> — AI yordamida e'lon qoralamasi\n"
     "/users — foydalanuvchilar ro'yxati (sahifalar bilan)\n"
     "/blocked — botni bloklaganlar ro'yxati\n"
     "/analytics — Analitika tugmasini yangilash"
@@ -4170,7 +4174,63 @@ def admin_panel_text() -> str:
     return f"🔁 <b>Rejim</b>\n\nHozirgi rejim: {mode}\nNavbat: {jobs_running} ishlayapti, {jobs_waiting} kutmoqda"
 
 
+def announcement_ai(facts):
+    prompt = ("Quyidagi admin bergan faktlar asosida eTaqdimot Telegram kanali uchun o'zbek lotin "
+              "yozuvida ixcham, chiroyli e'lon yoz. Faqat faktlardan foydalan, tasdiqlanmagan imkoniyat, "
+              "narx yoki sana to'qima. Maxsus Markdown/HTML kodlarisiz, 1200 belgigacha. "
+              "Faqat e'lon matnini qaytar. Faktlar:\n" + facts)
+    if client and AI_PRIMARY != "groq":
+        try:
+            r = client.models.generate_content(model=GEMINI_MODEL, contents=prompt,
+                    config=types.GenerateContentConfig(max_output_tokens=1024))
+            if r.text and r.text.strip():
+                return r.text.strip()
+        except Exception as e:
+            print("Kanal AI Gemini:", safe_err(e))
+    for name, base, key, model in fallback_providers():
+        try:
+            r = requests.post(f"{base}/chat/completions", headers={"Authorization": f"Bearer {key}"},
+                              json={"model": model, "messages": [{"role": "user", "content": prompt}],
+                                    "max_tokens": 1024}, timeout=25)
+            r.raise_for_status()
+            body = r.json()["choices"][0]["message"]["content"]
+            if isinstance(body, str) and body.strip():
+                return body.strip()
+        except Exception as e:
+            print("Kanal AI", name, safe_err(e))
+    if client and AI_PRIMARY == "groq":
+        r = client.models.generate_content(model=GEMINI_MODEL, contents=prompt,
+                    config=types.GenerateContentConfig(max_output_tokens=1024))
+        if r.text and r.text.strip():
+            return r.text.strip()
+    raise RuntimeError("AI e'lon tayyorlamadi")
+
+
+channel_store = announcements.Store(lambda: _db, db_lock)
+channel_panel = announcements.Panel(bot, telebot.types, ADMIN_IDS, channel_store, NEWS_CHANNEL,
+                                    lambda label, e: print(label, safe_err(e)), announcement_ai)
+
+
+def prepare_release_announcement():
+    # Startup-only draft; no automatic public message, even in LIVE mode.
+    if not NEWS_CHANNEL or not ADMIN_IDS or is_closed():
+        return
+    try:
+        channel_panel.check()
+        owner = min(ADMIN_IDS)
+        note = ("📢 eTaqdimot rasmiy kanaliga xush kelibsiz!\n\n"
+                "Bu yerda yangi funksiyalar, shablonlar, bonuslar va texnik yangiliklarni e'lon qilib boramiz. "
+                "Botdagi Yangiliklar tugmasi orqali ham kanalni topishingiz mumkin.")
+        post = channel_store.create(owner, NEWS_CHANNEL, "text", note, release="channel-launch-v1")
+        if post:
+            bot.send_message(owner, "🚀 Yangi bot versiyasi ishga tushdi. Kanal uchun e'lon qoralamasi tayyor.")
+            channel_panel.preview(owner, post)
+    except Exception as e:
+        print("Kanal e'lon qoralamasi:", safe_err(e))
+
+
 if bot:
+    channel_panel.register()
     # ------------------------------------------------ TEST rejimi: oddiy foydalanuvchilar to'xtatiladi
     @bot.message_handler(
         func=lambda m: _from_id(m) is not None and _from_id(m) not in ADMIN_IDS and is_closed(),
@@ -4454,12 +4514,18 @@ if bot:
     @bot.message_handler(commands=["yangilik", "news"])
     @bot.message_handler(func=lambda m: (m.text or "").strip() == BTN_NEWS)
     def cmd_news(message):
-        if not guard(message):
+        if not is_private(message) or not guard(message):
             return
         cancel_wait(message.from_user.id)
         block = news_block()
-        bot.reply_to(message, block.strip() if block else "📢 Hozircha yangilik yo'q.",
-                     reply_markup=main_menu_keyboard(message.from_user.id))
+        if NEWS_CHANNEL:
+            kb = telebot.types.InlineKeyboardMarkup()
+            kb.add(telebot.types.InlineKeyboardButton("📢 Rasmiy kanal", url=f"https://t.me/{NEWS_CHANNEL[1:]}"))
+            bot.reply_to(message, (block.strip() + "\n\n" if block else "") +
+                         "eTaqdimot yangiliklari va e'lonlari rasmiy kanalimizda.", reply_markup=kb)
+        else:
+            bot.reply_to(message, block.strip() if block else "📢 Hozircha yangilik yo'q.",
+                         reply_markup=main_menu_keyboard(message.from_user.id))
 
     @bot.message_handler(commands=["cancel", "bekor"])
     def cmd_cancel(message):
@@ -4716,9 +4782,7 @@ if bot:
             bot.send_message(chat_id, "🎟 Promokodlar:\n" + "\n".join(f"{c}: +{cr} slayd, {u}/{m} ishlatilgan" for c, cr, m, u in rows)
                              if rows else "Promokodlar yo'q.\nYaratish: /newpromo KOD 3 100", reply_markup=kb)
         elif text == BTN_A_NEWS:
-            block = news_block()
-            bot.send_message(chat_id, (block + "O'zgartirish: /setnews matn\nO'chirish: /clearnews") if block
-                             else "Yangilik yo'q.\nQo'shish: /setnews matn", reply_markup=kb)
+            channel_panel.show(message.from_user.id)
         elif text == BTN_A_MODE:
             bot.send_message(chat_id, admin_panel_text(), parse_mode="HTML", reply_markup=admin_keyboard())
         elif text == BTN_A_TPL_ADD:
@@ -4939,9 +5003,7 @@ if bot:
             bot.send_message(chat_id, "🎟 Promokodlar:\n" + "\n".join(f"{c}: +{cr} slayd, {u}/{m} ishlatilgan" for c, cr, m, u in rows)
                              if rows else "Promokodlar yo'q.\nYaratish: /newpromo KOD 3 100")
         elif action == "news":
-            block = news_block()
-            bot.send_message(chat_id, (block + "O'zgartirish: /setnews matn\nO'chirish: /clearnews") if block
-                             else "Yangilik yo'q.\nQo'shish: /setnews matn")
+            channel_panel.show(call.from_user.id)
         elif action.startswith("setmode:"):
             set_mode("test" if action.endswith("test") else "live")
             try:
@@ -6223,7 +6285,10 @@ def run_bot():
         telebot.types.BotCommand("broadcast", "Hammaga xabar"),
         telebot.types.BotCommand("newpromo", "Promokod yaratish"),
         telebot.types.BotCommand("promos", "Promokodlar"),
-        telebot.types.BotCommand("setnews", "Yangilik qo'yish"),
+        telebot.types.BotCommand("channel", "Kanal e'lonlari"),
+        telebot.types.BotCommand("post", "Kanalga e'lon qoralamasi"),
+        telebot.types.BotCommand("postai", "AI e'lon qoralamasi"),
+        telebot.types.BotCommand("setnews", "Bot ichidagi yangilik"),
         telebot.types.BotCommand("mode", "TEST / LIVE rejimi"),
         telebot.types.BotCommand("ban", "Bloklash"),
         telebot.types.BotCommand("addtemplate", "Shablon qo'shish"),
@@ -6238,6 +6303,7 @@ def run_bot():
         except Exception as e:
             print(f"Admin ({admin_id}) buyruqlarini o'rnatib bo'lmadi:", safe_err(e, 100))
     apply_start_closed()
+    channel_store.recover()
     print(f"Bot rejimi: {get_mode().upper()} (o'zgartirish: /mode test | /mode live)")
     print("Mini App (shablonlar):", MINIAPP_URL or "o'chiq (MINIAPP_URL kiritilmagan, oddiy galereya ishlaydi)")
     if not (PEXELS_API_KEY or PIXABAY_API_KEY):
@@ -6266,6 +6332,8 @@ def run_bot():
             start_api_server()
         except Exception as e:
             print("API ishga tushmadi:", safe_err(e, 100))
+    print(f"Kanal: {NEWS_CHANNEL or 'sozlanmagan'}")
+    threading.Thread(target=prepare_release_announcement, daemon=True).start()
     print(f"Telegram bot polling boshlandi... [versiya {BUILD_ID}]")
     while True:
         try:
