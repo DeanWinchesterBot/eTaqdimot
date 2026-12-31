@@ -210,6 +210,7 @@ Bu eski fayl PDF uchun saqlanmagan. Yangi taqdimot yarating.	Этот стары
 Bu fayl mavjud emas.	Этот файл недоступен.	This file is unavailable.
 ✅ Fayl formati: {0}	✅ Формат файла: {0}	✅ File format: {0}
 Ikkalasi ham	Оба формата	Both
+ZIP navbati band. Birozdan keyin qayta urinib ko'ring.	Очередь ZIP занята. Попробуйте позже.	ZIP queue busy. Try again later.
 """
 EXACT = {}
 PATTERNS = []

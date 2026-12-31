@@ -40,7 +40,7 @@ ns=dict(LANGS=LANGS,valid_language=valid_language,language_label=language_label,
     refresh_panel=lambda uid:refreshed.append(uid), is_private=lambda m:True, guard=lambda m:True,
     register_user=lambda *a:None,is_banned=lambda uid:False,cb_flood_ok=lambda uid:True,ack=lambda *a:None,
     pending_actions={}, edit_pending={}, cancel_feedback=lambda *a:None, ADMIN_IDS={99}, MINIAPP_URL="", flood_ok=lambda uid:False,
-    templates_button=lambda uid:"🎨 Shablonlar",settings_button=lambda uid:"⚙️ Sozlamalar")
+    templates_button=lambda uid:"🎨 Shablonlar",zip_button=lambda uid:"📦 ZIP qilish",settings_button=lambda uid:"⚙️ Sozlamalar")
 names=['get_ui_lang','L','set_ui_lang','get_lang','set_lang','LANG_BUTTONS','LANG_BUTTON_CODES','BTN_LANG_CUSTOM','BTN_LANG_BACK','lang_keyboard',
 'user_drafts','draft_lock','DRAFT_TTL','set_draft','get_draft','clear_draft','cancel_wait','open_language_menu','finish_language_menu','parse_language_name','btn_language','handle_text','cb_lang','cmd_cancel','main_menu_keyboard','language_button']
 names.extend(k for k in nodes if k.startswith('BTN_') and k not in names)

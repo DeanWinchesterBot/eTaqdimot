@@ -5,10 +5,11 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
+from .resources import HEAVY_RENDER
 
 MAX_SOURCE = 15 * 1024 * 1024
 MAX_OUTPUT = 45 * 1024 * 1024
-_render = threading.Lock()
+_render = HEAVY_RENDER
 
 
 def available():
