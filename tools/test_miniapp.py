@@ -4,6 +4,8 @@ import hashlib
 import hmac
 import json
 import threading
+import sqlite3
+from collections import deque
 import time
 import urllib.error
 import urllib.parse
@@ -11,7 +13,7 @@ import urllib.request
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from etaqdimot import miniapp
+from etaqdimot import miniapp, database
 from types import SimpleNamespace as N
 
 tree = ast.parse((Path(__file__).resolve().parents[1] / "app.py").read_text())
@@ -42,7 +44,15 @@ ns = dict(miniapp=miniapp,urllib=urllib, hashlib=hashlib, hmac=hmac, json=json, 
           detail_query=lambda kind,page,size: {"total":1,"items":[{"a":kind}]},
           telebot=N(types=N(ReplyKeyboardMarkup=KB, InlineKeyboardMarkup=KB,
                             KeyboardButton=button, InlineKeyboardButton=button, WebAppInfo=lambda **kw:N(**kw))))
-names = ["verify_init_data","start_api_server","analytics_webapp_url","stats_keyboard","main_menu_keyboard"]
+db=sqlite3.connect(":memory:",check_same_thread=False)
+database.ensure_schema(db)
+db.executemany("INSERT INTO users(id,credits,invited_count) VALUES(?,?,?)",[(17,4,1),(18,0,2),(19,5,3)])
+db.execute("INSERT INTO promos(code,credits,max_uses,used) VALUES('TEST',3,10,0)")
+db.commit()
+ns.update(_db=db,db_lock=threading.Lock(),REFERRAL_BONUS=1,REFERRAL_MAX=100,is_banned=lambda uid:uid==19,
+          is_closed=lambda:False,invite_link=lambda uid:f"https://t.me/testbot?start=ref_{uid}",flood_ok=lambda uid:True,
+          _promo_fails={},PROMO_FAIL_MAX=5,deque=deque)
+names = ["verify_init_data","verify_bonus_auth","bonus_state","bonus_redeem","redeem_promo","get_credits","_promo_blocked","_promo_fail","start_api_server","analytics_webapp_url","stats_keyboard","main_menu_keyboard"]
 names += [k for k in nodes if k.startswith("BTN_")]
 exec(compile(ast.Module(body=[nodes[k] for k in names], type_ignores=[]), "<miniapp>", "exec"), ns)
 kb = ns["main_menu_keyboard"](17)
@@ -66,9 +76,10 @@ def signed(uid):
 
 srv=ns["start_api_server"]()
 base=f"http://127.0.0.1:{srv.server_port}"
-def request(path, token="", method="GET"):
-    req=urllib.request.Request(base+path, headers={"X-Init-Data": token,
-        "Origin":"https://deanwinchesterbot.github.io"}, method=method)
+def request(path, token="", method="GET", launch="", body=None):
+    req=urllib.request.Request(base+path, headers={"X-Init-Data": token,"X-Bonus-Token":launch,
+        "Origin":"https://deanwinchesterbot.github.io","Content-Type":"application/json"}, method=method,
+        data=json.dumps(body).encode() if body is not None else None)
     try: r=urllib.request.urlopen(req, timeout=3)
     except urllib.error.HTTPError as e: r=e
     with r:
@@ -87,9 +98,24 @@ try:
     assert request("/api/users?q=foo&blocked=1",signed(17))[2]["items"][0]["u"]=="foo"
     assert request("/api/detail?kind=slides_today",signed(17))[2]["items"][0]["a"]=="slides_today"
     status,headers,_=request("/api/dash",method="OPTIONS")
-    assert status==204 and headers["Access-Control-Allow-Headers"]=="X-Init-Data"
+    assert status==204 and "X-Bonus-Token" in headers["Access-Control-Allow-Headers"]
+    launch=miniapp.bonus_launch_token(18,ns["BOT_TOKEN"])
+    assert request("/api/bonus")[0]==403
+    assert request("/api/bonus",signed(18))[2]["invited"]==2
+    assert request("/api/bonus?uid=17",launch=launch)[2]["link"].endswith("ref_18")
+    assert request("/api/dash",launch=launch)[0]==403
+    assert request("/api/bonus",signed(17),launch=launch)[0]==403
+    assert request("/api/bonus",signed(19))[0]==403
+    assert request("/api/bonus",launch=launch+"bad")[0]==403
+    assert miniapp.verify_bonus_launch(launch,ns["BOT_TOKEN"],now=time.time()+86401) is None
+    result=request("/api/bonus/redeem",method="POST",launch=launch,body={"code":"TEST","uid":17})
+    assert result[2]["ok"] and result[2]["credits"]==3
+    assert not request("/api/bonus/redeem",method="POST",launch=launch,body={"code":"TEST"})[2]["ok"]
+    assert request("/api/bonus/redeem",method="POST",body={"code":"TEST"})[0]==403
+    assert request("/api/bonus/redeem",method="POST",launch=launch,body={"code":[]})[0]==400
+    assert db.execute("SELECT credits FROM users WHERE id=17").fetchone()[0]==4
 finally:
     srv.shutdown(); srv.server_close()
 ns["MINIAPP_URL"]=""
 assert len(ns["stats_keyboard"]().rows)==1
-print("PASS: inline admin launch, text menu, live HTTP endpoints, HMAC auth, CORS and no-API fallback")
+print("PASS: admin isolation, scoped bonus tokens, real promo redemption and replay protection, CORS")

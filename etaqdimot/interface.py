@@ -13,6 +13,7 @@ _ROWS = """📊 Taqdimot yaratish	📊 Создать презентацию	�
 💳 Balans	💳 Баланс	💳 Balance
 👥 Do'st taklif qilish	👥 Пригласить друга	👥 Invite a friend
 🎟 Promokod	🎟 Промокод	🎟 Promo code
+🎁 Bonuslar	🎁 Бонусы	🎁 Bonuses
 📦 ZIP qilish	📦 Создать ZIP	📦 Create ZIP
 📢 Yangiliklar	📢 Новости	📢 News
 ℹ️ Yordam	ℹ️ Помощь	ℹ️ Help

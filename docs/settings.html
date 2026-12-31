@@ -2,11 +2,17 @@
 <html lang="uz"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>eTaqdimot</title><script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 :root{--bg:var(--tg-theme-bg-color,#fff);--fg:var(--tg-theme-text-color,#18212e);--sec:var(--tg-theme-secondary-bg-color,#f2f3f7);--muted:var(--tg-theme-hint-color,#727985);--accent:var(--tg-theme-button-color,#287ae9)}*{box-sizing:border-box}body{margin:0;padding:20px 16px calc(24px + env(safe-area-inset-bottom));font:16px -apple-system,BlinkMacSystemFont,Arial,sans-serif;background:var(--bg);color:var(--fg)}h1{margin:3px 0 22px;font-size:30px}h2{font-size:14px;font-weight:600;color:var(--muted);margin:22px 0 8px}.group{background:var(--sec);border-radius:14px;overflow:hidden}button{width:100%;border:none;background:transparent;color:inherit;display:flex;justify-content:space-between;align-items:center;text-align:left;font:inherit;padding:15px;min-height:49px}button+button{border-top:1px solid color-mix(in srgb,var(--muted) 20%,transparent)}button:active{opacity:.6}button:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}.mark{color:var(--accent);font-weight:700}.note{color:var(--muted);font-size:13px;line-height:1.4;margin:9px 4px 0}#error{color:#d44;font-size:13px}.back{justify-content:center;color:var(--accent);margin-top:18px}
+[hidden]{display:none!important}.sub{margin-top:10px;padding:14px}.sub input{width:100%;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--muted);border-radius:10px;padding:12px;min-height:46px;outline-offset:2px}.sub .primary{background:var(--accent);color:var(--tg-theme-button-text-color,#fff);border-radius:10px;justify-content:center;margin-top:10px;font-weight:600}.sub .secondary{color:var(--accent);justify-content:center}.sub button:disabled{opacity:.5}.metrics{display:flex;gap:12px;margin:6px 0 16px}.metric{flex:1;background:var(--bg);border-radius:12px;padding:12px;font-size:13px;color:var(--muted)}.metric strong{display:block;color:var(--fg);font-size:23px;margin-top:4px}#promoStatus,#inviteStatus{white-space:pre-line;overflow-wrap:anywhere}.ok{color:#239955}.bad{color:#d44}
 </style></head><body>
-<h1 id="title">⚙️ Sozlamalar</h1><h2 id="uiTitle">Bot tili</h2><div id="ui" class="group"></div><p class="note" id="note"></p>
+<h1 id="title">⚙️ Sozlamalar</h1><div id="preferences"><h2 id="uiTitle">Bot tili</h2><div id="ui" class="group"></div><p class="note" id="note"></p>
 <h2 id="slideTitle">Taqdimot tili</h2><div class="group"><button id="lang"><span id="langLabel"></span><span class="mark">›</span></button></div>
 <h2 id="formatTitle">Standart fayl formati</h2><div class="group" id="formats"></div><p id="formatNote" class="note"></p>
-<h2 id="other">Boshqa</h2><div class="group" id="actions"></div><button id="back" class="back"></button><p id="error" role="status"></p>
+</div><h2 id="bonusTitle"></h2><div class="group" id="bonuses"></div>
+<section id="invitePanel" class="group sub" hidden>
+<div class="metrics" id="metrics" hidden><div class="metric"><span id="invitedLabel"></span><strong id="invitedCount">—</strong></div><div class="metric"><span id="creditsLabel"></span><strong id="creditsCount">—</strong></div></div>
+<p class="note" id="rewardNote"></p><label class="note" for="refLink" id="refLabel"></label><input id="refLink" readonly aria-label="Referral link"><button id="share" class="primary"></button><button id="copy" class="secondary"></button><p id="inviteStatus" class="note" role="status"></p></section>
+<section id="promoPanel" class="group sub" hidden><form id="promoForm"><label class="note" id="promoLabel" for="promoCode"></label><input id="promoCode" maxlength="64" autocomplete="off" autocapitalize="characters" spellcheck="false" required><button id="redeem" type="submit" class="primary"></button></form><p id="promoStatus" class="note" role="status"></p><p id="promoBalance" class="note"></p><button id="recover" class="secondary" hidden></button></section>
+<div id="otherPanel"><h2 id="other">Boshqa</h2><div class="group" id="actions"></div></div><button id="back" class="back"></button><p id="error" role="status"></p>
 <script>
 (()=>{const tg=window.Telegram&&window.Telegram.WebApp;try{tg&&tg.ready();tg&&tg.expand()}catch(e){}
 const q=new URLSearchParams(location.search),ui=q.get("ui")||"uz",fmt=q.get("format")||"pptx",cur=q.get("cur")||"uz";
@@ -18,7 +24,43 @@ const row=(id,label,selected,fn)=>{const b=document.createElement("button"),a=do
 $("title").textContent="⚙️ "+t[0];$("back").textContent=t[11];
 for(const [code,label] of [["uz","🇺🇿 O‘zbekcha"],["ru","🇷🇺 Русский"],["en","🇬🇧 English"]])row("ui",label,ui===code,()=>{if(ui!==code)send({ui:code})});
 for(const [code,label] of [["pptx","PowerPoint (.pptx)"],["pdf","PDF (.pdf)"],["both",t[12]+" (.pptx + .pdf)"]])row("formats",label,fmt===code,()=>{if(fmt!==code)send({format:code})});
-for(const [action,label] of [["invite","👥 "+t[8]],["promo","🎟 "+t[9]],["help","ℹ️ "+t[10]]])row("actions",label,false,()=>send({setting:action}));
+const bdict={
+uz:{title:"Bonuslar",invited:"Taklif qilinganlar",balance:"Balans",reward:n=>"Har bir yangi do‘st uchun +"+n+" ta bepul taqdimot.",link:"Sening taklif havolang",copy:"Havolani nusxalash",share:"Do‘stga yuborish",copied:"Havola nusxalandi",promo:"Promokodni kiriting",apply:"Faollashtirish",offline:"API bilan aloqa yo‘q. Kodni bot orqali yuborish mumkin.",retry:"Bot orqali davom etish",reopen:"Bonuslarni qayta ochish",auth:"Sessiya tugagan yoki ruxsat yo‘q.",error:"Ulanishda xato. Qayta urinib ko‘ring.",invalid:"Promokodni kiriting.",wait:"Tekshirilmoqda...",unlimited:"Cheksiz"},
+ru:{title:"Бонусы",invited:"Приглашено",balance:"Баланс",reward:n=>"+"+n+" бесплатных презентаций за каждого нового друга.",link:"Ваша реферальная ссылка",copy:"Копировать ссылку",share:"Отправить другу",copied:"Ссылка скопирована",promo:"Введите промокод",apply:"Активировать",offline:"API недоступен. Можно отправить код через бота.",retry:"Продолжить через бота",reopen:"Открыть бонусы заново",auth:"Сессия истекла или нет доступа.",error:"Ошибка подключения. Повторите попытку.",invalid:"Введите промокод.",wait:"Проверяем...",unlimited:"Безлимит"},
+en:{title:"Bonuses",invited:"Invited",balance:"Balance",reward:n=>"+"+n+" free presentations for each new friend.",link:"Your referral link",copy:"Copy link",share:"Share with a friend",copied:"Link copied",promo:"Enter promo code",apply:"Activate",offline:"The API is unavailable. Submit the code through the bot.",retry:"Continue in bot",reopen:"Reopen bonuses",auth:"Session expired or access denied.",error:"Connection failed. Try again.",invalid:"Enter a promo code.",wait:"Checking...",unlimited:"Unlimited"}};
+const b=bdict[ui]||bdict.uz, inline=q.get("entry")==="bonus", frag=new URLSearchParams((location.hash||"").replace(/^#/,""));
+let api="",launch=frag.get("launch")||"",ref=frag.get("ref")||"",state=null,loading=false;
+if(!/^https:\/\/t\.me\/[A-Za-z0-9_]+\?start=ref_\d+$/.test(ref))ref="";
+try{const u=new URL(q.get("api")||"");if(u.protocol==="https:"&&!u.username&&!u.password&&!u.search&&!u.hash&&(u.origin==="https://etaqdimot.fadehost.app"||u.origin===location.origin))api=u.href.replace(/\/$/,"")}catch(e){}
+const init=tg&&tg.initData||"";
+const apiReady=()=>Boolean(api&&(init||launch));
+const call=async(path,body)=>{
+ const headers={"X-Init-Data":init,"X-Bonus-Token":launch};if(body)headers["Content-Type"]="application/json";
+ const controller=typeof AbortController!=="undefined"?new AbortController():null;
+ const timer=controller?setTimeout(()=>controller.abort(),12000):null;
+ try{const r=await fetch(api+path,{method:body?"POST":"GET",headers,body:body?JSON.stringify(body):undefined,cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer",signal:controller?controller.signal:undefined});
+ if(r.status===403)throw Error("auth");if(!r.ok)throw Error("server");return await r.json()}finally{if(timer)clearTimeout(timer)}
+};
+const paint=()=>{if(state){$("metrics").hidden=false;$("invitedCount").textContent=String(state.invited);$("creditsCount").textContent=state.unlimited?b.unlimited:String(state.credits);if(/^https:\/\/t\.me\/[A-Za-z0-9_]+\?start=ref_\d+$/.test(state.link||""))ref=state.link}
+ $("refLink").value=ref;$("rewardNote").textContent=b.reward(state?state.bonus:(q.get("bonus")||"1"));$("share").disabled=$("copy").disabled=!ref};
+const refresh=async()=>{if(!apiReady()||loading)return;loading=true;try{state=await call("/api/bonus");paint()}catch(e){$("inviteStatus").textContent=e.message==="auth"?b.auth:b.error}finally{loading=false}};
+$("bonusTitle").textContent=b.title;$("invitedLabel").textContent=b.invited;$("creditsLabel").textContent=b.balance;$("refLabel").textContent=b.link;$("copy").textContent=b.copy;$("share").textContent=b.share;$("promoLabel").textContent=b.promo;$("promoCode").placeholder="BAHOR";$("redeem").textContent=b.apply;
+row("bonuses","👥 "+t[8],false,()=>{$("invitePanel").hidden=!$("invitePanel").hidden;$("promoPanel").hidden=true;if(!$("invitePanel").hidden){paint();refresh()}});
+row("bonuses","🎟 "+t[9],false,()=>{$("promoPanel").hidden=!$("promoPanel").hidden;$("invitePanel").hidden=true;if(!$("promoPanel").hidden){if(!apiReady())status(inline?b.auth:b.offline);refresh()}});
+row("actions","ℹ️ "+t[10],false,()=>send({setting:"help"}));
+$("copy").onclick=async()=>{if(!ref)return;try{await navigator.clipboard.writeText(ref);$("inviteStatus").textContent=b.copied}catch(e){$("refLink").focus();$("refLink").select()}};
+$("share").onclick=()=>{if(!ref)return;const url="https://t.me/share/url?url="+encodeURIComponent(ref);if(tg&&tg.openTelegramLink)tg.openTelegramLink(url);else window.open(url,"_blank","noopener")};
+const status=(msg,ok=false)=>{$("promoStatus").textContent=msg;$("promoStatus").className="note "+(ok?"ok":"bad")};
+$("recover").onclick=()=>{const code=$("promoCode").value.trim();if(apiReady()){send({setting:"bonus"});return}if(code)send({setting:"redeem",code})};
+$("promoForm").onsubmit=async ev=>{ev.preventDefault();const code=$("promoCode").value.trim();if(!code){status(b.invalid);return}
+ if(!apiReady()){if(!inline){send({setting:"redeem",code})}else status(b.auth);return}
+ $("redeem").disabled=true;status(b.wait);$("recover").hidden=true;
+ try{const r=await call("/api/bonus/redeem",{code});status(r.message||b.error,!!r.ok);if(r.ok)$("promoCode").value="";if(Number.isFinite(r.credits))$("promoBalance").textContent=b.balance+": "+(state&&state.unlimited?b.unlimited:r.credits);if(state&&Number.isFinite(r.credits)){state.credits=r.credits;paint()}refresh()}
+ catch(e){status(e.message==="auth"?b.auth:b.error);if(!inline){$("recover").textContent=b.reopen;$("recover").hidden=false}}
+ finally{$("redeem").disabled=false}
+};
+if(inline){$("title").textContent="🎁 "+b.title;$("preferences").hidden=true;$("otherPanel").hidden=true;$("bonusTitle").hidden=true}
+paint();
 $("lang").onclick=()=>{location.href="language.html"+location.search+location.hash};
 $("back").onclick=()=>{if(tg&&tg.close)tg.close()};
 })();

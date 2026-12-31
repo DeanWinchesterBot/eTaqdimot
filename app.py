@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2026-12-31-visual-v8"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2026-12-31-bonus-v9"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -549,9 +549,39 @@ def verify_init_data(init: str):
     return miniapp.verify_init_data(init, BOT_TOKEN, ADMIN_IDS)
 
 
+def verify_bonus_auth(init, token):
+    if init:
+        uid=miniapp.verify_init_data(init,BOT_TOKEN,None)
+        if uid is None: return None
+        if token:
+            other=miniapp.verify_bonus_launch(token,BOT_TOKEN)
+            if other is not None and other!=uid: return None
+        return uid
+    return miniapp.verify_bonus_launch(token,BOT_TOKEN)
+
+
+def bonus_state(uid):
+    if is_banned(uid) or (is_closed() and uid not in ADMIN_IDS): return None
+    with db_lock:
+        row=_db.execute("SELECT credits,invited_count FROM users WHERE id=?",(uid,)).fetchone()
+    if not row: return None
+    return {"credits":row[0],"invited":row[1],"bonus":REFERRAL_BONUS,
+            "limit":REFERRAL_MAX,"link":invite_link(uid),"unlimited":uid in ADMIN_IDS}
+
+
+def bonus_redeem(uid,code):
+    if bonus_state(uid) is None: return None
+    if not flood_ok(uid):
+        return {"ok":False,"message":L(uid,"❌ Juda ko'p noto'g'ri urinish. Bir soatdan keyin qayta urinib ko'ring.")}
+    ok,res=redeem_promo(uid,code)
+    return {"ok":ok,"message":L(uid,f"🎉 Promokod qabul qilindi! Sizga +{res} bepul slayd berildi." if ok else f"❌ {res}"),
+            "credits":get_credits(uid)}
+
+
 def start_api_server():
     return miniapp.start_api_server(API_PORT, MINIAPP_URL, verify_init_data,
-                                    dash_data, users_query, detail_query, safe_err)
+                                    dash_data, users_query, detail_query, safe_err,
+                                    verify_bonus_auth, bonus_state, bonus_redeem)
 
 
 # «Yoqmadi» bosilganda: ayblamasdan, qanday bo'lishini xohlagani so'raladi; javobda esa aniq yordam beriladi
@@ -2315,7 +2345,7 @@ def language_url(uid, page="language.html"):
         query = urllib.parse.urlencode({"v": MINIAPP_VERSION, "cur": current, "ui": get_ui_lang(uid),
                                          "scope": "default", "format": get_output_format(uid),
                                          "choices": json.dumps([[c, language_label(c)] for c in personal], ensure_ascii=False)})
-        if len(base) + len(query) < 1850 or not personal:
+        if len(base) + len(query) < (1600 if page=="settings.html" else 1850) or not personal:
             break
         personal.pop()
     return base+page+"?"+query
@@ -2327,10 +2357,22 @@ def language_button(uid: int):
     return telebot.types.KeyboardButton(L(uid, BTN_LANGUAGE), web_app=telebot.types.WebAppInfo(url=language_url(uid)))
 
 
+def settings_url(uid, bonus_only=False):
+    url=language_url(uid,"settings.html")
+    extra={"bonus":REFERRAL_BONUS}
+    if bonus_only: extra["entry"]="bonus"
+    if API_URL and API_PORT: extra["api"]=API_URL
+    # The scoped capability stays out of HTTP URLs/referrers. Inline openings use Telegram initData.
+    fragment={} if bonus_only else {"ref":invite_link(uid)}
+    if API_URL and API_PORT and not bonus_only:
+        fragment["launch"]=miniapp.bonus_launch_token(uid,BOT_TOKEN)
+    return url+"&"+urllib.parse.urlencode(extra)+"#"+urllib.parse.urlencode(fragment)
+
+
 def settings_button(uid):
     if not MINIAPP_URL:
         return L(uid, BTN_SETTINGS)
-    return telebot.types.KeyboardButton(L(uid, BTN_SETTINGS), web_app=telebot.types.WebAppInfo(url=language_url(uid, "settings.html")))
+    return telebot.types.KeyboardButton(L(uid, BTN_SETTINGS), web_app=telebot.types.WebAppInfo(url=settings_url(uid)))
 
 
 def zip_button(uid):
@@ -2402,8 +2444,11 @@ def balance_text(uid: int) -> str:
 
 def balance_keyboard(uid=None):
     kb = telebot.types.InlineKeyboardMarkup()
-    kb.row(telebot.types.InlineKeyboardButton(L(uid, "👥 Do'st taklif qilish"), callback_data="menu:invite"),
-           telebot.types.InlineKeyboardButton(L(uid, "🎟 Promokod"), callback_data="menu:promo"))
+    if uid is not None and MINIAPP_URL and API_URL and API_PORT:
+        kb.row(telebot.types.InlineKeyboardButton(L(uid,"🎁 Bonuslar"),web_app=telebot.types.WebAppInfo(url=settings_url(uid,True))))
+    else:
+        kb.row(telebot.types.InlineKeyboardButton(L(uid, "👥 Do'st taklif qilish"), callback_data="menu:invite"),
+               telebot.types.InlineKeyboardButton(L(uid, "🎟 Promokod"), callback_data="menu:promo"))
     kb.row(telebot.types.InlineKeyboardButton(L(uid, "🎨 Shablonni o'zgartirish"), callback_data="menu:tpl"))
     return kb
 
@@ -6170,6 +6215,17 @@ if bot:
             return
         if isinstance(obj,dict) and "setting" in obj:
             action=obj.get("setting")
+            if action == "redeem":
+                code=obj.get("code")
+                if isinstance(code,str) and 1<=len(code.strip())<=64 and not (is_closed() and uid not in ADMIN_IDS):
+                    do_redeem(message.chat.id,uid,code)
+                return
+            if action == "bonus":
+                if MINIAPP_URL and API_URL and API_PORT:
+                    kb=telebot.types.InlineKeyboardMarkup()
+                    kb.row(telebot.types.InlineKeyboardButton(L(uid,"🎁 Bonuslar"),web_app=telebot.types.WebAppInfo(url=settings_url(uid,True))))
+                    bot.send_message(uid,L(uid,"🎁 Bonuslar"),reply_markup=kb)
+                return
             if action in ("invite","promo","help","lang","back","server_zip"):
                 settings_action(uid,message.chat.id,action)
             return
