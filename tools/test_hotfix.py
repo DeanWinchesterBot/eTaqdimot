@@ -1,5 +1,5 @@
 """Regression: Uzbek detection, actual photo placement, PDF without LibreOffice."""
-import ast, io, json, math, os, random, sys, tempfile, threading, uuid, hashlib
+import ast, io, json, math, os, random, sys, tempfile, threading, uuid, hashlib, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 root=Path(__file__).resolve().parents[1];sys.path.insert(0,str(root))
@@ -26,13 +26,15 @@ ns=dict(math=math,re=__import__("re"),design_studio=ds,Presentation=Presentation
         MSO_SHAPE=MSO_SHAPE,MSO_ANCHOR=MSO_ANCHOR,MSO_AUTO_SIZE=MSO_AUTO_SIZE,PP_ALIGN=PP_ALIGN,
         _ctx=threading.local(),FONT="Arial",WHITE=RGBColor(255,255,255),EXTRA_ON_TITLE=True,author_label=lambda:"Tayyorladi",
         safe_err=str,random=random,TEMPLATE_BY_ID={t["id"]:t},TEMPLATES=cat,BUILTIN_TEMPLATES=cat,
-        USE_IMAGES=True,MAX_IMAGES=6,image_quality=images,os=os,uuid=uuid,hashlib=hashlib,ThreadPoolExecutor=ThreadPoolExecutor,
+        USE_IMAGES=True,MAX_IMAGES=8,time=time,threading=threading,image_quality=images,os=os,uuid=uuid,hashlib=hashlib,ThreadPoolExecutor=ThreadPoolExecutor,
         PIXABAY_API_KEY="",PEXELS_API_KEY="",_remove=lambda p:Path(p).unlink(missing_ok=True))
-names=["rgb","count_lines","fit_pair","fit_single","add_shape","add_text","split_point","add_image","slide_base","_studio_point_fit","_render_studio","build_title_slide","content_image_fits","studio_photo_fits","build_content_slide","_build_pptx_unlocked"]
+names=["rgb","count_lines","fit_pair","fit_single","add_shape","add_text","split_point","add_image","slide_base","_studio_point_fit","_render_studio","build_title_slide","content_image_fits","studio_photo_plan","studio_photo_fits","build_content_slide","_build_pptx_unlocked"]
 exec(compile(ast.Module(body=[nodes[n] for n in names],type_ignores=[]),"<native slides>","exec"),ns)
-def fake_photo(task):
+def fake_photo(task,deadline=None,*args):
     idx,_,query,path=task
     Image.new("RGB",(1000,700),(40+idx*20,70,140)).save(path,"JPEG")
+    if idx==1:
+        Path(path+".json").write_text(json.dumps({"artist":"Test photographer","license":"CC BY 4.0","source":"https://commons.wikimedia.org/?curid=123","license_url":"https://creativecommons.org/licenses/by/4.0/","title":"Test photograph"}))
     return idx,path
 ns["download_single_image"]=fake_photo
 points=["Qadimgi hayot: Yaponiyada ilk aholi ovchilik va baliqchilik bilan shug‘ullangan hamda tabiiy resurslardan foydalanib, turli xil asboblar tayyorlagan.",
@@ -51,6 +53,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ns["_build_pptx_unlocked"](slides,str(out),template=t["id"])
         prs=Presentation(out)
         assert sum(sh.shape_type==MSO_SHAPE_TYPE.PICTURE for sl in prs.slides for sh in sl.shapes)==2
+        assert "Test photographer" in prs.slides[1].notes_slide.notes_text_frame.text
         # Nordic's content slides should not contain the cover's circular decorations.
         assert not any(sh.shape_type==MSO_SHAPE_TYPE.AUTO_SHAPE and sh.auto_shape_type==MSO_SHAPE.OVAL for sh in prs.slides[2].shapes)
         os.environ["PDF_NATIVE_ONLY"]="1";pdf.convert(out,dest)
@@ -58,4 +61,25 @@ with tempfile.TemporaryDirectory() as tmp:
         if os.environ.get("SAVE_HOTFIX_PREVIEW"):
             import shutil;shutil.copyfile(dest,os.environ["SAVE_HOTFIX_PREVIEW"])
     finally:os.chdir(old)
-print("PASS: Uzbek language check, actual two embedded images, Nordic content geometry, 4-page native PDF without LibreOffice")
+# Prefer the actual historical entity, rejecting unrelated people and monuments.
+assert images.relevance("Abdulla Qodiriy portrait","Abdulla Qadiri 1925","Abdulla Qodiriy")>0
+assert images.relevance("Abdulla Qodiriy portrait","An Uzbek writer portrait","Abdulla Qodiriy")==0
+assert images.relevance("Abdulla Qodiriy portrait","Abdulla Qodiriy monument","Abdulla Qodiriy")==0
+assert images.relevance("Tokyo earthquake ruins","Tokyo tower landscape","Tokyo")==0
+assert images.request_for({"image_query":"writer portrait"},"Abdulla Qodiriy",1)==("Abdulla Qodiriy portrait","Abdulla Qodiriy")
+# Eight independent real embedded image shapes; stages and selected template metadata.
+with tempfile.TemporaryDirectory() as tmp:
+    old=os.getcwd()
+    try:
+        os.chdir(tmp)
+        deck_data=[slides[0]]+[{"title":f"Tarixiy bosqich {i}","points":points,"highlight":slides[1]["highlight"],"image_entity":"Japan","image_query":f"Japan historical pottery period {i}"} for i in range(1,9)]+[slides[-1]]
+        meta={}; progress=[]
+        out=Path(tmp)/"ten.pptx"
+        ns["_build_pptx_unlocked"](deck_data,str(out),template=t["id"],render_meta=meta,progress=lambda *a:progress.append(a))
+        assert meta["template_id"]==t["id"]
+        assert progress[0][0]=="photos" and progress[-1][0]=="render"
+        prs=Presentation(out)
+        assert len(prs.slides)==10 and sum(sh.shape_type==MSO_SHAPE_TYPE.PICTURE for sl in prs.slides for sh in sl.shapes)==8
+        assert not list(Path(tmp).glob("img_*"))
+    finally: os.chdir(old)
+print("PASS: eight embedded images across 10 slides, strict named-entity matching, progress and template metadata, native PDF")

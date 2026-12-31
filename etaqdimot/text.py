@@ -82,7 +82,8 @@ def clean_slides(raw, count):
             "points": points[:5],
             "highlight": str(item.get("highlight") or "").strip()[:200],
             "image_prompt": str(item.get("image_prompt") or title),
-            "image_query": str(item.get("image_query") or "").strip()[:80],
+            "image_query": str(item.get("image_query") or "").strip()[:120],
+            "image_entity": str(item.get("image_entity") or "").strip()[:90],
         })
     if len(slides) < 2:
         raise ValueError("Gemini yaroqli slaydlar qaytarmadi")

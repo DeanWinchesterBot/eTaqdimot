@@ -154,7 +154,7 @@ def cells(n,x,y,w,h,mode):
         return [(x,y,w,ch-gap/2)]+[(x+i*(cw+gap),y+ch+gap/2,cw,h-ch-gap/2) for i in range(n-1)]
     return grid(1)
 
-def content_plan(t,title,points,number=2,highlight="",image=False,force_rows=False):
+def content_plan(t,title,points,number=2,highlight="",image=False,force_rows=False,photo_scale=1.0):
     d,a,b=t["dark"],t["accent"],t["bg"]; mode=t["body"]; card=t["card"]
     tint=mix(b,a,.13); border=t["border"]; z=background(t)
     x,y,w=0.72,1.56,11.89
@@ -204,7 +204,7 @@ def content_plan(t,title,points,number=2,highlight="",image=False,force_rows=Fal
     z.append(text(.55,6.65,2.30,.45,str(number),headcolor,13,False,"left") if mode=="sidebar" else text(12.05,.38,.48,.45,str(number),headcolor,13,False,"right"))
     if image:
         # Images are reserved a separate column and text stays on a roomy area.
-        iw=min(2.65,w*.25)
+        iw=min(3.15,w*.29)*photo_scale
         z.append(["image",x+w-iw,y,iw,h])
         w-=iw+.20
     points=points or [""]

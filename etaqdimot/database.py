@@ -68,6 +68,8 @@ def ensure_schema(db):
         db.execute("UPDATE deliveries SET origin='legacy_edit' WHERE COALESCE(edits,0)>0")
     if "parent_id" not in delivery_columns:
         db.execute("ALTER TABLE deliveries ADD COLUMN parent_id INTEGER")
+    if "template_id" not in delivery_columns:
+        db.execute("ALTER TABLE deliveries ADD COLUMN template_id INTEGER")
     if "pptx_file_id" not in delivery_columns:
         db.execute("ALTER TABLE deliveries ADD COLUMN pptx_file_id TEXT")
     if "pdf_file_id" not in delivery_columns:

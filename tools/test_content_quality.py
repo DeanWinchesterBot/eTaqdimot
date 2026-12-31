@@ -57,7 +57,7 @@ def get(url, **kw):
         return Response({"photos":[{"alt":"American automobile factory assembly","src":{"large":"bad"}}]})
     if url=="good": return Response(data=b"x"*2000)
     raise AssertionError("irrelevant photo downloaded")
-ns=dict(_photo_slots=threading.BoundedSemaphore(1),MB=1048576,resources=N(bounded_chunks=lambda r,limit:r.iter_content(limit),compact_photo=lambda raw:raw),image_quality=images,requests=N(get=get),PIXABAY_API_KEY="fake",PEXELS_API_KEY="fake",safe_err=str, _ctx=threading.local(), math=math)
+ns=dict(_photo_slots=threading.BoundedSemaphore(1),MB=1048576,resources=N(bounded_chunks=lambda r,limit:r.iter_content(limit),compact_photo=lambda raw,**kw:raw),image_quality=images,requests=N(get=get),PIXABAY_API_KEY="fake",PEXELS_API_KEY="fake",safe_err=str, _ctx=threading.local(), math=math)
 names=["_fetch_relevant_image","image_from_pixabay","image_from_pexels","count_lines","split_point","fit_pair","content_image_fits","content_grid_fits"]
 exec(compile(ast.Module(body=[nodes[n] for n in names],type_ignores=[]),"<quality regression>","exec"),ns)
 assert ns["image_from_pixabay"](q)==b"x"*2000

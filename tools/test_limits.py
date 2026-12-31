@@ -9,21 +9,28 @@ ns=f['ns']; nodes=f['nodes']; db=f['db']; b=f['b']
 ns.update(resolve_language=lambda topic,lang,fallback:lang,require_language=lambda data,lang:data,get_ui_lang=lambda uid:"uz",get_setting=lambda key,default="":default,jobs_waiting=0,jobs_running=0,active_users=set(),uuid=uuid,math=math,JOB_TIMEOUT_SEC=300,SLIDE_WORKERS=1,
     generate_slide_data=lambda *a,**k:[{"title":"sample","points":["one"]}],
     edit_slides_ai=lambda *a,**k:[{"title":"edited","points":["one"]}],
-    localize_slides=lambda data,lang:data,get_template=lambda uid:0,
+    localize_slides=lambda data,lang:data,get_template=lambda uid:0,BUILTIN_TEMPLATES=[{"id":7,"name":"Sample"}],TEMPLATES=[{"id":7,"name":"Sample"}],
     get_credits=lambda uid:4, safe_filename=lambda text:text, 
     _remove=lambda p:Path(p).unlink(missing_ok=True),log_slide=lambda *a:None,invite_text=lambda uid:"invite")
 charges=[]; refunds=[]; documents=[]; jobs=[]
 ns['try_consume']=lambda uid: charges.append(uid) or True
 ns['refund']=lambda uid: refunds.append(uid)
 def build(data,file,*args,**kwargs):
+    if kwargs.get('render_meta') is not None: kwargs['render_meta']['template_id']=args[0] or 7
+    if kwargs.get('progress'):
+        kwargs['progress']('photos'); kwargs['progress']('render')
     Path(file).write_bytes(b'fake pptx'); return 'Sample'
 ns['build_pptx']=build
 b.send_document=lambda chat,file,**kwargs: documents.append((chat,kwargs)) or N(message_id=300)
 ns['slide_pool']=N(submit=lambda fn,*args: jobs.append((fn,args)))
-for n in ['get_output_format','remember_document','reserve_pdf','finish_pdf_reservation','pdf_quota_notice','send_presentation','process_edit_job','process_slide_job','start_slide_generation','_owned_delivery','cb_rebuild','cb_edit','cb_rebuild_no']:
+for n in ['get_output_format','remember_document','reserve_pdf','finish_pdf_reservation','pdf_quota_notice','send_presentation','job_progress','recover_template','process_edit_job','process_slide_job','start_slide_generation','_owned_delivery','cb_rebuild','cb_edit','cb_rebuild_no']:
     exec(compile(ast.Module(body=[nodes[n]],type_ignores=[]),'<limits>','exec'),ns)
 save=ns['save_delivery']; flags=ns['delivery_action_flags']; reserve=ns['reserve_delivery_action']; release=ns['release_delivery_action']; get=ns['get_delivery']
-def fresh(uid=10): return save(uid,uid,'Topic',10,'','','uz',[{"title":"sample","points":["one"]}])
+def fresh(uid=10): return save(uid,uid,'Topic',10,'','','uz',[{"title":"sample","points":["one"]}],template_id=7)
+legacy=save(10,10,'Old',10,'','','uz',[])
+assert get(legacy)['template_id'] is None
+assert ns['recover_template'](get(legacy),"🎨 Shablon: Sample")==7
+assert get(legacy)['template_id']==7
 def callbacks(kb): return [x.callback_data for x in kb.buttons] if kb else []
 def call(data,did,mid=300,uid=10):
     kb=ns['result_keyboard'](did)
@@ -39,7 +46,8 @@ assert ns['start_slide_generation'](10,10,'New topic',10)
 submit_next()
 assert charges==[10] and not refunds
 original=db.execute("SELECT max(id) FROM deliveries WHERE topic='New topic'").fetchone()[0]
-assert flags(original)==(True,True)
+assert flags(original)==(True,True) and get(original)['template_id']==7
+ns['get_template']=lambda uid:9 # Changing preference cannot alter an old file's template.
 # Exactly one free rebuild. Old markup cannot start another request.
 ns['cb_rebuild'](call(f'rb:{original}',original))
 assert flags(original)==(False,True) and len(jobs)==1
@@ -49,6 +57,7 @@ ns['cb_rebuild'](call(f'rbc:{original}',original))
 assert len(jobs)==1
 submit_next()
 rebuilt=children(original)[0][0]
+assert get(rebuilt)['template_id']==7
 assert get(rebuilt)['origin']=='rebuild' and flags(rebuilt)==(False,False)
 assert callbacks(documents[-1][1]['reply_markup'])==[f'pdf:{rebuilt}',f'fb:1:{rebuilt}',f'fb:0:{rebuilt}']
 ns['cb_rebuild'](call(f'rb:{rebuilt}',rebuilt,301))
@@ -64,6 +73,7 @@ assert not ns['start_edit'](10,10,original,'Again')
 submit_next()
 assert [x[1] for x in children(original)]==['rebuild','edit']
 edited=children(original)[1][0]
+assert get(edited)['template_id']==7
 assert flags(edited)==(False,False) and callbacks(documents[-1][1]['reply_markup'])==[f'pdf:{edited}']
 assert not ns['start_edit'](10,10,edited,'Again')
 ns['cb_rebuild'](call(f'rb:{edited}',edited,302))
