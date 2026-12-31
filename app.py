@@ -60,7 +60,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2026-12-31-holiday-v12"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2026-12-31-growth-v13"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -217,7 +217,19 @@ def new_year_signup_bonus(uid: int, now=None) -> int:
     return 2 if uid not in ADMIN_IDS and NEW_YEAR_START <= now < NEW_YEAR_END else 0
 
 
-def register_user(uid: int, username: str, ref: int = None):
+SIGNUP_SOURCES = {
+    "src_instagram": "Instagram",
+    "src_channel": "Telegram kanal",
+    "src_tiktok": "TikTok",
+    "src_youtube": "YouTube",
+    "referral": "Do'st taklifi",
+    "untagged": "Belgisiz havola",
+    "unknown": "Eski / noma'lum",
+}
+TRACKED_PAYLOADS = frozenset(k for k in SIGNUP_SOURCES if k.startswith("src_"))
+
+
+def register_user(uid: int, username: str, ref: int = None, source: str = None):
     """Yangi foydalanuvchiga boshlang'ich kredit va amaldagi bayram bonusini beradi.
     Qaytaradi: (yangi_mi, bonus_olgan_taklif_qilgan_id yoki None, berilgan_kredit)."""
     with db_lock:
@@ -239,9 +251,10 @@ def register_user(uid: int, username: str, ref: int = None):
             if r:
                 inviter, inviter_count = ref, r[0]
         granted = FREE_START + new_year_signup_bonus(uid)
+        signup_source = "referral" if inviter else (source if source in TRACKED_PAYLOADS else "untagged")
         _db.execute(
-            "INSERT INTO users (id, username, credits, invited_by, created_at) VALUES (?,?,?,?,datetime('now'))",
-            (uid, username or "", granted, inviter),
+            "INSERT INTO users (id, username, credits, invited_by, created_at, signup_source) VALUES (?,?,?,?,datetime('now'),?)",
+            (uid, username or "", granted, inviter, signup_source),
         )
         rewarded = None
         if inviter:
@@ -255,6 +268,29 @@ def register_user(uid: int, username: str, ref: int = None):
                 _db.execute("UPDATE users SET invited_count = invited_count + 1 WHERE id=?", (inviter,))
         _db.commit()
         return True, rewarded, granted
+
+
+def acquisition_summary():
+    """First signup only. Presentation success is counted at most once per user."""
+    with db_lock:
+        rows = _db.execute(
+            f"""SELECT signup_source, COUNT(*),
+                       SUM(CASE WHEN EXISTS(SELECT 1 FROM slides_log s WHERE s.uid=users.id) THEN 1 ELSE 0 END),
+                       SUM(CASE WHEN blocked=1 THEN 1 ELSE 0 END)
+                  FROM users WHERE {NOT_ADMIN} GROUP BY signup_source"""
+        ).fetchall()
+    return {key: (total, activated, blocked) for key, total, activated, blocked in rows}
+
+
+def acquisition_text():
+    data = acquisition_summary()
+    lines = ["📈 Reklama manbalari", "", "Manba — qo'shilgan / taqdimot yaratgan / bloklagan"]
+    for key, label in SIGNUP_SOURCES.items():
+        total, active, blocked = data.get(key, (0, 0, 0))
+        lines.append(f"• {label}: {total} / {active} / {blocked}")
+    lines.extend(["", "Faqat belgilangan havola orqali birinchi ro'yxatdan o'tish hisoblanadi.",
+                  "Eski va belgisiz kirishlar aniq manbaga bog'lanmaydi."])
+    return "\n".join(lines)
 
 
 def get_credits(uid: int) -> int:
@@ -985,6 +1021,7 @@ ADMIN_HELP = (
     "📊 Tadqiqot: /surveyadmin\n"
     "🛠 Admin buyruqlari:\n\n"
     "/stats — umumiy statistika\n"
+    "/sources — reklama manbalari va konversiyasi\n"
     "/user <id yoki @nom> — foydalanuvchi haqida\n"
     "/addcredit <id yoki @nom> <son> — kredit qo'shish (manfiy son ayiradi)\n"
     "/giftall <son> [xabar] — hammaga bonus kredit\n"
@@ -4794,7 +4831,7 @@ if bot:
         parts = (message.text or "").split(maxsplit=1)
         if len(parts) > 1 and parts[1].startswith("ref_") and parts[1][4:].isdigit():
             ref = int(parts[1][4:])
-        is_new, inviter, granted = register_user(uid, message.from_user.username, ref)
+        is_new, inviter, granted = register_user(uid, message.from_user.username, ref, parts[1] if len(parts) > 1 else None)
         if is_banned(uid):
             return
         cancel_feedback(uid, message.chat.id)
@@ -5957,6 +5994,11 @@ if bot:
         if is_admin_msg(message):
             send_stats(message.chat.id, delete_msg_id=message.message_id)
 
+    @bot.message_handler(commands=["sources"])
+    def cmd_sources(message):
+        if is_admin_msg(message):
+            bot.send_message(message.chat.id, acquisition_text())
+
     @bot.callback_query_handler(func=lambda c: c.data == "stats:refresh")
     def cb_stats_refresh(call):
         if not is_private(call.message) or call.from_user.id not in ADMIN_IDS:
@@ -7018,6 +7060,7 @@ def run_bot():
     admin_cmds = [
         telebot.types.BotCommand("admin", "Admin panel"),
         telebot.types.BotCommand("stats", "Statistika"),
+        telebot.types.BotCommand("sources", "Reklama manbalari"),
         telebot.types.BotCommand("surveyadmin", "Tadqiqot va so’rovnomalar"),
         telebot.types.BotCommand("users", "Foydalanuvchilar"),
         telebot.types.BotCommand("blocked", "Botni bloklaganlar"),

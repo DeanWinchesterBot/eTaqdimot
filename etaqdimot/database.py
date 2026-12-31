@@ -47,6 +47,9 @@ def ensure_schema(db):
         db.execute("ALTER TABLE users ADD COLUMN blocked_at TEXT")
     except sqlite3.OperationalError:
         pass
+    # First-touch acquisition source; legacy rows stay unknown, never backfilled by guess.
+    if "signup_source" not in {row[1] for row in db.execute("PRAGMA table_info(users)")}:
+        db.execute("ALTER TABLE users ADD COLUMN signup_source TEXT NOT NULL DEFAULT 'unknown'")
     db.execute("CREATE TABLE IF NOT EXISTS feedback (id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, rating INTEGER, reason TEXT, created_at TEXT)")
     # Eski baholar saqlanadi; yangi ustunlar mavjud bazaga xavfsiz qo'shiladi.
     fb_columns = {row[1] for row in db.execute("PRAGMA table_info(feedback)")}
