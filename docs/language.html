@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="uz"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Taqdimot tili</title><script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:var(--tg-theme-bg-color,#fff);--fg:var(--tg-theme-text-color,#172033);--secondary:var(--tg-theme-secondary-bg-color,#f1f3f7);--hint:var(--tg-theme-hint-color,#687383);--btn:var(--tg-theme-button-color,#2668eb);--btnfg:var(--tg-theme-button-text-color,#fff)}
+*{box-sizing:border-box}body{margin:0;padding:20px 16px calc(24px + env(safe-area-inset-bottom));background:var(--bg);color:var(--fg);font:16px -apple-system,BlinkMacSystemFont,Arial,sans-serif}h1{font-size:25px;margin:0 0 6px}p{color:var(--hint);line-height:1.5;margin:0 0 20px}h2{font-size:13px;color:var(--hint);font-weight:600;margin:20px 0 8px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}button,input{font:inherit}button{border:0;border-radius:12px;padding:14px 10px;background:var(--secondary);color:var(--fg);text-align:left;min-height:48px;overflow-wrap:anywhere}button.current{box-shadow:inset 0 0 0 2px var(--btn)}.wide{grid-column:1/-1}form{display:flex;gap:8px;margin-top:10px}input{width:100%;min-width:0;border:1px solid var(--hint);border-radius:12px;background:var(--bg);color:var(--fg);padding:11px}form button{background:var(--btn);color:var(--btnfg);white-space:nowrap}#err{font-size:13px;color:#d44;margin-top:8px}button:focus-visible,input:focus-visible{outline:2px solid var(--btn);outline-offset:2px}
+</style></head><body>
+<h1>🌐 Taqdimot tili</h1><p>Mavzuni istalgan tilda yozishingiz mumkin.</p>
+<div id="default" class="grid"></div>
+<section id="saved" hidden><h2>Shaxsiy tillar</h2><div id="personal" class="grid"></div></section>
+<h2>Boshqa til qo‘shish</h2><form id="add"><input id="language" placeholder="Masalan: 日本語 yoki Italian" maxlength="40" required aria-label="Til nomi"><button type="submit">Qo‘shish</button></form><div id="err" role="status"></div>
+<script>
+(()=>{const tg=window.Telegram&&window.Telegram.WebApp;try{tg&&tg.ready();tg&&tg.expand()}catch(e){}
+const q=new URLSearchParams(location.search),cur=q.get("cur")||"auto", defaults=new Set(["auto","uz","uzc","uzn","ru","en","kk","kaa","ky","tg","tk","fa-af","ps"]);
+const fixed=[["auto","🌐 Avtomatik"],["uz","🇺🇿 O‘zbekcha (lotin)"],["uzc","🇺🇿 O‘zbekcha (kirill)"],["uzn","🇺🇿 Yangi alifbo"],["ru","🇷🇺 Русский"],["en","🇬🇧 English"],["kk","🇰🇿 Қазақша"],["kaa","Qaraqalpaqsha"],["ky","🇰🇬 Кыргызча"],["tg","🇹🇯 Тоҷикӣ"],["tk","🇹🇲 Türkmençe"],["fa-af","🇦🇫 دری"],["ps","🇦🇫 پښتو"]];
+let personal=[];try{personal=JSON.parse(q.get("choices")||"[]")}catch(e){}if(!Array.isArray(personal))personal=[];
+let list=fixed.concat(personal.filter(x=>Array.isArray(x)&&!defaults.has(x[0])));
+if(cur.startsWith("custom:")&&!list.some(x=>x[0]===cur))list.push([cur,cur.slice(7)]);
+const $=id=>document.getElementById(id);let sending=false;
+const send=code=>{if(sending)return;if(!tg||!tg.sendData){$("err").textContent="Telegram botidan oching.";return}sending=true;try{tg.sendData(JSON.stringify({lang:code}));}catch(e){sending=false;$("err").textContent="Tanlov yuborilmadi. Qayta urining."}};
+for(const item of list.slice(0,24)){if(!Array.isArray(item)||typeof item[0]!=="string"||typeof item[1]!=="string")continue;const [code,label]=item,b=document.createElement("button");b.type="button";b.textContent=(code===cur?"✓ ":"")+label;b.classList.toggle("current",code===cur);if(code==="auto")b.classList.add("wide");b.onclick=()=>send(code);$(defaults.has(code)?"default":"personal").append(b)}
+$("saved").hidden=!$("personal").children.length;
+$("add").onsubmit=e=>{e.preventDefault();const name=$("language").value.trim();if(!name||name.length>40||!/^[\p{L}\p{M} '\u2019()-]+$/u.test(name)||! /\p{L}/u.test(name)){$("err").textContent="Til nomini harflar bilan kiriting.";return}const existing=list.find(x=>Array.isArray(x)&&(x[0]===name.toLowerCase()||x[1].toLowerCase()===name.toLowerCase()));send(existing?existing[0]:"custom:"+name)};
+})();
+</script></body></html>

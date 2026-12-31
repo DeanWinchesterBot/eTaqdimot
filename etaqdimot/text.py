@@ -119,6 +119,8 @@ LANGS = {
     "es": "Español",
     "pt": "Português",
     "hi": "हिन्दी",
+    "ky": "🇰🇬 Кыргызча", "tg": "🇹🇯 Тоҷикӣ", "tk": "🇹🇲 Türkmençe",
+    "fa-af": "🇦🇫 دری", "ps": "🇦🇫 پښتو",
 }
 
 
@@ -131,6 +133,7 @@ _LANG_NAMES = {
     "kaa": "Karakalpak", "ar": "Arabic", "zh": "Simplified Chinese",
     "ja": "Japanese", "ko": "Korean", "fr": "French", "de": "German",
     "es": "Spanish", "pt": "Portuguese", "hi": "Hindi",
+    "ky": "Kyrgyz", "tg": "Tajik", "tk": "Turkmen", "fa-af": "Dari Persian", "ps": "Pashto",
 }
 
 
@@ -141,6 +144,7 @@ _AUTHOR_LABEL = {
     "kk": "Дайындаған", "kaa": "Tayarlaǵan", "ar": "إعداد", "zh": "制作",
     "ja": "作成", "ko": "작성", "fr": "Préparé par", "de": "Erstellt von",
     "es": "Preparado por", "pt": "Preparado por", "hi": "प्रस्तुतकर्ता",
+    "ky": "Даярдаган", "tg": "Омода кард", "tk": "Taýýarlan", "fa-af": "تهیه‌کننده", "ps": "چمتو کوونکی",
 }
 
 

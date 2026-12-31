@@ -201,12 +201,12 @@
   var live = false, connecting = false, connectionError = "";
   function apiUnavailable() {
     if (!API) return "API manzili sozlanmagan yoki ruxsat etilmagan. Admin bilan bog'laning.";
-    if (!tg || !tg.initData) return "Admin tasdig'i yo'q. Botdagi 📊 Statistika → 📊 Batafsil statistika orqali qayta oching.";
+    if (!tg || !tg.initData) return "Admin tasdig'i yo'q. Bot pastidagi ko‘k 📊 Statistika menyusidan qayta oching.";
     if (connecting) return "Jonli ma'lumotga ulanmoqda…";
     return connectionError || "Jonli ma'lumot hali yuklanmagan. Yangilashni bosing.";
   }
   function errorMessage(e) {
-    if (e && (e.message === "403" || e.message === "401")) return "Admin tasdig'i rad etildi yoki muddati tugadi. Bot orqali qayta oching.";
+    if (e && (e.message === "403" || e.message === "401")) return "Admin tasdig'i rad etildi yoki muddati tugadi. Bot pastidagi 📊 Statistika menyusidan qayta oching.";
     return "API bilan aloqa uzildi. Yangilashni bosing.";
   }
 

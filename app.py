@@ -35,7 +35,7 @@ from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 
 from etaqdimot import database as storage, miniapp, content as content_quality, images as image_quality, backup as backup_core
-from etaqdimot import design_studio, announcements
+from etaqdimot import design_studio, announcements, language_menu
 from etaqdimot.text import (
     LANGS, _AUTHOR_LABEL, parse_request, clean_slides, parse_json_array,
     valid_language, language_label, language_instruction,
@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2026-12-31-channel-v1"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2026-12-31-usability-v3"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -1414,7 +1414,12 @@ def get_lang(uid: int) -> str:
 
 def set_lang(uid: int, code: str):
     if valid_language(code):
-        set_setting(f"lang:{uid}", code)
+        with db_lock:
+            row = _db.execute("SELECT value FROM settings WHERE key=?", (f"languages:{uid}",)).fetchone()
+            saved = language_menu.remember(row[0] if row else "", code)
+            _db.executemany("INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                            [(f"lang:{uid}", code), (f"languages:{uid}", saved)])
+            _db.commit()
 
 
 def author_label() -> str:
@@ -2191,24 +2196,47 @@ def templates_button(uid: int):
     return BTN_TEMPLATES
 
 
+def language_button(uid: int):
+    if not MINIAPP_URL:
+        return BTN_LANGUAGE
+    base = MINIAPP_URL.split("?")[0].split("#")[0]
+    base = base.rsplit("/", 1)[0] + "/" if base.endswith(".html") else base.rstrip("/") + "/"
+    saved = get_setting(f"languages:{uid}", "")
+    current = get_lang(uid)
+    personal = language_menu.saved_codes(saved)
+    if current not in language_menu.DEFAULTS and current not in personal:
+        personal.insert(0, current)
+    # Keep Telegram keyboard URL bounded even with long Unicode personal language names.
+    while True:
+        query = urllib.parse.urlencode({"v": MINIAPP_VERSION, "cur": current,
+                                        "choices": json.dumps([[c, language_label(c)] for c in personal], ensure_ascii=False)})
+        if len(base) + len(query) < 1850 or not personal:
+            break
+        personal.pop()
+    return telebot.types.KeyboardButton(BTN_LANGUAGE, web_app=telebot.types.WebAppInfo(url=base+"language.html?"+query))
+
+
 def main_menu_keyboard(uid: int):
     kb = telebot.types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
     if uid in ADMIN_IDS:   # admin: faqat admin tugmalari
         # Reply keyboard faqat matn yuboradi. Admin API uchun Telegram imzosi
         # InlineKeyboardButton(web_app=...) orqali ochilganda beriladi.
-        kb.row(BTN_A_STATS, BTN_A_USERS)
+        if MINIAPP_URL and API_URL and API_PORT:
+            kb.row(BTN_A_USERS)
+        else:
+            kb.row(BTN_A_STATS, BTN_A_USERS)
         kb.row(BTN_A_PROMOS, BTN_A_NEWS)
         kb.row(BTN_A_MODE, BTN_A_HELP)
         if MINIAPP_URL:   # shablonlarni boshqarish Mini App'da ochiladi
             kb.row(telebot.types.KeyboardButton(BTN_A_TPL_APP, web_app=telebot.types.WebAppInfo(url=miniapp_url(uid, admin=True))))
         else:
             kb.row(BTN_A_TPL_ADD, BTN_A_TPL_DEL)
-        kb.row(BTN_LANGUAGE)
+        kb.row(language_button(uid))
         return kb
     kb.row(BTN_CREATE, templates_button(uid))
     kb.row(BTN_BALANCE, BTN_INVITE)
     kb.row(BTN_PROMO, BTN_ZIP)
-    kb.row(BTN_NEWS, BTN_LANGUAGE)
+    kb.row(BTN_NEWS, language_button(uid))
     kb.row(BTN_HELP)
     return kb
 
@@ -2316,6 +2344,11 @@ def derive_palette(dark, accent) -> dict:
 def make_custom_template(tid: int, spec: dict) -> dict:
     if spec.get("kind") == "pptx":
         return make_file_template(tid, spec)
+    if spec.get("kind") == "studio":
+        t = design_studio.studio_variant(spec["base"], spec["palette"])
+        t.update(id=tid, name=spec["name"], emoji=spec.get("emoji") or "🎨", custom=True,
+                 studio_base=spec["base"], studio_palette=spec["palette"], kind="studio")
+        return t
     dark, accent = tuple(spec["dark"]), tuple(spec["accent"])
     p = derive_palette(dark, accent)
     font = spec.get("font") if spec.get("font") in TPL_FONTS else "Calibri"
@@ -2740,7 +2773,9 @@ def _build_miniapp_qs() -> str:
                        to_hex(t["bg"]), t["font"]]) for t in TEMPLATES if t.get("kind") == "pptx"]
     styles = ["|".join([str(t["id"]), t["name"], t["emoji"], to_hex(t["dark"]), to_hex(t["accent"]),
                         t["header"], t["title"], t["cardstyle"], t["badge"], t["font"]])
-              for t in TEMPLATES if t.get("custom") and t.get("kind") != "pptx"]
+              for t in TEMPLATES if t.get("custom") and t.get("kind") not in ("pptx", "studio")]
+    studio = ["|".join([str(t["id"]),t["name"],t["emoji"],str(t["studio_base"]),str(t["studio_palette"])])
+              for t in TEMPLATES if t.get("kind") == "studio"]
 
     def fit(param, entries, cur):
         while entries:   # manzil juda uzun bo'lib ketmasligi uchun
@@ -2750,6 +2785,7 @@ def _build_miniapp_qs() -> str:
             entries.pop()
         return cur
 
+    qs = fit("d", studio, qs)
     qs = fit("f", files, qs)
     return fit("c", styles, qs)
 
@@ -3631,24 +3667,17 @@ def restore_delivery_action(uid, chat_id, did, action, mid=None, rated=False):
 
 
 # Pastki klaviatura uchun qisqa nomlar (to'liq nomlar LANGS da saqlanadi).
-LANG_BUTTONS = {
-    "auto": "🌐 Avtomatik",
-    "uz": "🇺🇿 Lotin", "uzc": "🇺🇿 Kirill", "uzn": "🇺🇿 Yangi alifbo",
-    "ru": "🇷🇺 Русский", "en": "🇬🇧 English", "tr": "🇹🇷 Türkçe",
-    "kk": "🇰🇿 Қазақша", "kaa": "Qaraqalpaqsha", "ar": "🇸🇦 العربية",
-    "zh": "🇨🇳 中文", "ja": "🇯🇵 日本語", "ko": "🇰🇷 한국어",
-    "fr": "🇫🇷 Français", "de": "🇩🇪 Deutsch", "es": "🇪🇸 Español",
-    "pt": "🇵🇹 Português", "hi": "🇮🇳 हिन्दी",
-}
+LANG_BUTTONS = {code: language_label(code) for code in language_menu.DEFAULTS}
 LANG_BUTTON_CODES = {label: code for code, label in LANG_BUTTONS.items()}
+LANG_BUTTON_CODES.update({"🌐 Avtomatik":"auto","🇺🇿 Lotin":"uz","🇺🇿 Kirill":"uzc","🇺🇿 Yangi alifbo":"uzn"})
 BTN_LANG_CUSTOM = "🌐 Boshqa til"
 BTN_LANG_BACK = "↩️ Asosiy menyu"
 
 
-def lang_keyboard(custom=False):
+def lang_keyboard(custom=False, uid=None):
     kb = telebot.types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
     if not custom:
-        entries = list(LANG_BUTTONS.values())
+        entries = [label for _, label in language_menu.choices(get_setting(f"languages:{uid}", ""), get_lang(uid))] if uid is not None else list(LANG_BUTTONS.values())
         kb.row(entries[0])
         for i in range(1, len(entries), 2):
             kb.row(*entries[i:i+2])
@@ -4365,7 +4394,7 @@ if bot:
         else:
             text = ("🌐 Taqdimot qaysi tilda tayyorlansin?\n"
                     "Mavzuni istalgan tilda yozishingiz mumkin.")
-        bot.send_message(chat_id, text, reply_markup=lang_keyboard(custom))
+        bot.send_message(chat_id, text, reply_markup=lang_keyboard(custom, uid))
 
     def finish_language_menu(uid, chat_id, code=None):
         d = get_draft(uid)
@@ -4731,8 +4760,11 @@ if bot:
         elif action == "lang":
             if is_banned(uid):
                 return ack(call)
-            ack(call)
-            open_language_menu(uid, chat_id)
+            if MINIAPP_URL:
+                ack(call, "Pastdagi 🌐 Til tugmasini bosing.")
+            else:
+                ack(call)
+                open_language_menu(uid, chat_id)
         elif action == "tpl":
             ack(call)
             d["step"] = None
@@ -5252,7 +5284,7 @@ if bot:
     def cmd_analytics(message):
         if not is_admin_msg(message):
             return
-        bot.send_message(message.chat.id, "📊 Statistika, analitika va foydalanuvchilar Mini App'da: pastdagi «📊 Statistika» tugmasini bosing.",
+        bot.send_message(message.chat.id, "📊 Statistika, analitika va foydalanuvchilar: pastdagi ko‘k «📊 Statistika» menyusini bosing. /stats — zaxira usul.",
                          reply_markup=main_menu_keyboard(message.from_user.id))
 
     @bot.message_handler(commands=["versiya", "version"])
@@ -5261,7 +5293,7 @@ if bot:
             return
         feats = [("🌐 Tillar", "LANGS" in globals()), ("🔄 Qayta yasash/✏️ Tahrir", "result_keyboard" in globals()),
                  ("📊 Panel", "dash_data" in globals()), ("🎨 Qo'shimcha shablonlar", len(TEMPLATES) > 15)]
-        bot.send_message(message.chat.id, f"🧩 Versiya: {BUILD_ID}\nShablonlar: {len(TEMPLATES)} ta\nTillar: {len(LANGS)} ta\n"
+        bot.send_message(message.chat.id, f"🧩 Versiya: {BUILD_ID}\nShablonlar: {len(TEMPLATES)} ta\nTillar: {len(language_menu.DEFAULTS)} ta + shaxsiy tillar\n"
                          + "\n".join(f"{'✅' if ok else '❌'} {n}" for n, ok in feats))
 
     @bot.message_handler(commands=["blocked", "bloklaganlar"])
@@ -5630,6 +5662,13 @@ if bot:
             obj = json.loads(raw) if len(raw) <= 6000 else None
         except Exception:
             obj = None
+        if isinstance(obj, dict) and "lang" in obj:
+            code = obj.get("lang")
+            if valid_language(code):
+                finish_language_menu(uid, message.chat.id, code)
+            else:
+                bot.send_message(message.chat.id, "❌ Til nomi noto'g'ri.", reply_markup=main_menu_keyboard(uid))
+            return
         if isinstance(obj, dict) and "a" in obj:   # admin Mini App'i: shablon qo'shish/o'chirish/import
             admin_webapp_action(message, obj)
             return
@@ -5684,7 +5723,7 @@ if bot:
             if step == "lang_pick" and text == BTN_LANG_CUSTOM:
                 open_language_menu(uid, chat_id, custom=True)
                 return
-            code = LANG_BUTTON_CODES.get(text)
+            code = dict((label, code) for code, label in language_menu.choices(get_setting(f"languages:{uid}", ""), get_lang(uid))).get(text, LANG_BUTTON_CODES.get(text))
             if code is None and step == "lang_custom":
                 code = parse_language_name(text)
             if code is not None:
@@ -5695,7 +5734,7 @@ if bot:
                              reply_markup=lang_keyboard(custom=True))
             else:
                 bot.reply_to(message, "Pastdagi tillardan birini tanlang yoki Asosiy menyuga qayting.",
-                             reply_markup=lang_keyboard())
+                             reply_markup=lang_keyboard(uid=uid))
             return
 
         ep = edit_pending.pop(uid, None)
@@ -6215,7 +6254,27 @@ def admin_webapp_action(message, obj: dict):
         sent = bot.send_message(chat_id, "🔄 Yangilandi. «📊 Statistika» tugmasini qayta bosing.", reply_markup=main_menu_keyboard(uid))
         set_setting(f"anmsg:{chat_id}", str(sent.message_id))
         return
-    if act == "add":
+    if act == "studio_add":
+        spec = obj.get("spec")
+        if not isinstance(spec, dict):
+            return
+        try:
+            design_studio.studio_variant(spec.get("base"), spec.get("palette"))
+            name = clean_tpl_text(str(spec.get("name") or ""), 20)
+            emoji = str(spec.get("emoji") or "🎨").strip()
+            if len(name) < 2 or any(t["name"].casefold() == name.casefold() for t in TEMPLATES):
+                raise ValueError("Yangi, kamida 2 harfli nom kiriting.")
+            if len(emoji) > 8 or re.search(r"[A-Za-z0-9|~&=#%<>]", emoji):
+                emoji = "🎨"
+            if custom_count() >= MAX_CUSTOM_TEMPLATES:
+                raise ValueError(f"Limit: {MAX_CUSTOM_TEMPLATES} ta.")
+            tid = add_custom_template({"kind":"studio","base":spec["base"],"palette":spec["palette"],
+                                       "name":name,"emoji":emoji})
+            bot.send_message(chat_id, f"✅ Studio shablon qo'shildi: {TEMPLATE_BY_ID[tid]['name']}",
+                             reply_markup=main_menu_keyboard(uid))
+        except ValueError as e:
+            bot.send_message(chat_id, "❌ "+str(e), reply_markup=main_menu_keyboard(uid))
+    elif act == "add":
         spec, err = validate_template_spec(obj.get("spec") or {})
         if err:
             bot.send_message(chat_id, f"❌ Shablon qo'shilmadi: {err}", reply_markup=main_menu_keyboard(uid))
@@ -6298,6 +6357,14 @@ def run_bot():
         telebot.types.BotCommand("help", "Admin buyruqlari"),
     ]
     for admin_id in ADMIN_IDS:
+        try:
+            if MINIAPP_URL and API_URL and API_PORT:
+                bot.set_chat_menu_button(chat_id=admin_id, menu_button=telebot.types.MenuButtonWebApp(
+                    text="📊 Statistika", web_app=telebot.types.WebAppInfo(url=analytics_webapp_url())))
+            else:
+                bot.set_chat_menu_button(chat_id=admin_id, menu_button=telebot.types.MenuButtonCommands())
+        except Exception as e:
+            print("Statistika menyu tugmasi:", safe_err(e, 100))
         try:
             bot.set_my_commands(admin_cmds, scope=telebot.types.BotCommandScopeChat(admin_id))
         except Exception as e:

@@ -54,3 +54,4 @@ async function instance(initData,api,state){
  assert.match(r.get("foot").textContent,/ruxsat etilmagan/);
  console.log("PASS: dashboard JS, missing auth, 403, retry, live totals, details, search, untrusted API rejected");
 })().catch(e=>{console.error(e);process.exit(1)});
+require("./test_usability_js.cjs");

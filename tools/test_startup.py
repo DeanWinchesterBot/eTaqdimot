@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory() as tmp:
         MINIAPP_URL='',API_URL='',USE_IMAGES='0',RESEARCH='0',USE_WIKI='0')
     import start
     import app
-    assert len(app.LANGS)==18 and len(app.TEMPLATES)>=15
+    assert len(app.language_menu.DEFAULTS)==13 and len(app.TEMPLATES)>=15
     assert app.bot is not None and callable(app.run_bot)
     names=[item['function'].__name__ for item in app.bot.message_handlers]
     assert 'handle_complaint_text' in names and 'handle_text' in names

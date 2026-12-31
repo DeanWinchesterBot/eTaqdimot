@@ -17,7 +17,8 @@ for request, expected in [
     ("Marketing 999999 slides", ("Marketing", 25)),
 ]:
     assert parse_request(request) == expected, request
-assert len(LANGS) == 18
+from etaqdimot import language_menu
+assert len(language_menu.DEFAULTS) == 13 and set(language_menu.DEFAULTS) <= set(LANGS)
 assert valid_language("custom:ქართული") and not valid_language("custom:123")
 assert uz_to_cyrillic("O‘zbekiston, shahar va g‘oya") == "Ўзбекистон, шаҳар ва ғоя"
 assert uz_to_new_alphabet("O‘zbekiston, shahar va g‘oya") == "Özbekiston, şahar va ğoya"
@@ -32,3 +33,14 @@ with sqlite3.connect(":memory:") as db:
 assert miniapp.verify_init_data("", "test-token", {17}) is None
 assert miniapp.valid_api_url("https://example.test")
 print("PASS: independent imports, multilingual parsing, transliteration, schema preservation, URL validation")
+# Verify both browser previews match the renderer's actual scene plans.
+from etaqdimot.design_studio import catalog, studio_variant, preview_plan
+import json
+js=(Path(__file__).resolve().parents[1]/"docs"/"studio_variants.js").read_text()
+variants=json.loads(js.split("window.STUDIO_VARIANTS = ")[1].rstrip().rstrip(";"))
+for t in catalog():
+    for palette in (1,2):
+        v=studio_variant(t["id"],palette)
+        for kind in ("title","content"):
+            assert variants[f"{t['id']}:{palette}"]["preview"][kind]==json.loads(json.dumps(preview_plan(v,kind)))
+print("PASS: Studio variants match 80 preview layouts")

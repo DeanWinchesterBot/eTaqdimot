@@ -6,7 +6,8 @@
 <title>eTaqdimot: shablonlar</title>
 <meta name="description" content="eTaqdimot Telegram boti uchun slayd shablonlarini ko'rish, tanlash va boshqarish oynasi (Telegram Mini App).">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="designs.js?v=studio2"></script>
+<script src="designs.js?v=studio3"></script>
+<script src="studio_variants.js?v=studio3"></script>
 <script src="files.js"></script>
 <style>
   :root {
@@ -81,6 +82,22 @@
     font-size: 16px; padding: 14px; font-family: inherit; z-index: 9; }
 
   /* admin */
+  #adminView .pv {position:relative;top:auto;z-index:0}
+  .admin-heading {font-size:23px;margin:16px 0 4px;color:var(--fg)}
+  .admin-count {color:var(--hint);font-size:13px;margin:0 0 10px}
+  .admin-search {margin:8px 0}
+  #delList .item canvas {width:86px;max-width:24%;border-radius:6px;flex:none}
+  .item .item-label {display:flex;flex-direction:column;gap:3px;flex:1;min-width:0}
+  .item-label span {white-space:normal;text-overflow:clip}
+  .item .view {border:0;border-radius:9px;background:var(--bg);color:var(--fg);padding:9px}
+  .admtabs {flex-wrap:wrap}
+  .admtabs button {min-width:44%}
+  .ov-label {color:var(--hint);font-size:12px;margin:10px 0 6px}
+  #sPreview {width:100%;display:block;border-radius:10px;border:1px solid var(--line)}
+  #sPreviewWrap {margin:14px 0}
+  #sTabs {margin:8px 0}
+  #selectedCount {font-size:13px;color:var(--hint);margin:8px 0}
+
   .admtabs { display: flex; gap: 6px; margin: 12px 0 4px; }
   .admtabs button { flex: 1; border: 0; background: var(--sec); color: var(--hint); font-size: 13px; padding: 10px 4px;
     border-radius: 10px; font-family: inherit; }
@@ -135,13 +152,24 @@
 </div>
 
 <div id="adminView" hidden>
+  <h1 class="admin-heading">Shablonlarni boshqarish</h1>
+  <p class="admin-count" id="admCount"></p>
   <div class="admtabs" id="admTabs">
-    <button data-adm="add" class="on">➕ Qo'shish</button>
-    <button data-adm="net">🌐 Internetdan</button>
-    <button data-adm="del">🗑 O'chirish</button>
+    <button data-adm="del" class="on">📚 Katalog</button>
+    <button data-adm="studio">🎨 Studio yaratish</button>
+    <button data-adm="net">🌐 Import</button>
+    <button data-adm="add">⚙️ Klassik</button>
   </div>
+  <section id="admStudio" class="form" hidden>
+    <label for="sBase">Dizayn kompozitsiyasi</label><select id="sBase"></select>
+    <label for="sPalette">Rang palitrasi</label><select id="sPalette"><option value="0">Asl palitra</option><option value="1">Firuza</option><option value="2">Issiq premium</option></select>
+    <div id="sPreviewWrap"><canvas id="sPreview"></canvas><div class="tabs" id="sTabs"><button data-tab="content" class="on">Slayd</button><button data-tab="title">Titul</button></div></div>
+    <label for="sName">Yangi nom</label><input id="sName" type="text" maxlength="20" placeholder="Masalan: Business Plus">
+    <label for="sEmoji">Emoji</label><input id="sEmoji" type="text" maxlength="8" value="🎨">
+    <p class="note">Kompozitsiya va palitra haqiqiy PPTX dizaynida ham ishlatiladi.</p><div class="err" id="sErr"></div>
+  </section>
 
-  <section id="admAdd" class="form">
+  <section id="admAdd" class="form" hidden>
     <div class="pv">
       <div class="pv-frame"><canvas id="apv"></canvas></div>
       <div class="pv-row">
@@ -192,7 +220,10 @@
   </section>
 
   <section id="admDel" class="form" hidden>
-    <p class="note">O'chiriladigan shablonlarni belgilang. O'rnatilgan shablonlar ham o'chadi, keyin «Standartlarni qaytarish» bilan tiklash mumkin.</p>
+    <input class="admin-search" type="text" id="delSearch" placeholder="Nomi yoki toifasi bo‘yicha qidirish">
+    <div class="tabs" id="delFilter"><button data-filter="all" class="on">Hammasi</button><button data-filter="builtin">Standart</button><button data-filter="custom">Qo‘shilgan</button></div>
+    <p class="note">Standart shablonni yashirish va qaytarish mumkin. Qo‘shilgan shablonni o‘chirish doimiy.</p>
+    <div id="selectedCount"></div>
     <div id="delList"></div>
     <button class="ghost" id="btnRestore" type="button" hidden>♻️ Standart shablonlarni qaytarish</button>
   </section>
@@ -226,6 +257,17 @@ function parseCustom(str) {
              cardstyle: f[7], badge: f[8], font: f[9] };
   }).filter(t => t && isFinite(t.id));
 }
+function studioVariant(base, palette) {
+  return palette === 0 ? BUILTIN.find(t => t.id === base) : (window.STUDIO_VARIANTS || {})[base+":"+palette];
+}
+function parseStudio(str) {
+  return (str||"").split("~").map(e=>{
+    const f=e.split("|");
+    if(f.length!==5)return null;
+    const base=studioVariant(Number(f[3]),Number(f[4]));
+    return base ? Object.assign({},base,{id:Number(f[0]),name:f[1],emoji:f[2],custom:true}) : null;
+  }).filter(t=>t&&Number.isInteger(t.id)&&t.id>=101);
+}
 // Fayl shablonlari (.pptx/.potx): ko'rinish taxminiy, shablon ranglari bo'yicha chiziladi
 function parseFiles(str) {
   if (!str) return [];
@@ -255,7 +297,7 @@ function drawSlide(canvas, t, kind) {
   const w = canvas.clientWidth;
   if (!w) return;
   const h = Math.round(w * 7.5 / 13.333);
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = Math.round(w * dpr);
   canvas.height = Math.round(h * dpr);
   canvas.style.height = h + "px";
@@ -394,11 +436,11 @@ function drawPhoto(canvas, t, kind) {
   const w = canvas.clientWidth;
   if (!w) return;
   const h = Math.round(w * 7.5 / 13.333);
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
   canvas.style.height = h + "px";
   canvas.__t = t; canvas.__k = kind;
-  const page = (canvas.id === "pv" && kind === "content" && t.img2) ? 2 : 1;
+  const page = (kind === "content" && t.img2) ? 2 : 1;
   const im = pvImage(t, page);
   if (im.bad) { if (page === 2) { t.img2 = false; } return drawBase(canvas, t, kind); }
   const ctx = canvas.getContext("2d");
@@ -409,7 +451,8 @@ function drawPhoto(canvas, t, kind) {
     const iw = im.naturalWidth * s, ih = im.naturalHeight * s;
     ctx.drawImage(im, (w - iw) / 2, (h - ih) / 2, iw, ih);
   } else {
-    im.waiters.push(() => { if (canvas.__t === t && canvas.__k === kind) drawSlide(canvas, t, kind); });
+    drawBase(canvas,t,kind);
+    im.waiters.push(() => { if (canvas.isConnected && canvas.__t === t && canvas.__k === kind) drawSlide(canvas, t, kind); });
   }
 }
 drawSlide = function (canvas, t, kind) {
@@ -424,7 +467,7 @@ drawSlide = function (canvas, t, kind) {
   const params = new URLSearchParams(location.search);
   const hidden = (params.get("x") || "").split(",").filter(Boolean).map(Number);
   const fileDesigns = (window.FILE_DESIGNS || []).map(t => Object.assign({ file: true }, t));
-  const all = BUILTIN.concat(fileDesigns, parseFiles(params.get("f")), parseCustom(params.get("c")));
+  const all = BUILTIN.concat(fileDesigns, parseStudio(params.get("d")), parseFiles(params.get("f")), parseCustom(params.get("c")));
   const seen = {};
   let TEMPLATES = all.filter(t => {
     if (hidden.indexOf(t.id) !== -1 || seen[t.id]) return false;
@@ -458,6 +501,35 @@ drawSlide = function (canvas, t, kind) {
     else if (confirm(msg)) yes();
   }
   function haptic() { try { if (tg && tg.HapticFeedback) tg.HapticFeedback.selectionChanged(); } catch (e) {} }
+
+  // Make it visible BEFORE measuring clientWidth; otherwise mobile canvas is blank.
+  let overlayTemplate=null;
+  function drawOverlay() {
+    if(!overlayTemplate || $("ov").hidden)return;
+    $("ovBody").querySelectorAll("canvas").forEach(c=>drawSlide(c,overlayTemplate,c.dataset.kind));
+  }
+  function openOverlay(t) {
+    overlayTemplate=t;
+    $("ovName").textContent=t.emoji+" "+t.name;
+    $("ovBody").replaceChildren();
+    $("ov").hidden=false;
+    $("ov").scrollTop=0;
+    document.body.style.overflow="hidden";
+    ["title","content"].forEach(kd=>{
+      const label=document.createElement("div");label.className="ov-label";label.textContent=kd==="title"?"Titul":"Ichki slayd";
+      const c=document.createElement("canvas");c.dataset.kind=kd;c.style.aspectRatio="16/9";
+      $("ovBody").append(label,c);
+    });
+    requestAnimationFrame(drawOverlay);
+  }
+  function closeOverlay(){
+    $("ov").hidden=true; document.body.style.overflow=""; overlayTemplate=null;
+    $("ovBody").replaceChildren();
+  }
+  $("ovX").addEventListener("click",closeOverlay);
+  $("ov").addEventListener("click",e=>{if(e.target===$("ov"))closeOverlay()});
+  window.addEventListener("resize",()=>requestAnimationFrame(drawOverlay));
+  if(tg&&tg.onEvent)tg.onEvent("viewportChanged",()=>requestAnimationFrame(drawOverlay));
 
   /* ======================= oddiy foydalanuvchi: shablon tanlash ======================= */
   function initPicker() {
@@ -502,34 +574,6 @@ drawSlide = function (canvas, t, kind) {
       renderPreview(); markSelected(); updateButton(); haptic();
     }
 
-    // 👁: shablonni katta ko'rsatish
-    function openOverlay(t) {
-      $("ovName").textContent = t.emoji + " " + t.name;
-      const body = $("ovBody");
-      body.innerHTML = "";
-      if (t.img) {
-        [1, 2].forEach(p => {
-          if (p === 2 && !t.img2) return;
-          const im = document.createElement("img");
-          im.src = "previews/" + t.id + (p === 2 ? "_2" : "") + ".jpg";
-          im.alt = t.name;
-          body.appendChild(im);
-        });
-      } else {
-        ["title", "content"].forEach(kd => {
-          const c = document.createElement("canvas");
-          body.appendChild(c);
-          drawBase(c, t, kd);
-        });
-      }
-      $("ov").hidden = false;
-      $("ov").scrollTop = 0;
-      document.body.style.overflow = "hidden";
-    }
-    function closeOverlay() { $("ov").hidden = true; document.body.style.overflow = ""; }
-    $("ovX").addEventListener("click", closeOverlay);
-    $("ov").addEventListener("click", e => { if (e.target === $("ov")) closeOverlay(); });
-
     function buildGrid() {
       const rand = document.createElement("button");
       rand.type = "button"; rand.className = "card rand"; rand.dataset.id = "0";
@@ -539,7 +583,7 @@ drawSlide = function (canvas, t, kind) {
       grid.appendChild(rand);
       TEMPLATES.forEach(t => {
         const el = document.createElement("button");
-        el.type = "button"; el.className = "card"; el.dataset.id = String(t.id); el.dataset.cat = t.cat || "";
+        el.type = "button"; el.className = "card"; el.dataset.id = String(t.id); el.dataset.cat = t.category || t.cat || "";
         const cv = document.createElement("canvas");
         const lbl = document.createElement("span");
         lbl.className = "lbl"; lbl.textContent = labelOf(t);
@@ -557,7 +601,7 @@ drawSlide = function (canvas, t, kind) {
     // kategoriya tugmalari (fayl nomidagi «Kategoriya - Nom» dan)
     function buildCats() {
       const cats = [];
-      TEMPLATES.forEach(t => { if (t.cat && cats.indexOf(t.cat) === -1) cats.push(t.cat); });
+      TEMPLATES.forEach(t => { const cat=t.category || t.cat; if (cat && cats.indexOf(cat) === -1) cats.push(cat); });
       const box = $("cats");
       if (!cats.length) return;
       box.hidden = false;
@@ -629,7 +673,13 @@ drawSlide = function (canvas, t, kind) {
     chips($("darkChips"), DARK, $("fDark"));
     chips($("accChips"), ACC, $("fAccent"));
 
-    let adm = "add", aTab = "content";
+    let adm = "del", aTab = "content", studioTab="content", filter="all";
+    $("admCount").textContent=TEMPLATES.length+" ta faol shablon · "+TEMPLATES.filter(t=>t.custom||t.id>=101).length+" ta qo‘shilgan";
+    BUILTIN.forEach(t=>{const o=document.createElement("option");o.value=t.id;o.textContent=t.emoji+" "+t.name+" · "+(t.category||"");$("sBase").append(o)});
+    function drawStudio(){
+      const t=studioVariant(Number($("sBase").value),Number($("sPalette").value));
+      if(t)drawSlide($("sPreview"),t,studioTab);
+    }
     const cleanName = s => s.replace(/[|~&=#%<>]/g, " ").replace(/\s+/g, " ").trim();
     function form() {
       return { name: cleanName($("fName").value), emoji: $("fEmoji").value.trim() || "🎨",
@@ -659,28 +709,43 @@ drawSlide = function (canvas, t, kind) {
       updateAdmin();
     }
 
-    // o'chirish ro'yxati
-    function buildDelList() {
-      const box = $("delList");
-      box.innerHTML = "";
-      TEMPLATES.forEach(t => {
-        const lab = document.createElement("label");
-        lab.className = "item";
-        const cb = document.createElement("input");
-        cb.type = "checkbox"; cb.dataset.id = String(t.id);
-        cb.addEventListener("change", () => { haptic(); updateAdmin(); });
-        const sp = document.createElement("span"); sp.textContent = t.emoji + " " + posOf(t.id) + ". " + t.name;
-        const em = document.createElement("em");
-        em.textContent = t.file ? "fayl" : (t.id >= 101 ? "sizniki" : "o'rnatilgan");
-        lab.appendChild(cb); lab.appendChild(sp); lab.appendChild(em);
-        box.appendChild(lab);
+    function filterCatalog() {
+      const query=$("delSearch").value.trim().toLowerCase();
+      $("delList").querySelectorAll(".item").forEach(el=>{
+        el.hidden=(filter!=="all"&&el.dataset.type!==filter)||!el.dataset.search.includes(query);
+        if(!el.hidden){const t=TEMPLATES.find(x=>x.id===Number(el.dataset.id));drawSlide(el.querySelector("canvas"),t,"content")}
       });
-      $("btnRestore").hidden = hidden.length === 0;
     }
+    function buildDelList() {
+      const box=$("delList");box.replaceChildren();
+      TEMPLATES.forEach(t=>{
+        const row=document.createElement("div");row.className="item";row.dataset.id=t.id;
+        row.dataset.type=(t.custom||t.id>=101)?"custom":"builtin";
+        row.dataset.search=(t.name+" "+(t.category||t.cat||"")).toLowerCase();
+        const cb=document.createElement("input");cb.type="checkbox";cb.dataset.id=t.id;cb.setAttribute("aria-label",t.name+" tanlash");
+        cb.onchange=()=>{haptic();updateAdmin()};
+        const cv=document.createElement("canvas");
+        const lab=document.createElement("div");lab.className="item-label";
+        const name=document.createElement("span");name.textContent=t.emoji+" "+t.name;
+        const meta=document.createElement("em");meta.textContent=t.file?"Fayl":(t.category||"Klassik")+" · "+(row.dataset.type==="custom"?"Qo‘shilgan":"Standart");
+        lab.append(name,meta);
+        const view=document.createElement("button");view.type="button";view.className="view";view.textContent="👁";view.setAttribute("aria-label",t.name+" ko‘rish");view.onclick=()=>openOverlay(t);
+        row.append(cb,cv,lab,view);box.append(row);
+      });
+      $("btnRestore").hidden=hidden.length===0;
+      filterCatalog();
+    }
+    $("delSearch").oninput=filterCatalog;
+    $("delFilter").onclick=e=>{const b=e.target.closest("button[data-filter]");if(!b)return;filter=b.dataset.filter;$("delFilter").querySelectorAll("button").forEach(x=>x.classList.toggle("on",x===b));filterCatalog()};
     const checkedIds = () => Array.from(document.querySelectorAll("#delList input:checked")).map(x => parseInt(x.dataset.id, 10));
 
     function updateAdmin() {
-      if (adm === "add") {
+      if (adm === "studio") {
+        const name=cleanName($("sName").value);
+        const err=name.length<2?"Kamida 2 harfli nom kiriting":TEMPLATES.some(t=>t.name.toLowerCase()===name.toLowerCase())?"Nom band":"";
+        $("sErr").textContent=$("sName").value?err:"";
+        bindMain(err?"":"💾 Studio shablonni saqlash",()=>{if(err)return;send({a:"studio_add",spec:{base:Number($("sBase").value),palette:Number($("sPalette").value),name,emoji:$("sEmoji").value.trim()||"🎨"}})});
+      } else if (adm === "add") {
         const err = validateAdd();
         $("aErr").textContent = $("fName").value ? err : "";
         bindMain(err ? "" : "💾 Shablonni saqlash", () => {
@@ -698,6 +763,7 @@ drawSlide = function (canvas, t, kind) {
         });
       } else {
         const ids = checkedIds();
+        $("selectedCount").textContent=ids.length?ids.length+" ta tanlangan":"";
         bindMain(ids.length ? "🗑 Tanlanganlarni o'chirish (" + ids.length + ")" : "", () => {
           const sel = checkedIds();
           if (!sel.length) return;
@@ -708,8 +774,8 @@ drawSlide = function (canvas, t, kind) {
     function showTab(name) {
       adm = name;
       document.querySelectorAll("#admTabs button").forEach(b => b.classList.toggle("on", b.dataset.adm === name));
-      $("admAdd").hidden = name !== "add"; $("admNet").hidden = name !== "net"; $("admDel").hidden = name !== "del";
-      if (name === "add") onForm(); else updateAdmin();
+      $("admAdd").hidden = name !== "add"; $("admNet").hidden = name !== "net"; $("admDel").hidden = name !== "del"; $("admStudio").hidden=name!=="studio";
+      if(name==="add")onForm();else {if(name==="studio")drawStudio();if(name==="del")filterCatalog();updateAdmin()}
     }
 
     $("admTabs").addEventListener("click", e => { const b = e.target.closest("button[data-adm]"); if (b) showTab(b.dataset.adm); });
@@ -730,10 +796,12 @@ drawSlide = function (canvas, t, kind) {
       if (tg && tg.openLink) tg.openLink(a.href); else window.open(a.href, "_blank");
     }));
 
+    ["sBase","sPalette","sName","sEmoji"].forEach(id=>$(id).addEventListener("input",()=>{drawStudio();updateAdmin()}));
+    $("sTabs").onclick=e=>{const b=e.target.closest("button[data-tab]");if(!b)return;studioTab=b.dataset.tab;$("sTabs").querySelectorAll("button").forEach(x=>x.classList.toggle("on",x===b));drawStudio()};
     buildDelList();
-    showTab("add");
+    showTab("del");
     let timer = null;
-    const redraw = () => { clearTimeout(timer); timer = setTimeout(() => { if (adm === "add") onForm(); }, 120); };
+    const redraw = () => { clearTimeout(timer); timer = setTimeout(() => { if (adm === "add") onForm();else if(adm==="studio")drawStudio();else if(adm==="del")filterCatalog(); }, 120); };
     window.addEventListener("resize", redraw);
     if (tg && tg.onEvent) tg.onEvent("viewportChanged", redraw);
   }

@@ -3,6 +3,8 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from etaqdimot.text import LANGS, valid_language, language_label
+from etaqdimot import language_menu, database
+import sqlite3
 from types import SimpleNamespace
 src=ast.parse((Path(__file__).resolve().parents[1] / 'app.py').read_text())
 nodes={}
@@ -24,17 +26,23 @@ class Bot:
     def send_message(self,chat,text,**kwargs): self.sent.append((chat,text,kwargs.get('reply_markup')))
     def reply_to(self,m,text,**kwargs): return self.send_message(m.chat.id,text,**kwargs)
 bot=Bot()
-settings={}
+db=sqlite3.connect(':memory:')
+database.ensure_schema(db)
+def get_setting(key,default=''):
+    row=db.execute('SELECT value FROM settings WHERE key=?',(key,)).fetchone()
+    return row[0] if row else default
+def set_setting(key,value):
+    db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',(key,value));db.commit()
 refreshed=[]
 ns=dict(LANGS=LANGS,valid_language=valid_language,language_label=language_label,bot=bot,telebot=SimpleNamespace(types=SimpleNamespace(ReplyKeyboardMarkup=KB)),
     time=time,threading=threading,DRAFT_TTL_MIN=20,
-    get_setting=lambda key,default:settings.get(key,default),set_setting=lambda key,value:settings.__setitem__(key,value),
+    get_setting=get_setting,set_setting=set_setting,language_menu=language_menu,_db=db,db_lock=threading.Lock(),API_URL='',API_PORT=0,
     refresh_panel=lambda uid:refreshed.append(uid), is_private=lambda m:True, guard=lambda m:True,
     register_user=lambda *a:None,is_banned=lambda uid:False,cb_flood_ok=lambda uid:True,ack=lambda *a:None,
     pending_actions={}, edit_pending={}, cancel_feedback=lambda *a:None, ADMIN_IDS={99}, MINIAPP_URL="", flood_ok=lambda uid:False,
     templates_button=lambda uid:"🎨 Shablonlar")
 names=['get_lang','set_lang','LANG_BUTTONS','LANG_BUTTON_CODES','BTN_LANG_CUSTOM','BTN_LANG_BACK','lang_keyboard',
-'user_drafts','draft_lock','DRAFT_TTL','set_draft','get_draft','clear_draft','cancel_wait','open_language_menu','finish_language_menu','parse_language_name','btn_language','handle_text','cb_lang','cmd_cancel','main_menu_keyboard']
+'user_drafts','draft_lock','DRAFT_TTL','set_draft','get_draft','clear_draft','cancel_wait','open_language_menu','finish_language_menu','parse_language_name','btn_language','handle_text','cb_lang','cmd_cancel','main_menu_keyboard','language_button']
 names.extend(k for k in nodes if k.startswith('BTN_') and k not in names)
 exec(compile(ast.Module(body=[nodes[n] for n in names],type_ignores=[]),'<isolated app>','exec'),ns)
 def msg(text,uid=1): return SimpleNamespace(text=text,from_user=SimpleNamespace(id=uid,username='tester'),chat=SimpleNamespace(id=uid),message_id=42)
@@ -42,14 +50,15 @@ def open_menu(uid=1):
     ns['btn_language'](msg(ns['BTN_LANGUAGE'],uid))
     kb=bot.sent[-1][2]
     assert isinstance(kb,KB)
-    assert len([x for row in kb.rows for x in row])==20
+    assert len([x for row in kb.rows for x in row])==len(language_menu.choices(get_setting(f'languages:{uid}'),ns['get_lang'](uid)))+2
     assert ns['get_draft'](uid)['step']=='lang_pick'
 def main_return(uid=1):
     rows=bot.sent[-1][2].rows
     assert any(ns['BTN_LANGUAGE'] in row for row in rows)
     assert (ns['BTN_A_STATS'] in rows[0]) if uid==99 else (ns['BTN_CREATE'] in rows[0])
-assert set(ns['LANGS'])==set(ns['LANG_BUTTONS'])
-assert len(ns['LANG_BUTTON_CODES'])==18
+assert set(language_menu.DEFAULTS)==set(ns['LANG_BUTTONS'])
+assert len(ns['LANG_BUTTONS'])==13
+assert 'ja' not in ns['LANG_BUTTONS']
 for code,label in ns['LANG_BUTTONS'].items():
     open_menu()
     ns['handle_text'](msg(label))
@@ -67,6 +76,8 @@ ns['handle_text'](msg('123'))
 assert ns['get_draft'](1)['step']=='lang_custom'
 ns['handle_text'](msg('Italian'))
 assert ns['get_lang'](1)=='custom:Italian'
+assert 'custom:Italian' in language_menu.saved_codes(get_setting('languages:1'))
+assert not language_menu.saved_codes(get_setting('languages:99'))
 main_return()
 open_menu()
 ns['handle_text'](msg(ns['BTN_LANG_BACK']))
@@ -93,4 +104,4 @@ main_return()
 ns['cb_lang'](SimpleNamespace(data='lang:en',from_user=SimpleNamespace(id=1),message=msg('')))
 assert ns['get_lang'](1)=='en'
 main_return()
-print('PASS: 18 options, admin/user menus, custom validation, back, draft preservation, /til, /cancel and old callbacks')
+print('PASS: 13 regional options, admin/user menus, custom validation, back, draft preservation, /til, /cancel and old callbacks')

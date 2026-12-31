@@ -37,7 +37,7 @@ ns = dict(miniapp=miniapp,urllib=urllib, hashlib=hashlib, hmac=hmac, json=json, 
           MINIAPP_URL="https://deanwinchesterbot.github.io/eTaqdimot/",
           MINIAPP_VERSION="test", dash_data=dash, _b36=str,
           miniapp_url=lambda *_a, **_kw: "https://example.test",
-          safe_err=lambda e, *_: str(e), templates_button=lambda _: "Templates",
+          safe_err=lambda e, *_: str(e), templates_button=lambda _: "Templates", language_button=lambda _: "Til",
           users_query=lambda page,size,q,blocked: {"total":1,"items":[{"id":22,"u":q,"blocked":blocked}]},
           detail_query=lambda kind,page,size: {"total":1,"items":[{"a":kind}]},
           telebot=N(types=N(ReplyKeyboardMarkup=KB, InlineKeyboardMarkup=KB,
@@ -47,6 +47,9 @@ names += [k for k in nodes if k.startswith("BTN_")]
 exec(compile(ast.Module(body=[nodes[k] for k in names], type_ignores=[]), "<miniapp>", "exec"), ns)
 kb = ns["main_menu_keyboard"](17)
 assert kb.rows[0] == (ns["BTN_A_STATS"], ns["BTN_A_USERS"])
+ns["API_PORT"]=8080
+assert ns["main_menu_keyboard"](17).rows[0]==(ns["BTN_A_USERS"],)
+ns["API_PORT"]=0
 inline = ns["stats_keyboard"]().rows
 assert inline[0][0].text == "📊 Batafsil statistika"
 url = inline[0][0].web_app.url

@@ -290,3 +290,21 @@ def draw_preview(t, kind, width, font_for):
             txt,c,head=p
             paint(x,y,w,h,txt,c,18)
     return im
+
+def studio_variant(base_id, palette=0):
+    """A curated layout with a matching palette; both preview and PPTX use this."""
+    if type(base_id) is not int or type(palette) is not int or palette not in (0,1,2):
+        raise ValueError("Noto'g'ri dizayn")
+    t=next((x for x in catalog() if x["id"]==base_id),None)
+    if t is None:
+        raise ValueError("Dizayn topilmadi")
+    if palette:
+        night=sum(t["bg"])<300
+        palettes=(
+            ("E8F1F1","67D5CE","182E36") if night else ("244A48","358E85","F1F8F6"),
+            ("F5EBDD","F2B46E","30243A") if night else ("493350","B57B45","FBF4EB"),
+        )
+        d,a,b=map(rgb,palettes[palette-1])
+        card=mix(b,WHITE,.09) if night else WHITE
+        t.update(dark=d,accent=a,bg=b,text=d,border=mix(b,d,.25),card=card,head=d,hl=card)
+    return t
