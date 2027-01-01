@@ -18,7 +18,7 @@ from pptx.util import Inches, Pt
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE, PP_PLACEHOLDER
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
-from . import design_studio, images as image_quality, resources, security
+from . import design_studio, images as image_quality, resources, security, pptx_compat
 from .text import _AUTHOR_LABEL
 
 _SECRET_ENVS = ("BOT_TOKEN", "GEMINI_API_KEY", "PEXELS_API_KEY", "PIXABAY_API_KEY",
@@ -622,7 +622,7 @@ def build_pptx_file(slides_data: list, output_file: str, t: dict, author: str = 
         size = _fit_paras(paras, max(1.0, _in(body_ph.width) * 0.85), max(0.5, _in(body_ph.height) * 0.9), ff)
         _write_paras(body_ph, paras, size)
         drop_empty(slide)
-    prs.save(output_file)
+    pptx_compat.save(prs,output_file)
     return t["name"]
 
 
@@ -651,7 +651,7 @@ class Renderer:
     def _build_unlocked(self, slides_data: list, output_file: str, template: int = 0, author: str = "", extra: str = "", lang: str = "uz", progress=None, render_meta=None, fixed=False) -> str:
         _ctx.lang = lang
         prs = Presentation()
-        prs.slide_width = Inches(13.333)
+        prs.slide_width = 12192000  # exact 16:9 at 7.5 inches tall
         prs.slide_height = Inches(7.5)
         t = self.by_id.get(int(template or 0))
         if fixed and not t:
@@ -745,7 +745,7 @@ class Renderer:
                     build_title_slide(prs, t, item, author=author, extra=extra)
                 else:
                     build_content_slide(prs, t, item, idx + 1, layouts[idx], image_paths.get(idx))
-            prs.save(output_file)
+            pptx_compat.save(prs,output_file)
         finally:
             for task in tasks:   # yuklab olingan yoki yarim yozilgan barcha rasm fayllarini tozalaymiz
                 for filename in (task[3],task[3]+".json"):
