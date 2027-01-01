@@ -18,7 +18,7 @@ from pptx.util import Inches, Pt
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE, PP_PLACEHOLDER
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
-from . import design_studio, images as image_quality, resources, security, pptx_compat
+from . import design_studio, images as image_quality, resources, security, pptx_compat, research
 from .text import _AUTHOR_LABEL
 
 _SECRET_ENVS = ("BOT_TOKEN", "GEMINI_API_KEY", "PEXELS_API_KEY", "PIXABAY_API_KEY",
@@ -622,8 +622,18 @@ def build_pptx_file(slides_data: list, output_file: str, t: dict, author: str = 
         size = _fit_paras(paras, max(1.0, _in(body_ph.width) * 0.85), max(0.5, _in(body_ph.height) * 0.9), ff)
         _write_paras(body_ph, paras, size)
         drop_empty(slide)
+    append_research_notes(prs,slides_data)
     pptx_compat.save(prs,output_file)
     return t["name"]
+
+
+def append_research_notes(prs, items):
+    for slide,item in zip(prs.slides,items):
+        source=research.source_notes(item)
+        if source:
+            notes=slide.notes_slide.notes_text_frame
+            if notes is not None:
+                notes.text=(notes.text.strip()+"\n\n"+source).strip()
 
 
 class Renderer:
@@ -673,6 +683,7 @@ class Renderer:
         _ctx.font = t.get("font", FONT)
         _ctx.ff = t.get("ff", 1.0)
         last = len(slides_data) - 1
+        research_only = slides_data[0].get("source") == "Research Engine"
         cycle = ["list", "split", "grid"]
         layouts = {}
         for idx in range(1, len(slides_data)):
@@ -685,9 +696,14 @@ class Renderer:
             for idx, item in enumerate(slides_data):
                 if not 0 < idx < last:
                     continue
-                query, entity = image_quality.request_for(item, (render_meta or {}).get("topic", slides_data[0]["title"]), idx)
+                if research_only:
+                    name=item.get("research_image","")
+                    if not name: continue
+                    query,entity="commons-file:"+name,""
+                else:
+                    query, entity = image_quality.request_for(item, (render_meta or {}).get("topic", slides_data[0]["title"]), idx)
                 fits = studio_photo_fits(t, item, idx+1) if t.get("studio") else content_image_fits(item)
-                if (image_quality.usable_query(query, entity) or self.generate_image is not None) and fits:
+                if (research_only or image_quality.usable_query(query, entity) or self.generate_image is not None) and fits:
                     candidates.append((idx, entity, query, f"img_{idx}_{stamp}.jpg"))
             tasks = image_quality.spaced_tasks(candidates, last, self.max_images)
             for idx, _, _, _ in tasks:
@@ -697,7 +713,7 @@ class Renderer:
             print(f"Rasm qidiruv: {len(tasks)} ta mos slayd / {max(0,last-1)} ta; USE_IMAGES={self.use_images}, Pixabay={bool(self.pixabay_key)}, Pexels={bool(self.pexels_key)}")
             if tasks:
                 seen_images = set()
-                photo_deadline = time.monotonic() + (28 if self.generate_image else 40)
+                photo_deadline = time.monotonic() + (28 if self.generate_image and not research_only else 40)
                 claimed, claim_lock = set(), threading.Lock()
                 # Search the beginning, end and largest gaps first, so a short
                 # network deadline cannot concentrate successful photos up front.
@@ -706,7 +722,7 @@ class Renderer:
                     task = image_quality.next_unfilled_task(tasks, {}, scheduled)
                     search_order.append(task)
                     scheduled.add(task[0])
-                with ThreadPoolExecutor(max_workers=2) as ex:
+                with ThreadPoolExecutor(max_workers=1 if research_only else 2) as ex:
                     for done, (idx, path) in enumerate(ex.map(lambda task: self.download_image(task, photo_deadline, claimed, claim_lock), search_order),1):
                         if path:
                             with open(path, "rb") as f:
@@ -715,7 +731,7 @@ class Renderer:
                                 seen_images.add(digest)
                                 image_paths[idx] = path
                         if progress: progress("photos",f"{done}/{len(tasks)} · 🖼 {len(image_paths)}")
-                if self.generate_image:
+                if self.generate_image and not research_only:
                     # Separate budget so slow stock searches never starve the generator.
                     deadline = time.monotonic() + 32
                     attempted = set()
@@ -745,6 +761,7 @@ class Renderer:
                     build_title_slide(prs, t, item, author=author, extra=extra)
                 else:
                     build_content_slide(prs, t, item, idx + 1, layouts[idx], image_paths.get(idx))
+            append_research_notes(prs,slides_data)
             pptx_compat.save(prs,output_file)
         finally:
             for task in tasks:   # yuklab olingan yoki yarim yozilgan barcha rasm fayllarini tozalaymiz

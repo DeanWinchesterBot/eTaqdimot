@@ -35,7 +35,7 @@ from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 
 from etaqdimot import accounts, ai as ai_core, pptx_renderer, database as storage, miniapp, content as content_quality, images as image_quality, backup as backup_core
-from etaqdimot import wiki, image_generator, design_studio, announcements, language_menu, interface, pdf as pdf_renderer, resources, security, survey
+from etaqdimot import research, wiki, image_generator, design_studio, announcements, language_menu, interface, pdf as pdf_renderer, resources, security, survey
 from etaqdimot.text import (
     LANGS, _AUTHOR_LABEL, parse_request, clean_slides, parse_json_array,
     valid_language, language_label, language_instruction, resolve_language, require_language,
@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2027-01-01-provider-recovery-v24"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2027-01-01-research-test-v25"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -1232,7 +1232,17 @@ def generate_slide_data(topic: str, count: int, extra_info: str = "", deadline=N
     return _generate_slide_data(topic, count, extra_info, deadline, lang)
 
 
+research_engine = research.Engine()
+
+
 def _generate_slide_data(topic: str, count: int, extra_info: str = "", deadline=None, lang: str = "uz"):
+    # Experimental mode is restricted to the existing admin-only TEST setting.
+    # Default and LIVE behavior remain exactly as before.
+    if os.environ.get("RESEARCH_ENGINE","0") == "1" and is_closed():
+        if extra_info.strip():
+            raise research.InsufficientResearch("Research TEST does not support custom instructions yet")
+        seconds = min(40, deadline-time.time()) if deadline else 40
+        return research_engine.generate(topic,count,lang,seconds)
     return ai_service.generate_slide_data(topic, count, extra_info, deadline, lang)
 
 
@@ -1320,6 +1330,19 @@ def image_from_commons(query: str, entity=""):
 
 def download_single_image(task, deadline=None, claimed=None, claim_lock=None):
     idx, entity, query, filename = task
+    if query.startswith("commons-file:"):
+        if os.environ.get("ALLOW_COMMONS","1") != "1": return idx,None
+        result=research.commons_photo(query.removeprefix("commons-file:"),deadline or time.monotonic()+12)
+        if not result:return idx,None
+        data,credit=result
+        if claimed is not None:
+            digest=hashlib.sha256(data).digest()
+            with claim_lock:
+                if digest in claimed:return idx,None
+                claimed.add(digest)
+        with open(filename,"wb") as f:f.write(data)
+        with open(filename+".json","w",encoding="utf-8") as f:json.dump(credit,f,ensure_ascii=False)
+        return idx,filename
     if not image_quality.usable_query(query, entity):
         return idx, None
     # Named people, places and artefacts: documentary archives first.
@@ -3255,6 +3278,8 @@ def process_slide_job(chat_id: int, uid: int, topic: str, count: int, wait_msg, 
         caption = f"{status}\n📌 Mavzu: {topic}\n📄 Slaydlar: {len(data)} bet"
         if data[0].get("source") == "Vikipediya":
             caption += "\n📚 Ma'lumot manbasi: Vikipediya"
+        elif data[0].get("source") == "Research Engine":
+            caption += "\n📚 Research Engine (AI ishlatilmagan)"
         caption += f"\n🎨 Shablon: {tpl_name}"
         if lang != "uz":
             caption += f"\n🌐 Til: {language_label(lang)}"

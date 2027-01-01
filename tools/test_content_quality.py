@@ -115,3 +115,7 @@ service.fallback_slides=fallback
 result=service.generate_slide_data("Logistika sohasi bilimlari",2,lang="auto")
 assert result[1]["points"]==good["points"]
 print("PASS: complete short deck recovery, bounded retries, missing-page rejection and secondary-provider quality")
+
+# Research engine regression is entirely offline and must run in the existing CI job.
+import subprocess
+subprocess.run([sys.executable, str(Path(__file__).with_name("test_research.py"))], check=True)
