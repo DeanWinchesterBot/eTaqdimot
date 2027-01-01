@@ -75,3 +75,35 @@ def query_variants(query, entity=""):
         alternate = re.sub(r"\b(?:amir\s+temur|amir\s+timur|tamerlane|temur|timur)\b", "Timur", query, flags=re.I)
         if alternate not in variants: variants.append(alternate)
     return variants
+
+
+def spaced_tasks(candidates, last, limit):
+    """At most one image per pair of content slides; keep coverage across the deck.
+
+    Prefer a named subject over a generic query within its pair. Dense slides
+    are filtered by the renderer before planning; title and conclusion stay clean.
+    """
+    if limit <= 0:
+        return []
+    eligible = {task[0]: task for task in candidates}
+    chosen = []
+    for i in range(1, last, 2):
+        pair = [eligible[j] for j in (i, i+1) if j < last and j in eligible]
+        if pair:
+            chosen.append(max(pair, key=lambda t: bool(t[1])))
+    if len(chosen) <= limit:
+        return chosen
+    if limit == 1:
+        return [chosen[len(chosen)//2]]
+    return [chosen[round(i*(len(chosen)-1)/(limit-1))] for i in range(limit)]
+
+
+def next_unfilled_task(tasks, placed, attempted):
+    """Fill the largest uncovered gap first, including the tail of long decks."""
+    pending = [t for t in tasks if t[0] not in placed and t[0] not in attempted]
+    if not pending:
+        return None
+    covered = set(placed) | set(attempted)
+    if not covered:
+        return pending[0]
+    return max(pending, key=lambda t: (min(abs(t[0]-i) for i in covered), t[0]))

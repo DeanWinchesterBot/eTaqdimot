@@ -681,24 +681,33 @@ class Renderer:
         stamp = uuid.uuid4().hex   # bir vaqtda ishlayotgan so'rovlar rasm fayllarini aralashtirib yubormasligi uchun
         if progress: progress("photos")
         if self.use_images and self.max_images:
+            candidates = []
             for idx, item in enumerate(slides_data):
+                if not 0 < idx < last:
+                    continue
                 query, entity = image_quality.request_for(item, (render_meta or {}).get("topic", slides_data[0]["title"]), idx)
                 fits = studio_photo_fits(t, item, idx+1) if t.get("studio") else content_image_fits(item)
-                if (0 < idx < last and len(tasks) < self.max_images
-                        and (image_quality.usable_query(query, entity) or self.generate_image is not None)
-                        and fits):
-                    if layouts[idx] == "grid" and not t.get("studio"):
-                        layouts[idx] = "list"
-                    tasks.append((idx, entity, query,
-                                  f"img_{idx}_{stamp}.jpg"))
+                if (image_quality.usable_query(query, entity) or self.generate_image is not None) and fits:
+                    candidates.append((idx, entity, query, f"img_{idx}_{stamp}.jpg"))
+            tasks = image_quality.spaced_tasks(candidates, last, self.max_images)
+            for idx, _, _, _ in tasks:
+                if layouts[idx] == "grid" and not t.get("studio"):
+                    layouts[idx] = "list"
         try:
             print(f"Rasm qidiruv: {len(tasks)} ta mos slayd / {max(0,last-1)} ta; USE_IMAGES={self.use_images}, Pixabay={bool(self.pixabay_key)}, Pexels={bool(self.pexels_key)}")
             if tasks:
                 seen_images = set()
                 photo_deadline = time.monotonic() + (55 if self.generate_image else 85)
                 claimed, claim_lock = set(), threading.Lock()
+                # Search the beginning, end and largest gaps first, so a short
+                # network deadline cannot concentrate successful photos up front.
+                search_order, scheduled = [], set()
+                while len(search_order) < len(tasks):
+                    task = image_quality.next_unfilled_task(tasks, {}, scheduled)
+                    search_order.append(task)
+                    scheduled.add(task[0])
                 with ThreadPoolExecutor(max_workers=2) as ex:
-                    for done, (idx, path) in enumerate(ex.map(lambda task: self.download_image(task, photo_deadline, claimed, claim_lock), tasks),1):
+                    for done, (idx, path) in enumerate(ex.map(lambda task: self.download_image(task, photo_deadline, claimed, claim_lock), search_order),1):
                         if path:
                             with open(path, "rb") as f:
                                 digest = hashlib.sha256(f.read()).digest()
@@ -709,11 +718,12 @@ class Renderer:
                 if self.generate_image:
                     # Separate budget so slow stock searches never starve the generator.
                     deadline = time.monotonic() + 48
-                    attempts = 0
-                    for idx, entity, query, filename in tasks:
-                        if idx in image_paths: continue
-                        if attempts >= 4 or time.monotonic() >= deadline: break
-                        attempts += 1
+                    attempted = set()
+                    while len(attempted) < 4 and time.monotonic() < deadline:
+                        task = image_quality.next_unfilled_task(tasks, image_paths, attempted)
+                        if task is None: break
+                        idx, entity, query, filename = task
+                        attempted.add(idx)
                         path = self.generate_image(slides_data[idx], (render_meta or {}).get("topic", slides_data[0]["title"]),
                                                    query, entity, filename, deadline)
                         if path:

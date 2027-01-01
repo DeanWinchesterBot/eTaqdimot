@@ -37,7 +37,7 @@ def reserve():
 g=image_generator.Generator(N(post=post),reserve,str)
 catalog=design_studio.catalog()
 slides=[{"title":"Amir Temur","points":["Overview"]}]+[
-    {"title":f"Timurid architecture {i}","points":["Architecture: Historic buildings connect urban architecture and culture."],"image_query":"Timurid architecture","image_entity":"Timurid architecture"} for i in range(1,7)
+    {"title":f"Timurid architecture {i}","points":["Architecture: Historic buildings connect urban architecture and culture."],"image_query":"Timurid architecture","image_entity":"Timurid architecture"} for i in range(1,13)
 ]+[{"title":"Conclusion","points":["Summary"]}]
 def stock(task,*args):
     idx, entity, query, path=task
@@ -53,12 +53,24 @@ with TemporaryDirectory() as d:
             generate_image=g)
         r.build(slides,"out.pptx",template=catalog[0]["id"],lang="en")
         deck=Presentation("out.pptx")
-        assert len(deck.slides)==8
+        assert len(deck.slides)==14
         assert count[0]==4 and len(calls)==4
+        picture_indices = [i for i, sl in enumerate(deck.slides) if any(sh.shape_type==MSO_SHAPE_TYPE.PICTURE for sh in sl.shapes)]
+        assert picture_indices[0]==1 and picture_indices[-1]==11
+        assert all(b-a>=2 for a,b in zip(picture_indices,picture_indices[1:]))
         assert sum(any(sh.shape_type==MSO_SHAPE_TYPE.PICTURE for sh in sl.shapes) for sl in deck.slides)==5
         assert sum(any(sh.has_text_frame and "AI illustration" in sh.text for sh in sl.shapes) for sl in deck.slides)==4
         assert not list(Path(".").glob("img_*"))
     finally:os.chdir(cwd)
+# Predictable alternating pages, never front-loaded under a cap, named visuals preferred.
+def candidates(last):
+    return [(i,"","specific object",str(i)) for i in range(1,last)]
+assert [t[0]+1 for t in images.spaced_tasks(candidates(9),9,8)] == [2,4,6,8]
+long = images.spaced_tasks(candidates(29),29,8)
+assert len(long)==8 and long[0][0]==1 and long[-1][0]==27
+assert images.spaced_tasks([(1,"","object","a"),(2,"Named monument","monument","b")],3,8)[0][0]==2
+assert [t[0] for t in images.spaced_tasks([(2,"","object","a"),(5,"","object","b")],7,8)]==[2,5]
+assert not images.spaced_tasks(candidates(9),9,0)
 # Test persisted daily cap; no DB schema change needed.
 db=sqlite3.connect(":memory:",check_same_thread=False);database.ensure_schema(db)
 node=next(x for x in ast.parse((Path(__file__).resolve().parents[1]/"app.py").read_text()).body if isinstance(x,ast.FunctionDef) and x.name=="reserve_generated_image")
