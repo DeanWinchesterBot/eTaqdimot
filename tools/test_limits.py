@@ -6,7 +6,7 @@ from types import SimpleNamespace as N
 # Reuse the real SQLite/mocked Telegram fixture and regression checks.
 f=runpy.run_path(str(Path(__file__).with_name('test_feedback.py')))
 ns=f['ns']; nodes=f['nodes']; db=f['db']; b=f['b']
-ns.update(resolve_language=lambda topic,lang,fallback:lang,require_language=lambda data,lang:data,get_ui_lang=lambda uid:"uz",get_setting=lambda key,default="":default,jobs_waiting=0,jobs_running=0,active_users=set(),uuid=uuid,math=math,JOB_TIMEOUT_SEC=300,SLIDE_WORKERS=1,
+ns.update(resolve_language=lambda topic,lang,fallback:lang,require_language=lambda data,lang:data,get_ui_lang=lambda uid:"uz",get_setting=lambda key,default="":"pptx" if key.startswith("output_format:") else default,jobs_waiting=0,jobs_running=0,active_users=set(),uuid=uuid,math=math,JOB_TIMEOUT_SEC=300,SLIDE_WORKERS=1,
     generate_slide_data=lambda *a,**k:[{"title":"sample","points":["one"]}],
     edit_slides_ai=lambda *a,**k:[{"title":"edited","points":["one"]}],
     localize_slides=lambda data,lang:data,get_template=lambda uid:0,BUILTIN_TEMPLATES=[{"id":7,"name":"Sample"}],TEMPLATES=[{"id":7,"name":"Sample"}],

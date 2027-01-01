@@ -8,7 +8,8 @@ with tempfile.TemporaryDirectory() as tmp:
     os.environ.update(DB_PATH=str(Path(tmp)/'test.db'),
         BOT_TOKEN='123456789:offline_testing_token_not_real', GEMINI_API_KEY='',
         GROQ_API_KEY='',MISTRAL_API_KEY='',OPENROUTER_API_KEY='',ADMIN_IDS='17',
-        MINIAPP_URL='',API_URL='',USE_IMAGES='0',RESEARCH='0',USE_WIKI='0')
+        MINIAPP_URL='',API_URL='',USE_IMAGES='0',RESEARCH='0',USE_WIKI='0',
+        PDF_ENABLED='1',PDF_NATIVE_ONLY='1')
     import start
     import app
     assert len(app.language_menu.DEFAULTS)==13 and len(app.TEMPLATES)>=15
@@ -69,7 +70,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert app.get_lang(101) == "uz"
     assert app.get_credits(101) == app.FREE_START + app.new_year_signup_bonus(101)
     assert app.start_slide_generation(101,101,"Logistika sohasi bilimlari",2,lang=app.get_lang(101))
+    assert app.get_output_format(101) == "both"
+    assert len(sent) == 2
     assert sent[0][0] == 101 and sent[0][1].startswith(b"PK")
+    assert sent[1][0] == 101 and sent[1][1].startswith(b"%PDF-")
+    successful_deliveries = len(sent)
     assert app.get_credits(101) == app.FREE_START + app.new_year_signup_bonus(101) - 1
     assert statuses[-1][2].startswith("✅") and not deleted
     assert not app.active_users and app.jobs_waiting == app.jobs_running == 0
@@ -78,7 +83,7 @@ with tempfile.TemporaryDirectory() as tmp:
     app.generate_slide_data = fake_failure
     assert app.start_slide_generation(102,102,"Logistika sohasi bilimlari",2,lang=app.get_lang(102))
     assert app.get_credits(102) == app.FREE_START + app.new_year_signup_bonus(102)
-    assert statuses[-1][2].startswith("❌") and not deleted and len(sent)==1
+    assert statuses[-1][2].startswith("❌") and not deleted and len(sent)==successful_deliveries
     assert not app.active_users and app.jobs_waiting == app.jobs_running == 0
     app.bot.stop_bot()
     app._db.close()
