@@ -748,7 +748,9 @@ class Renderer:
                     # Separate budget so slow stock searches never starve the generator.
                     deadline = time.monotonic() + 28
                     attempted = set()
-                    # Two remote jobs at a time, still no local model and at most four attempts.
+                    # Adaptive quota: reserve the cover first, spread the rest.
+                    max_attempts = self.generate_image.deck_limit() if hasattr(self.generate_image,"deck_limit") else 8
+                    print(f"AI rasm zaxirasi: {max_attempts} urinish/taqdimot")
                     def generate(task):
                         idx, entity, query, filename = task
                         if query in ("research-diagram","research-flow"):return idx,None
@@ -759,9 +761,9 @@ class Renderer:
                         except Exception as e:
                             print("AI rasm xatosi:",self.error(e,100));return idx,None
                     with ThreadPoolExecutor(max_workers=3) as ex:
-                        while len(attempted) < 8 and time.monotonic() < deadline-8:
+                        while len(attempted) < max_attempts and time.monotonic() < deadline-8:
                             batch = []
-                            while len(batch)<3 and len(attempted)<8:
+                            while len(batch)<3 and len(attempted)<max_attempts:
                                 task = next((t for t in tasks if t[0]==0 and 0 not in image_paths and 0 not in attempted),None) or image_quality.next_unfilled_task(tasks, image_paths, attempted)
                                 if task is None: break
                                 attempted.add(task[0])

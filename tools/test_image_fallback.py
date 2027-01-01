@@ -78,9 +78,33 @@ assert not images.spaced_tasks(candidates(9),9,0)
 # Test persisted daily cap; no DB schema change needed.
 db=sqlite3.connect(":memory:",check_same_thread=False);database.ensure_schema(db)
 node=next(x for x in ast.parse((Path(__file__).resolve().parents[1]/"app.py").read_text()).body if isinstance(x,ast.FunctionDef) and x.name=="reserve_generated_image")
-ns=dict(time=time,json=json,db_lock=threading.Lock(),_db=db)
+ns=dict(time=time,json=json,db_lock=threading.Lock(),_db=db,image_generator=image_generator)
 exec(compile(ast.Module(body=[node],type_ignores=[]),"app.py","exec"),ns)
-assert sum(ns["reserve_generated_image"]() for _ in range(40))==30
+reserve_quota=ns["reserve_generated_image"]
+day=time.strftime("%Y-%m-%d",time.gmtime())
+db.execute("INSERT INTO settings(key,value) VALUES('image_gen_quota',?)",(json.dumps({"day":day,"count":30}),))
+db.commit()
+assert reserve_quota(reserve=False)==70  # V31 usage preserved
+assert [image_generator.adaptive_limit(n) for n in (100,70,30,10,0)]==[8,4,2,1,0]
+from concurrent.futures import ThreadPoolExecutor
+with ThreadPoolExecutor(max_workers=8) as pool:
+    assert sum(pool.map(lambda _: reserve_quota(),range(90)))==70
+assert reserve_quota(reserve=False)==0
+db.execute("UPDATE settings SET value=? WHERE key='image_gen_quota'",(json.dumps({"day":"2000-01-01","count":100,"blocked":True}),))
+db.commit()
+assert reserve_quota(reserve=False)==100
+assert reserve_quota()
+class LimitedResponse(Response):
+    status_code=429
+    def iter_content(self,n): yield b'{"errors":[{"code":3036}]}'
+limited=image_generator.Generator(N(post=lambda *a,**kw:LimitedResponse()),reserve_quota,str,
+    available=lambda:reserve_quota(reserve=False), exhausted=lambda:reserve_quota(reserve=False,block=True))
+assert limited.deck_limit()==8
+assert limited({}, "topic", "topic", "", "unused.jpg", time.monotonic()+20) is None
+assert limited.deck_limit()==0 and reserve_quota(reserve=False)==0
+assert not reserve_quota()
+image_generator._cooldowns.clear()
+print("PASS: 100/day UTC quota, migration, concurrent reservations, adaptive caps, provider exhaustion")
 print("PASS: exact identity aliases, stock-first image fallback, cover and bounded generated-image fallback, captions, cleanup and persistent daily cap")
 
 # Simulate a real 15-page research deck with only one web image. Every missing

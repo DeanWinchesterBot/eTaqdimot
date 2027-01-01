@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2027-01-01-visual-v31"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2027-01-01-quota-v32"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -1435,22 +1435,31 @@ lighter = pptx_renderer.lighter
 _tpl = pptx_renderer._tpl
 
 
-def reserve_generated_image():
-    # Global persistent cap: count attempts, not just successful requests.
+def reserve_generated_image(reserve=True, block=False):
+    # Shared UTC-day ledger. Keep V31's existing counter across redeploys.
+    # 100 x ~60 neurons leaves ~4,000 of 10,000 for text and other usage.
     day = time.strftime("%Y-%m-%d", time.gmtime())
     with db_lock:
         with _db:
             row = _db.execute("SELECT value FROM settings WHERE key='image_gen_quota'").fetchone()
             try:
                 state = json.loads(row[0]) if row else {}
-                count = int(state.get("count", 0)) if state.get("day") == day else 0
+                if state.get("day") != day: state = {}
+                count = max(0, int(state.get("count", 0)))
+                blocked = bool(state.get("blocked", False))
             except (ValueError, TypeError, AttributeError):
-                count = 0
-            if count >= 30:
-                return False
+                count, blocked = 0, False
+            if block:
+                blocked = True
+            remaining = 0 if blocked else max(0, image_generator.DAILY_LIMIT-count)
+            if not reserve and not block:
+                return remaining
+            if reserve and not block:
+                if remaining <= 0: return False
+                count += 1
             _db.execute("INSERT INTO settings(key,value) VALUES('image_gen_quota',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                        (json.dumps({"day":day,"count":count+1}),))
-            return True
+                        (json.dumps({"day":day,"count":count,"blocked":blocked}),))
+            return not blocked
 
 
 def build_pptx(slides_data: list, output_file: str, template: int = 0, author: str = "", extra: str = "", lang: str = "uz", progress=None, render_meta=None, fixed=False) -> str:
@@ -1458,7 +1467,7 @@ def build_pptx(slides_data: list, output_file: str, template: int = 0, author: s
         TEMPLATES, TEMPLATE_BY_ID, BUILTIN_TEMPLATES, build_file=build_pptx_file,
         download_image=download_single_image, remove=_remove, use_images=USE_IMAGES,
         max_images=MAX_IMAGES, pixabay_key=PIXABAY_API_KEY, pexels_key=PEXELS_API_KEY, error=safe_err,
-        generate_image=image_generator.Generator(requests, reserve_generated_image, safe_err) if image_generator.configured() else None)
+        generate_image=image_generator.Generator(requests, reserve_generated_image, safe_err, available=lambda: reserve_generated_image(reserve=False), exhausted=lambda: reserve_generated_image(reserve=False, block=True)) if image_generator.configured() else None)
     return engine.build(slides_data, output_file, template, author, extra, lang, progress, render_meta, fixed)
 
 
@@ -6210,7 +6219,7 @@ def run_bot():
     print("Mini App (shablonlar):", MINIAPP_URL or "o'chiq (MINIAPP_URL kiritilmagan, oddiy galereya ishlaydi)")
     if not (PEXELS_API_KEY or PIXABAY_API_KEY):
         print("Eslatma: stock API kalitlari topilmadi; Wikimedia zaxirasi ishlatiladi")
-    print(f"AI rasmlar: {'FLUX yoqilgan (8 urinish/taqdimot, 30/kun)' if image_generator.configured() else 'o‘chiq (Cloudflare kalitlari kerak)'}; USE_IMAGES={USE_IMAGES}, MAX_IMAGES={MAX_IMAGES}")
+    print(f"AI rasmlar: {'FLUX yoqilgan (1–8 urinish/taqdimot, 100/kun, UTC+5 05:00 reset)' if image_generator.configured() else 'o‘chiq (Cloudflare kalitlari kerak)'}; USE_IMAGES={USE_IMAGES}, MAX_IMAGES={MAX_IMAGES}")
     cleanup_leftovers()
     threading.Thread(target=cleanup_loop, daemon=True).start()
     if BACKUP_ENABLED and ADMIN_IDS:
