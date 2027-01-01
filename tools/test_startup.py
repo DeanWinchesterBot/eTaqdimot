@@ -64,6 +64,7 @@ with tempfile.TemporaryDirectory() as tmp:
     app.bot.send_document = lambda chat,f,**kw: sent.append((chat,f.read(),kw))
     app.slide_pool = N(submit=lambda fn,*args: fn(*args))
     app.TEMPLATES[:] = app.BUILTIN_TEMPLATES
+    actual_generation = app.generate_slide_data
     app.generate_slide_data = lambda *a,**kw: slides
     assert app.register_user(101,"first")[0]
     assert app.get_lang(101) == "uz"
@@ -82,6 +83,26 @@ with tempfile.TemporaryDirectory() as tmp:
     assert app.get_credits(102) == app.FREE_START + app.new_year_signup_bonus(102)
     assert statuses[-1][2].startswith("❌") and not deleted and len(sent)==1
     assert not app.active_users and app.jobs_waiting == app.jobs_running == 0
+    # Actual keyless generation and delivery path with a fake Telegram transport.
+    from io import BytesIO
+    from etaqdimot import research
+    app.register_user(17,"admin")
+    app.set_mode("test")
+    os.environ["RESEARCH_ENGINE"]="1"
+    os.environ["RESEARCH_AI_FALLBACK"]="0"
+    app.generate_slide_data=actual_generation
+    with patch.object(app.ai_service,"generate_slide_data",side_effect=AssertionError("AI must not be called")):
+        assert app.start_slide_generation(17,17,"Pifagor teoremasi",6,lang="uz")
+    assert len(sent)==2 and len(app.Presentation(BytesIO(sent[-1][1])).slides)==6
+    assert statuses[-1][2].startswith("✅")
+    app.set_mode("live")
+    app.register_user(103,"third")
+    def insufficient(*a,**kw): raise research.InsufficientResearch("test",3)
+    app.generate_slide_data=insufficient
+    before=app.get_credits(103)
+    assert app.start_slide_generation(103,103,"Example",8,lang="uz")
+    assert app.get_credits(103)==before and "3 ta slayd" in statuses[-1][2] and len(sent)==2
+    assert not app.active_users and app.jobs_waiting==app.jobs_running==0
     app.bot.stop_bot()
     app._db.close()
 print('PASS: real app startup, handler registration and SQLite without network')

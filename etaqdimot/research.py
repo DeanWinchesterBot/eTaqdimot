@@ -2,6 +2,7 @@
 Only licensed Wikimedia content is eligible; insufficient evidence is a normal failure.
 """
 import json
+import copy
 import re
 import time
 import unicodedata
@@ -30,7 +31,11 @@ HOSTS = {f"{lang}.{project}.org" for lang in set(LANG.values()) for project in (
 MAX_HTML = 1_500_000
 MAX_JSON = 200_000
 UA = "eTaqdimotBot/2.0 (https://t.me/eTaqdimot_bot; source-attributed education)"
-class InsufficientResearch(RuntimeError): pass
+class InsufficientResearch(RuntimeError):
+    def __init__(self,message,available_count=0):
+        super().__init__(message)
+        self.available_count=available_count
+
 
 # Independent search provider has its own cooldown, never bypass Wikimedia limits.
 openverse_gate = wiki.Gate()
@@ -56,7 +61,10 @@ def sentences(s):
     for x in re.split(r"(?<=[.!?])\s+(?=[«“\"'A-ZА-ЯЁʻʼ0-9])",s):
         x=x.replace("\uFFF0",".").strip()
         n=content._depth(x)
-        if 7<=n<=65 and len(x)<=530 and x[-1:] in ".!?":
+        malformed=(x.count("(")!=x.count(")") or x.count("[")!=x.count("]") or
+                   bool(re.search(r"\b(?:quyidagicha|as follows|следующим образом)\b",x,re.I)) or
+                   bool(re.search(r"\d[’ʻʼ]\d",x)))
+        if not malformed and 7<=n<=65 and len(x)<=530 and x[-1:] in ".!?":
             yield x
 
 class SafeRedirect(HTTPRedirectHandler):
@@ -100,13 +108,39 @@ def fetch(url, params, deadline, limit):
     finally:
         gate.lock.release()
 
+# Preserve the intended topic facet when a standalone article is unavailable.
+FACETS={
+    "tarixi":("tarix","tarixi","tarixiy davrlar"),
+    "geografiyasi":("geografiya","geografiyasi","tabiati","geografik oʻrni"),
+    "iqtisodiyoti":("iqtisodiyot","iqtisodiyoti","xoʻjaligi"),
+    "madaniyati":("madaniyat","madaniyati"),
+    "hayoti":("hayoti","tarjimayi holi","biografiyasi","yoshlik yillari"),
+    "ijodi":("ijodi","ijodiy faoliyati","asarlari"),
+}
+def uz_latin(value):
+    table={"а":"a","б":"b","в":"v","г":"g","д":"d","е":"e","ё":"yo","ж":"j","з":"z","и":"i","й":"y","к":"k","л":"l","м":"m","н":"n","о":"o","п":"p","р":"r","с":"s","т":"t","у":"u","ф":"f","х":"x","ц":"ts","ч":"ch","ш":"sh","щ":"sh","ъ":"ʼ","ь":"","э":"e","ю":"yu","я":"ya","ў":"oʻ","қ":"q","ғ":"gʻ","ҳ":"h"}
+    return "".join(table.get(c.casefold(),c).capitalize() if c.isupper() and c.casefold() in table else table.get(c.casefold(),c) for c in value)
+
+def topic_facet(topic,language):
+    if language!="uz":return None
+    root,sep,facet=topic.rpartition(" ")
+    return (root,FACETS[facet.casefold()]) if sep and root and facet.casefold() in FACETS else None
+
+def facet_match(heading,facet):
+    h=norm(heading)
+    return any(h==norm(x) or h.startswith(norm(x)+" ") for x in facet)
+
 def query_variants(topic, language):
+    topic=uz_latin(topic) if language=="uz" else topic
     first=ALIASES.get(norm(topic),{}).get(language,topic)
     result=[first]
     # Only strip generic request suffixes; never remove an actual subject word.
     if language=="uz":
         q=re.sub(r"\s+(?:sohasi bilimlari|fani asoslari|mavzusi haqida|haqida ma[ʼʻ’']?lumot|mavzusi|haqida|asoslari)$","",first,flags=re.I).strip()
         if q and q!=first:result.append(q)
+        programming=re.fullmatch(r"(Python|Java|JavaScript|PHP|Ruby|Pascal|Kotlin|Swift|Rust|Go|C\+\+|C#)\s+dasturlash(?:\s+tili)?",first,re.I)
+        if programming:
+            result.append(programming.group(1)+" (dasturlash tili)")
     return result
 
 def linked_titles(raw, topic):
@@ -150,7 +184,7 @@ def relevant(query,title):
     q,t=terms(query),terms(title)
     return bool(q) and q<=t and (q==t if len(q)==1 else len(t-q)<=2)
 
-def sections(raw, intro):
+def sections(raw, intro, facet=None):
     root=html.fromstring(raw)
     # Remove navigation, citations, references and rendered templates outside prose.
     for el in root.xpath('//sup[contains(@class,"reference") or contains(@typeof,"mw:Extension/ref")] | //style | //script | //table | //nav | //ol[contains(@class,"references")]'):
@@ -162,6 +196,7 @@ def sections(raw, intro):
         headings=sec.xpath("./h2|./h3|./h4|./h5")
         heading=clean(headings[0].text_content()) if headings else intro
         if SKIP.match(heading): continue
+        if facet and not any(facet_match(h,facet) for h in [heading,*[clean(h.text_content()) for parent in parents for h in parent.xpath("./h2|./h3|./h4|./h5")]]):continue
         paras=[clean(p.text_content()) for p in sec.xpath("./p") if len(clean(p.text_content()))>70]
         rows=[]
         for p in paras:
@@ -188,17 +223,18 @@ class Engine:
         self.cache=OrderedDict()
         self.cache_sizes={}
         self.page_cache=OrderedDict()
+        self.decks=OrderedDict()
         self.lock=threading.Lock()
     def _get_json(self,host,params,deadline):
         return json.loads(self.fetch(f"https://{host}/w/api.php",{"action":"query","format":"json","formatversion":2,**params},deadline,MAX_JSON))
-    def _pages(self,host,query,deadline,search=False):
-        cache_key=(host,query,search)
+    def _pages(self,host,query,deadline,search=False,link_target="en"):
+        cache_key=(host,query,search,link_target)
         with self.lock:
             entry=self.page_cache.get(cache_key)
             if entry and time.monotonic()-entry[0]<300:
                 self.page_cache.move_to_end(cache_key)
                 return entry[1]
-        params={"prop":"info|pageprops|langlinks|pageimages","piprop":"name","pilicense":"free","lllang":"en","lllimit":1,"inprop":"url","meta":"siteinfo","siprop":"rightsinfo","redirects":"1"}
+        params={"prop":"info|pageprops|langlinks|pageimages","piprop":"name","pilicense":"free","lllang":link_target,"lllimit":1,"inprop":"url","meta":"siteinfo","siprop":"rightsinfo","redirects":"1"}
         params.update({"generator":"search","gsrsearch":query,"gsrnamespace":0,"gsrlimit":5} if search else {"titles":query})
         result=self._get_json(host,params,deadline).get("query",{})
         rights=result.get("rightsinfo",{})
@@ -217,10 +253,10 @@ class Engine:
             self.page_cache.move_to_end(cache_key)
             while len(self.page_cache)>24:self.page_cache.popitem(last=False)
         return pages
-    def _article(self,host,page,license_url,deadline,language):
+    def _article(self,host,page,license_url,deadline,language,facet=None):
         title=page["title"]
         rev=page["lastrevid"]
-        key=(host,rev)
+        key=(host,rev,facet)
         with self.lock:
             if key in self.cache:
                 self.cache.move_to_end(key)
@@ -228,14 +264,14 @@ class Engine:
         # Fetch a pinned revision rather than attributing a potentially different version.
         path=f"https://{host}/w/rest.php/v1/revision/{int(rev)}/html"
         raw=self.fetch(path,None,deadline,MAX_HTML)
-        blocks=sections(raw,WORDS[language][0])
+        blocks=sections(raw,WORDS[language][0],facet)
         # The article lead image is attached to the exact title, not guessed from a query.
         lead=(page.get("pageimage") or page.get("pageprops",{}).get("page_image_free","")).replace("_"," ")
         if blocks and blocks[0][0]==WORDS[language][0] and lead and len(lead)<=180 and re.search(r"\.(?:jpe?g|png|svg)$",lead,re.I):
             blocks[0][2].insert(0,(lead,title))
         source={"title":title,"url":f"https://{host}/wiki/Special:PermanentLink/{int(rev)}",
                 "authors":f"https://{host}/w/index.php?title={quote(title.replace(' ','_'))}&action=history",
-                "license":license_url,"project":host,"english_title":next((x.get("title","") for x in page.get("langlinks",[]) if x.get("lang")=="en"),""),"related":linked_titles(raw,title)}
+                "license":license_url,"project":host,"english_title":next((x.get("title","") for x in page.get("langlinks",[]) if x.get("lang")=="en"),""),"related":linked_titles(raw,title) if not facet else []}
         article=(source,blocks)
         with self.lock:
             self.cache[key]=article
@@ -246,6 +282,24 @@ class Engine:
                 self.cache_sizes.pop(old,None)
         return article
     def generate(self, topic, count, lang, seconds=30):
+        if not isinstance(topic,str) or type(count)!=int or not isinstance(lang,str) or not 0<seconds<=3600:
+            raise InsufficientResearch("Unsupported request")
+        # Exact spelling/count/language: do not return another user's differently worded deck.
+        key=(topic.strip(),count,lang)
+        now=time.monotonic()
+        with self.lock:
+            cached=self.decks.get(key)
+            if cached and now-cached[0]<3600:
+                self.decks.move_to_end(key)
+                return copy.deepcopy(cached[1])
+        deck=self._generate(topic,count,lang,seconds)
+        with self.lock:
+            self.decks[key]=(now,copy.deepcopy(deck),len(json.dumps(deck,ensure_ascii=False).encode("utf-8")))
+            self.decks.move_to_end(key)
+            while len(self.decks)>12 or sum(v[2] for v in self.decks.values())>1024*1024:self.decks.popitem(last=False)
+        return deck
+
+    def _generate(self, topic, count, lang, seconds=30):
         language=LANG.get(lang)
         if not language or not 3<=count<=25 or not topic.strip() or "|" in topic or len(topic)>200: raise InsufficientResearch("Unsupported language or count")
         if seconds<3:raise InsufficientResearch("Research deadline")
@@ -258,26 +312,40 @@ class Engine:
             deck=pythagoras(topic,count)
             require_language(deck,language)
             return deck
+        # Reviewed original explanatory packs only for exact, known topics.
+        study_key=norm(queries[-1])
+        if language=="uz" and study_key in ("fotosintez","logistika","logistika sohasi bilimlari") and count<=8:
+            from .research_study import build
+            deck=build(uz_latin(topic),count,"fotosintez" if study_key=="fotosintez" else "logistika")
+            if deck:
+                require_language(deck,language)
+                return deck
         articles=[]; seen=set()
         projects=("wikipedia","wikibooks","wikiversity") if language!="uz" else ("wikipedia","wikibooks")
-        def collect(host,query,search=False,related=False):
+        def collect(host,query,search=False,related=False,facet=None,linked=False):
             if time.monotonic()>deadline-2 or wiki.gate.blocked():return
             try: pages=self._pages(host,query,deadline,search)
             except Exception:return
             for page,license_url in pages[:3]:
-                ident=(host,page["pageid"])
+                ident=(host,page["pageid"],facet)
                 if ident in seen:continue
                 seen.add(ident)
                 try:
-                    article=self._article(host,page,license_url,deadline,language)
+                    article=self._article(host,page,license_url,deadline,language,facet)
                     if article[1]:
                         if related: article=({**article[0],"context_source":True},article[1])
+                        if linked: article=({**article[0],"linked_title":True},article[1])
                         articles.append(article)
                 except Exception:continue
+        capacity=0
         def ready():
+            nonlocal capacity
             if not articles:return None
             try:return assemble(topic,count,language,articles)
-            except (InsufficientResearch,ValueError):return None
+            except InsufficientResearch as e:
+                capacity=max(capacity,e.available_count)
+                return None
+            except ValueError:return None
         for project in projects:
             host=f"{language}.{project}.org"
             for query in queries:
@@ -285,6 +353,25 @@ class Engine:
                     collect(host,query,search)
                     deck=ready()
                     if deck:return deck
+            if project=="wikipedia":
+                facet=topic_facet(queries[-1],language)
+                if facet:
+                    collect(host,facet[0],facet=facet[1])
+                    deck=ready()
+                    if deck:return deck
+                # Exact cross-language links, not machine translations or foreign text.
+                if not articles and time.monotonic()<deadline-5:
+                    for foreign in ("en","ru","uz"):
+                        if foreign==language or time.monotonic()>deadline-5:continue
+                        try:
+                            links=self._pages(f"{foreign}.wikipedia.org",queries[-1],deadline,link_target=language)
+                            for page,_ in links[:1]:
+                                target=next((l.get("title") for l in page.get("langlinks",[]) if l.get("lang")==language and isinstance(l.get("title"),str)),None)
+                                if target and len(target)<=180 and "|" not in target:
+                                    collect(host,target,linked=True)
+                                    deck=ready()
+                                    if deck:return deck
+                        except Exception:continue
             if wiki.gate.blocked() or time.monotonic()>deadline-2:break
         # Related source expansion only from links in a directly relevant article.
         # Keep at least half of content in primary sources; no unrelated filler.
@@ -294,6 +381,12 @@ class Engine:
                 collect(primary["project"],title,related=True)
                 deck=ready()
                 if deck:return deck
+        # Only advertise a smaller count after it independently passes the exact validator.
+        if capacity>=3:
+            for n in range(min(count-1,capacity),2,-1):
+                try:assemble(topic,n,language,articles)
+                except (InsufficientResearch,ValueError):continue
+                raise InsufficientResearch("Not enough relevant, same-language licensed evidence",n)
         raise InsufficientResearch("Not enough relevant, same-language licensed evidence")
 
 
@@ -337,10 +430,10 @@ def assemble(topic,count,language,articles):
     # Related pages are clearly labeled and cannot dominate the deck.
     primary=[c for c in candidates if not c[0].get("context_source")]
     related=[c for c in candidates if c[0].get("context_source")]
-    if len(primary)<(count-1+1)//2:raise InsufficientResearch("Too little primary topic evidence")
+    if len(primary)<(count-1+1)//2:raise InsufficientResearch("Too little primary topic evidence",min(25,1+len(primary)+min(len(primary),len(related))))
     allowed=max(0,count-1-len(primary))
     candidates=primary+related[:allowed]
-    if len(candidates)<count-1: raise InsufficientResearch("Too few distinct detailed sections")
+    if len(candidates)<count-1: raise InsufficientResearch("Too few distinct detailed sections",len(candidates)+1)
     # Disjoint chronological bins spread across the source. Alternating bins favor
     # well-matched documentary visuals, without sacrificing the depth threshold.
     slots=count-1
@@ -358,7 +451,7 @@ def assemble(topic,count,language,articles):
         if i==0 and candidates[0][1]==WORDS[language][0]:idx=0
         indexes.append(idx)
         selected_images.update(candidates[idx][3][:1])
-    cards=[{"title":articles[0][0]["title"][:120] if language in ("ru","en") and not relevant(topic,articles[0][0]["title"]) else topic[:120],"points":[WORDS[language][2]],"highlight":"","source":"Research Engine"}]
+    cards=[{"title":articles[0][0]["title"][:120] if articles[0][0].get("linked_title") or language in ("ru","en") and not relevant(topic,articles[0][0]["title"]) else topic[:120],"points":[WORDS[language][2]],"highlight":"","source":"Research Engine"}]
     heading_counts={}
     used_images=set()
     selected_headings=[candidates[i][1] for i in indexes]
@@ -401,6 +494,8 @@ def photo_query(source,heading,language,points,first=False):
 def source_notes(item):
     ref=item.get("source_ref")
     if not isinstance(ref,dict):return ""
+    if ref.get("origin")=="original":
+        return ("Original educational explanation; background reference (not copied text): "+str(ref.get("url","")))
     if ref.get("origin")=="computed":
         return ("Original educational explanation and mathematical derivation. Related reading (not a quoted source): "+str(ref.get("url","")))
     # All field values are metadata from the pinned, permitted source.

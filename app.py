@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2027-01-01-research-test-v26"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2027-01-01-research-test-v27"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -3319,9 +3319,13 @@ def process_slide_job(chat_id: int, uid: int, topic: str, count: int, wait_msg, 
         if not delivered:
             if not free:
                 refund(uid)
-            finish_status(chat_id, wait_msg,
-                "❌ Qayta yasab bo'lmadi. Birozdan keyin yana urinib ko'ring." if rebuild_source else
-                "❌ Slayd tayyorlab bo'lmadi. Balansingiz qaytarildi, birozdan keyin qayta urinib ko'ring.", uid)
+            if isinstance(e,research.InsufficientResearch) and e.available_count>=3:
+                # The count was verified by the same quality gate; no silent downgrade.
+                finish_status(chat_id, wait_msg, f"❌ So'ralgan miqdor uchun yetarli manba topilmadi. {e.available_count} ta slayd bilan qayta urinib ko'ring. Balansingizdan kredit olinmadi.", uid)
+            else:
+                finish_status(chat_id, wait_msg,
+                    "❌ Qayta yasab bo'lmadi. Birozdan keyin yana urinib ko'ring." if rebuild_source else
+                    "❌ Slayd tayyorlab bo'lmadi. Balansingiz qaytarildi, birozdan keyin qayta urinib ko'ring.", uid)
     finally:
         if rebuild_source and not delivered:
             restore_delivery_action(uid, chat_id, rebuild_source["did"], "rebuild",

@@ -699,11 +699,12 @@ class Renderer:
                     continue
                 if research_only:
                     diagram=item.get("research_diagram",[])
+                    flow=item.get("research_flow",[])
                     name=item.get("research_image","")
                     alternatives=item.get("research_images",[])[:2]
                     fallback=item.get("research_query","")
-                    if diagram:
-                        query,entity="research-diagram","local"
+                    if diagram or flow:
+                        query,entity=("research-diagram" if diagram else "research-flow"),"local"
                     else:
                         if not name and not alternatives and not fallback: continue
                         query,entity="research-photo:"+json.dumps({"names":[x for x in [name,*alternatives] if x],"query":fallback},ensure_ascii=False),name
@@ -735,6 +736,10 @@ class Renderer:
                     search_order.append(task)
                     scheduled.add(task[0])
                 def load_photo(task):
+                    if research_only and task[2]=="research-flow":
+                        from .research_study import render_flow
+                        idx,_,_,filename=task
+                        return (idx,filename if render_flow(slides_data[idx].get("research_flow"),filename) else None)
                     if research_only and task[2]=="research-diagram":
                         from .research_math import render_triangle
                         idx,_,_,filename=task

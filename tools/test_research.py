@@ -122,3 +122,29 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(prs.slides)==10 and sum(s.shape_type==13 for sl in prs.slides for s in sl.shapes)>=3
     assert not research_math.render_triangle({"kind":"triangle","values":[1,2,3]},str(Path(tmp)/"bad.jpg"))
 print("PASS: exact search relevance, language filter, source restrictions, verified SVG, local maths and diagrams")
+
+# V27: cached results survive source outages without mutable cross-request state.
+rights="https://creativecommons.org/licenses/by-sa/4.0/"
+engine.fetch=never_fetch
+copy=engine.generate("Solar panels",3,"en")
+copy[1]["points"][0]="mutated"
+assert engine.generate("Solar panels",3,"en")==data
+assert research.query_variants("Мирзо Улуғбек","uz")[0]=="Mirzo Ulugʻbek"
+assert research.query_variants("Python dasturlash","uz")[-1]=="Python (dasturlash tili)"
+f=research.sections(fixture,"Introduction",("Installation",))
+assert len(f)==1 and f[0][0]=="Installation"
+assert not list(research.sentences("This expression has a missing bracket (and must not be shown."))
+for subject in ("Fotosintez","Logistika sohasi bilimlari"):
+    for n in range(3,9):
+        d=research.Engine(never_fetch).generate(subject,n,"uz")
+        assert len(d)==n and not content.content_issues(d)
+        assert all(s["source_ref"]["origin"]=="original" for s in d[1:])
+    with tempfile.TemporaryDirectory() as tmp:
+        d=research.Engine(never_fetch).generate(subject,8,"uz")
+        out=Path(tmp)/"study.pptx"
+        r=pptx_renderer.Renderer(catalog,{t["id"]:t for t in catalog},catalog,build_file=None,download_image=never_fetch,
+            remove=lambda p:Path(p).unlink(missing_ok=True),use_images=True,max_images=8)
+        r.build(d,str(out),catalog[0]["id"])
+        prs=Presentation(out)
+        assert len(prs.slides)==8 and any(s.shape_type==13 for sl in prs.slides for s in sl.shapes)
+print("PASS: exact Cyrillic queries, selected source facets, bounded cached decks, local study packs and diagrams")
