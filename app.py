@@ -861,6 +861,8 @@ def set_mode(val: str):
     val = "test" if val == "test" else "live"
     set_setting("mode", val)
     _mode_cache.update(v=val, t=time.time())
+    if val == "live" and bot:
+        threading.Thread(target=prepare_release_announcement, daemon=True).start()
 
 
 def is_closed() -> bool:
@@ -3659,6 +3661,18 @@ def prepare_release_announcement():
         if post:
             bot.send_message(owner, "🚀 Yangi bot versiyasi ishga tushdi. Kanal uchun e'lon qoralamasi tayyor.")
             channel_panel.preview(owner, post)
+        profile_note = (
+            "👤 Yangilik: taqdimot profili!\n\n"
+            "Ism-familiyangizni va xohlasangiz universitet, maktab yoki ish joyingizni bir marta saqlang. "
+            "Keyingi taqdimotlaringizning titul sahifasida bu ma'lumotlar avtomatik chiqadi.\n\n"
+            "⚙️ Sozlamalar → Taqdimot profili\n"
+            "✅ Ma'lumotlarni istalgan vaqtda o'zgartirish yoki o'chirish mumkin.\n"
+            "ℹ️ Profil ixtiyoriy, uni to'ldirmasdan ham taqdimot yarataverasiz.\n\n"
+            "🤖 @eTaqdimot_bot")
+        profile_post = channel_store.create(owner, NEWS_CHANNEL, "text", profile_note, release="profile-v29")
+        if profile_post:
+            bot.send_message(owner, "👤 Taqdimot profili yangiligi uchun kanal e'loni tayyor. Tasdiqlang.")
+            channel_panel.preview(owner, profile_post)
     except Exception as e:
         print("Kanal e'lon qoralamasi:", safe_err(e))
 
