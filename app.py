@@ -35,7 +35,7 @@ from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 
 from etaqdimot import accounts, ai as ai_core, pptx_renderer, database as storage, miniapp, content as content_quality, images as image_quality, backup as backup_core
-from etaqdimot import research, wiki, image_generator, design_studio, announcements, language_menu, interface, pdf as pdf_renderer, resources, security, survey, profiles
+from etaqdimot import provider_limits, research, wiki, image_generator, design_studio, announcements, language_menu, interface, pdf as pdf_renderer, resources, security, survey, profiles
 from etaqdimot.text import (
     LANGS, _AUTHOR_LABEL, parse_request, clean_slides, parse_json_array,
     valid_language, language_label, language_instruction, resolve_language, require_language,
@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2027-01-01-quota-v32"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2027-01-01-providers-v33"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -1203,7 +1203,9 @@ def split_parts(files: list, limit_bytes: int):
 
 # ---------------------------------------------------------------- AI provider service
 JobTimeout = ai_core.JobTimeout
-ai_service = ai_core.Service(client, types, requests, safe_err, GEMINI_MODEL, AI_PRIMARY, JOB_TIMEOUT_SEC)
+provider_budget = provider_limits.Budget(_db, db_lock)
+stock_search = provider_limits.StockSearch(_db, db_lock, provider_budget)
+ai_service = ai_core.Service(client, types, requests, safe_err, GEMINI_MODEL, AI_PRIMARY, JOB_TIMEOUT_SEC, budget=provider_budget)
 
 
 def fallback_providers():
@@ -1302,40 +1304,36 @@ def _fetch_relevant_image(query, candidates, headers=None, entity="", attributio
     return None
 
 
+def _stock_result(name, query, entity, fetch):
+    rows=stock_search.get(name,query,fetch)
+    license_name="Pixabay Content License" if name=="pixabay" else "Pexels License"
+    license_url="https://pixabay.com/service/license-summary/" if name=="pixabay" else "https://www.pexels.com/license/"
+    attribution={url:{"title":label[:65] or name.title(),"artist":artist or "Unknown author",
+                     "license":license_name,"source":page or license_url,"license_url":license_url}
+                 for label,url,artist,page in rows}
+    return _fetch_relevant_image(query,[(label,url) for label,url,_,_ in rows],entity=entity,attribution=attribution)
+
+
 def image_from_pexels(query: str, entity=""):
     if not PEXELS_API_KEY or not image_quality.usable_query(query, entity):
         return None
-    r = requests.get(
-        "https://api.pexels.com/v1/search",
-        headers={"Authorization": PEXELS_API_KEY},
-        params={"query": query, "per_page": 12},
-        timeout=6,
-    )
-    r.raise_for_status()
-    return _fetch_relevant_image(query, [
-        (p.get("alt", ""), (p.get("src") or {}).get("large"))
-        for p in r.json().get("photos", [])], entity=entity)
+    return _stock_result("pexels",query,entity,lambda: requests.get(
+        "https://api.pexels.com/v1/search",headers={"Authorization":PEXELS_API_KEY},
+        params={"query":query,"per_page":12},timeout=(2,4),allow_redirects=False))
 
 
 def image_from_pixabay(query: str, entity=""):
     if not PIXABAY_API_KEY or not image_quality.usable_query(query, entity):
         return None
-    r = requests.get(
-        "https://pixabay.com/api/",
-        params={"key": PIXABAY_API_KEY, "q": query, "image_type": "photo",
-                "orientation": "all", "safesearch": "true", "per_page": 15},
-        timeout=6,
-    )
-    r.raise_for_status()
-    return _fetch_relevant_image(query, [
-        (p.get("tags", ""), p.get("webformatURL") or p.get("largeImageURL"))
-        for p in r.json().get("hits", [])], entity=entity)
+    return _stock_result("pixabay",query,entity,lambda: requests.get(
+        "https://pixabay.com/api/",params={"key":PIXABAY_API_KEY,"q":query,"image_type":"photo",
+        "orientation":"all","safesearch":"true","per_page":15},timeout=(2,4),allow_redirects=False))
 
 
 def image_from_commons(query: str, entity=""):
     if not image_quality.usable_query(query, entity):
         return None
-    headers = {"User-Agent": "eTaqdimotBot/1.0 (telegram slide bot)"}
+    headers = {"User-Agent": "eTaqdimotBot/2.1 (https://t.me/eTaqdimot_bot; education)"}
     r = wiki.gate.get(requests,
         "https://commons.wikimedia.org/w/api.php",
         headers=headers,
@@ -6234,6 +6232,8 @@ def run_bot():
                 except Exception:
                     pass
     print(f"AI tartibi: AI_PRIMARY={AI_PRIMARY} (gemini | cloudflare | groq | mistral | openrouter | mix), model: {GEMINI_MODEL}")
+    print("AI zaxira:", ", ".join(name for name,*_ in ai_service.fallback_providers()) or "sozlanmagan", "| Google Search:", "opt-in" if os.environ.get("GOOGLE_SEARCH","0")=="1" else "o‘chiq (free rejim)")
+    print("API himoyasi: OpenRouter 50/kun, Cloudflare matn 3500 taxminiy Neuron/kun, stock 24 soat kesh")
     print("Zaxira AI:", [f"{n} ({m})" for n, _b, _k, m in fallback_providers()] or "yo'q (GROQ_API_KEY kiritilmagan)")
     print(f"Yuklama: {BOT_THREADS} ta qabul oqimi, {SLIDE_WORKERS} ta slayd ishchisi, navbat {SLIDE_QUEUE_MAX} gacha, bir so'rov {JOB_TIMEOUT_SEC} soniyagacha")
     print("Resurs rejimi: Telegram file_id, oqimli ZIP, bitta og'ir render, lokal ZIP Mini App")

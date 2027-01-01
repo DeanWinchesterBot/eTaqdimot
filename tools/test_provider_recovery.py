@@ -125,7 +125,7 @@ def provider_post(url,**kw):
     route.append("cloudflare")
     return cf(url,**kw)
 svc=ai.Service(None,None,N(post=provider_post),str,"mock","mix",300,clock=clock,
-    env={**env,"OPENROUTER_API_KEY":"test","OPENROUTER_MODEL":"openrouter/free","GROQ_API_KEY":"bad"})
+    env={**env,"OPENROUTER_API_KEY":"test","OPENROUTER_MODEL":"openrouter/free"})
 assert [p[0] for p in svc.fallback_providers()][:2]==["openrouter","cloudflare"]
 assert not content.content_issues(svc.generate_slide_data("Japan",10,lang="en"))
 assert route==["openrouter","cloudflare"]
@@ -148,3 +148,56 @@ svc=ai.Service(None,None,N(post=retry_post),str,"mock","mix",300,clock=clock,env
     "OPENROUTER_API_KEY":"test","OPENROUTER_MODEL":"openrouter/free","USE_WIKI":"0","RESEARCH":"0"})
 assert len(svc.generate_slide_data("Japan",10,lang="en"))==10 and len(retry_calls)==2
 print("PASS: one bounded OpenRouter retry when no alternative provider is configured")
+
+# V33: free-only selection, retired model migration, paid search opt-in and clock-based header backoff.
+svc=ai.Service(None,None,N(),str,"gemini-3.8-flash","gemini",300,clock=clock,env={
+    "OPENROUTER_API_KEY":"test","OPENROUTER_MODEL":"paid/model","GROQ_API_KEY":"dummy","GROQ_MODEL":"llama-3.3-70b-versatile",
+    "CLOUDFLARE_ACCOUNT_ID":"a"*32,"CLOUDFLARE_API_TOKEN":"test","MISTRAL_API_KEY":"dummy"})
+assert [(x[0],x[3]) for x in svc.fallback_providers()][:2]==[("groq","openai/gpt-oss-120b"),("openrouter","openrouter/free")]
+assert svc.fallback_providers()[-1][0]=="cloudflare"
+never=N(models=N(generate_content=lambda **k: (_ for _ in ()).throw(AssertionError("unexpected paid search"))))
+svc.client=never
+assert svc.research_topic("Japan")==""
+e=RuntimeError("HTTP 429");e.response=N(status_code=429,headers={"Retry-After":"37"})
+svc._provider_error("groq",e)
+assert not any(x[0]=="groq" for x in svc.fallback_providers())
+clock.now+=37
+assert svc.fallback_providers()[0][0]=="groq"
+
+# Persistent limits use one account across restarts; cached requests do not spend quota.
+import sqlite3, threading
+from etaqdimot import provider_limits
+db=sqlite3.connect(":memory:",check_same_thread=False)
+db.execute("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)")
+lock=threading.Lock()
+budget=provider_limits.Budget(db,lock,clock)
+from concurrent.futures import ThreadPoolExecutor
+with ThreadPoolExecutor(max_workers=8) as pool:
+    assert sum(pool.map(lambda _:budget.reserve("openrouter"),range(30)))==18
+clock.now+=60
+assert sum(budget.reserve("openrouter") for _ in range(30))==18
+clock.now+=60
+assert sum(budget.reserve("openrouter") for _ in range(30))==14
+assert not provider_limits.Budget(db,lock,clock).reserve("openrouter")
+clock.now+=86400
+assert budget.reserve("openrouter")
+assert budget.reserve("cloudflare",3500) and not budget.reserve("cloudflare",1)
+assert provider_limits.text_cost("@cf/google/gemma-4-26b-a4b-it","test",8000)>200
+store=provider_limits.StockSearch(db,lock,budget,clock)
+hits=[]
+def fetch():
+    hits.append(1)
+    return Response({"hits":[{"tags":"Japan", "webformatURL":"https://cdn.pixabay.com/test.jpg","user":"Author","pageURL":"https://pixabay.com/test"}]})
+with ThreadPoolExecutor(max_workers=5) as pool:
+    rows=list(pool.map(lambda _:store.get("pixabay","Japan",fetch),range(5)))
+assert len(hits)==1 and rows[0][0][2]=="Author"
+assert provider_limits.StockSearch(db,lock,budget,clock).get("pixabay","Japan",fetch)==rows[0]
+clock.now+=86401
+assert store.get("pixabay","Japan",fetch) and len(hits)==2
+assert not store.get("pexels","a",lambda:Response(status=429))
+assert not store.get("pexels","b",lambda: (_ for _ in ()).throw(AssertionError("should cool down")))
+clock.now+=720
+assert store.get("pexels","b",lambda:Response({"photos":[{"alt":"Japan","src":{"large":"https://images.pexels.com/a.jpg"},"photographer":"B"}]}))
+assert db.execute("SELECT COUNT(*) FROM stock_search_cache_v33").fetchone()[0]<=256
+assert "Japan" not in db.execute("SELECT key FROM stock_search_cache_v33 LIMIT 1").fetchone()[0]
+print("PASS: retired model migration, free-only routing, paid search off, Retry-After, persistent concurrent budgets, 24-hour stock cache and cooldown")

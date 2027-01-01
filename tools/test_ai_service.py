@@ -30,20 +30,20 @@ class Response:
     def json(self):return {"choices":[{"message":{"content":self.text}}]}
 def post(url,**kwargs):
     events.append(("post",url,kwargs["json"]["model"]))
-    if "groq.com" in url:raise RuntimeError("404 unavailable")
+    if "groq.com" in url or "openrouter.ai" in url:raise RuntimeError("404 unavailable")
     assert "mistral.ai" in url
     return Response(json.dumps(deck))
 env={"RESEARCH":"0","USE_WIKI":"0","PROOFREAD":"0","GROQ_API_KEY":"fake","MISTRAL_API_KEY":"fake","OPENROUTER_API_KEY":"fake"}
 service=ai.Service(client,types,N(post=post),lambda e,*_:str(e),"mock-gemini","gemini",300,clock=clock,env=env)
-assert [n for n,*_ in service.fallback_providers()]==["groq","mistral"]
+assert [n for n,*_ in service.fallback_providers()]==["groq","openrouter","mistral"]
 assert service.generate_slide_data("Japanese management",2,lang="en")[1]["points"]==body["points"]
-assert [a[0] for a in events]==["gemini","post","post"]
+assert [a[0] for a in events]==["gemini","post","post","post"]
 events.clear()
 service.primary="groq"
 assert service.generate_slide_data("Japanese management",2,lang="en")[1]["points"]==body["points"]
 assert [a[0] for a in events]==["post"]  # broken model stays quarantined
 events.clear()
-service.primary="gemini";env["RESEARCH"]="1"
+service.primary="gemini";env["RESEARCH"]="1";env["GOOGLE_SEARCH"]="1"
 assert not service.research_topic("Japan")
 assert service._search_off_until==clock.now+600
 assert not service.research_topic("Japan") and len(events)==1

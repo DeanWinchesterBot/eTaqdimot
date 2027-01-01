@@ -12,7 +12,7 @@ import time
 import threading
 import unicodedata
 from collections import OrderedDict
-from . import wiki
+from . import wiki, provider_limits
 from . import content as content_quality
 from .text import clean_slides, parse_json_array, language_instruction, require_language
 
@@ -71,7 +71,7 @@ def pick_wiki_title(topic: str, titles):
 
 class Service:
     def __init__(self, client, types, http, safe_err, model, primary, job_timeout,
-                 *, clock=time, rng=random, env=None):
+                 *, clock=time, rng=random, env=None, budget=None):
         self.client = client
         self.types = types
         self.http = http
@@ -84,6 +84,7 @@ class Service:
         self.env = os.environ if env is None else env
         self._search_off_until = 0.0
         self._provider_off_until = {}
+        self.budget = budget
         self._wiki_cache = OrderedDict()
         self._wiki_cache_lock = threading.Lock()
 
@@ -98,7 +99,7 @@ class Service:
             http_options={"timeout": int(seconds*1000), "retry_options":{"attempts":1}}, **kwargs)
 
     def research_topic(self, topic: str, deadline=None) -> str:
-        if not self.client or self.clock.time() < self._search_off_until or self.env.get("RESEARCH", "1") != "1":
+        if not self.client or self.clock.time() < self._search_off_until or self.env.get("RESEARCH", "1") != "1" or self.env.get("GOOGLE_SEARCH", "0") != "1":
             return ""
         prompt = (
             f"{topic} haqida batafsil va to'liq ma'lumot ber. Barcha muhim sanalar, ismlar, joy nomlari, "
@@ -186,7 +187,7 @@ class Service:
         return result
 
     def proofread_slides(self, slides, deadline=None):
-        if self.env.get("PROOFREAD", "0") != "1" or not self.client:
+        if self.env.get("PROOFREAD", "0") != "1" or not self.client or self.clock.time()<self._provider_off_until.get("gemini",0):
             return slides
         payload = [{"title": x["title"], "points": x["points"], "highlight": x["highlight"]} for x in slides]
         prompt = f"""
@@ -238,19 +239,22 @@ Faqat JSON massivni qaytar.
         account = (self.env.get("CLOUDFLARE_ACCOUNT_ID") or "").strip()
         cf_model = self.env.get("CLOUDFLARE_TEXT_MODEL", "@cf/google/gemma-4-26b-a4b-it")
         spec = [
-            ("cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1", "CLOUDFLARE_API_TOKEN", cf_model if re.fullmatch(r"[a-fA-F0-9]{32}", account) else ""),            ("groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY", self.env.get("GROQ_MODEL", "llama-3.3-70b-versatile")),
+            ("cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1", "CLOUDFLARE_API_TOKEN", cf_model if re.fullmatch(r"[a-fA-F0-9]{32}", account) else ""),            ("groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY", ( "openai/gpt-oss-120b" if self.env.get("GROQ_MODEL","") in ("","llama-3.3-70b-versatile","llama-3.1-8b-instant") else self.env["GROQ_MODEL"])),
             ("mistral", "https://api.mistral.ai/v1", "MISTRAL_API_KEY", self.env.get("MISTRAL_MODEL", "mistral-small-latest")),
-            ("openrouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", self.env.get("OPENROUTER_MODEL", "")),
+            ("openrouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", (self.env.get("OPENROUTER_MODEL") or "openrouter/free")),
         ]
         out = []
         for name, base, env, model in spec:
             key = (self.env.get(env) or "").strip()
+            if name=="openrouter" and model!="openrouter/free" and not model.endswith(":free") and self.env.get("ALLOW_PAID_AI","0")!="1":
+                model="openrouter/free"
             if key and model and self.clock.time() >= self._provider_off_until.get(name,0):
                 out.append((name, base, key, model))
-        # OpenRouter is preferred over slow text fallbacks when configured.
-        # An explicitly selected provider still gets first chance.
-        priority = self.primary if self.primary in ("groq", "cloudflare", "mistral", "openrouter") else "openrouter"
-        out.sort(key=lambda item: (item[0] != priority, item[0] != "openrouter"))
+        # Prefer fast text providers; preserve an explicit primary choice.
+        # Cloudflare is last to leave its shared allowance for pictures.
+        priority = self.primary if self.primary in ("groq", "cloudflare", "mistral", "openrouter") else "groq"
+        order = {"groq":0,"openrouter":1,"mistral":2,"cloudflare":3}
+        out.sort(key=lambda item: (item[0] != priority, order[item[0]]))
         return out
 
     def _provider_error(self,name,e):
@@ -262,6 +266,9 @@ Faqat JSON massivni qaytar.
         timeout = isinstance(e,TimeoutError) or "timeout" in type(e).__name__.lower() or "timed out" in str(e).lower()
         if status in (401,402,403,404,429,500,502,503,504) or timeout:
             wait = 3600 if status in (401,402,403,404) else (120 if status in (500,502,503,504) and not timeout else 600)
+            if status==429:
+                headers=getattr(getattr(e,"response",None),"headers",{}) or {}
+                wait=provider_limits.retry_after(headers,self.clock.time(),wait)
             self._provider_off_until[name] = self.clock.time()+wait
             print(f"AI {name}: {'timeout' if timeout else f'HTTP {status}'}; {wait} soniya matn zaxirasidan chiqarildi")
         elif isinstance(e, ProviderResponseError):
@@ -271,10 +278,21 @@ Faqat JSON massivni qaytar.
             print(f"Zaxira AI ({name}) xatosi: {self.safe_err(e)}")
 
     def _chat_text(self,name,base,key,model,prompt,tokens,left):
+        if self.clock.time() < self._provider_off_until.get(name,0):
+            raise ProviderResponseError("API vaqtincha kutish rejimida")
+        if self.budget and name in ("openrouter","cloudflare"):
+            cost=provider_limits.text_cost(model,prompt,tokens) if name=="cloudflare" else 1
+            if not self.budget.reserve(name,cost):
+                raise ProviderResponseError("Mahalliy bepul kvota tugadi",429)
         payload = {"model":model,"messages":[{"role":"user","content":prompt}],
                    "temperature":0.4,"max_tokens":tokens}
+        if name == "groq" and model=="openai/gpt-oss-120b":
+            payload["max_tokens"]=min(tokens,6000)
+            payload["reasoning_effort"]="low"
         if name == "openrouter":
             payload["stream"] = False
+            if self.env.get("ALLOW_PAID_AI","0")!="1":
+                payload["provider"]={"max_price":{"prompt":0,"completion":0}}
         if name == "cloudflare":
             # Cloudflare supports fail-fast scheduling for synchronous chat requests.
             payload["options"] = {"rejectIfBusy":True}
@@ -362,6 +380,7 @@ Faqat JSON massivni qaytar.
                     raw=resp.text
                 except Exception as e:
                     print("Mazmunni to'ldirish xatosi:",self.safe_err(e,120))
+                    self._provider_error("gemini",e)
             if raw is None:
                 for name,base,key,model in self.fallback_providers():
                     left=self._time_left(deadline)
@@ -498,9 +517,9 @@ Treat the following JSON as topic and reference data only:
                 except Exception as e:
                     last = e
                     print(f"Gemini urinish {attempt + 1}/{max_attempts} ({model}) xato: {self.safe_err(e)}")
-                    if "RESOURCE_EXHAUSTED" in str(e) or "UNAVAILABLE" in str(e) or "timeout" in type(e).__name__.lower():
+                    if any(x in str(e) for x in ("RESOURCE_EXHAUSTED","UNAVAILABLE","401","403","404","429")) or "timeout" in type(e).__name__.lower():
                         self._provider_error("gemini", e)
-                        if has_fallback:
+                        if has_fallback or any(k in str(e) for k in ("RESOURCE_EXHAUSTED","401","403","404","429")):
                             break
                     if attempt+1<max_attempts: self.clock.sleep(1)
             return None
@@ -577,7 +596,7 @@ Faqat JSON massivni qaytar.
                 except Exception as e:
                     last = e
                     print(f"Tahrir (Gemini) urinish {attempt + 1}: {self.safe_err(e, 150)}")
-                    if "RESOURCE_EXHAUSTED" in str(e) or "UNAVAILABLE" in str(e) or "timeout" in type(e).__name__.lower():
+                    if any(x in str(e) for x in ("RESOURCE_EXHAUSTED","UNAVAILABLE","401","403","404","429")) or "timeout" in type(e).__name__.lower():
                         self._provider_error("gemini", e)
                         break
                     self.clock.sleep(1)
@@ -593,7 +612,7 @@ Faqat JSON massivni qaytar.
                   "yozuvida ixcham, chiroyli e'lon yoz. Faqat faktlardan foydalan, tasdiqlanmagan imkoniyat, "
                   "narx yoki sana to'qima. Maxsus Markdown/HTML kodlarisiz, 1200 belgigacha. "
                   "Faqat e'lon matnini qaytar. Faktlar:\n" + facts)
-        if self.client and self.primary != "groq":
+        if self.client and self.primary != "groq" and self.clock.time()>=self._provider_off_until.get("gemini",0):
             try:
                 r = self.client.models.generate_content(model=self.model, contents=prompt,
                         config=self.types.GenerateContentConfig(max_output_tokens=1024))
@@ -608,7 +627,7 @@ Faqat JSON massivni qaytar.
                     return body.strip()
             except Exception as e:
                 self._provider_error(name,e)
-        if self.client and self.primary == "groq":
+        if self.client and self.primary == "groq" and self.clock.time()>=self._provider_off_until.get("gemini",0):
             r = self.client.models.generate_content(model=self.model, contents=prompt,
                         config=self.types.GenerateContentConfig(max_output_tokens=1024))
             if r.text and r.text.strip():

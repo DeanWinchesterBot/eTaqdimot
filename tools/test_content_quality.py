@@ -52,17 +52,25 @@ class Response:
 def get(url, **kw):
     calls.append(url)
     if "pixabay.com/api" in url:
-        return Response({"hits":[{"tags":"office, people","webformatURL":"bad"}, {"tags":"Japanese automobile factory assembly","webformatURL":"good"}]})
+        return Response({"hits":[{"tags":"office, people","webformatURL":"https://cdn.pixabay.com/bad"}, {"tags":"Japanese automobile factory assembly","webformatURL":"https://cdn.pixabay.com/good"}]})
     if "pexels.com/v1" in url:
-        return Response({"photos":[{"alt":"American automobile factory assembly","src":{"large":"bad"}}]})
-    if url=="good": return Response(data=b"x"*2000)
+        return Response({"photos":[{"alt":"American automobile factory assembly","src":{"large":"https://images.pexels.com/bad"}}]})
+    if url=="https://cdn.pixabay.com/good": return Response(data=b"x"*2000)
     raise AssertionError("irrelevant photo downloaded")
 ns=dict(_photo_slots=threading.BoundedSemaphore(1),MB=1048576,resources=N(bounded_chunks=lambda r,limit:r.iter_content(limit),compact_photo=lambda raw,**kw:raw),image_quality=images,requests=N(get=get),PIXABAY_API_KEY="fake",PEXELS_API_KEY="fake",safe_err=str, _ctx=threading.local(), math=math)
-names=["_fetch_relevant_image","image_from_pixabay","image_from_pexels"]
+import sqlite3
+from etaqdimot import provider_limits
+db=sqlite3.connect(":memory:")
+db.execute("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)")
+lock=threading.Lock()
+ns["stock_search"]=provider_limits.StockSearch(db,lock,provider_limits.Budget(db,lock))
+names=["_fetch_relevant_image","_stock_result","image_from_pixabay","image_from_pexels"]
 exec(compile(ast.Module(body=[nodes[n] for n in names],type_ignores=[]),"<quality regression>","exec"),ns)
-assert ns["image_from_pixabay"](q)==b"x"*2000
+assert ns["image_from_pixabay"](q)[0]==b"x"*2000
+assert ns["image_from_pixabay"](q)[1]["license"]=="Pixabay Content License"
+assert sum("pixabay.com/api" in c for c in calls)==1
 assert ns["image_from_pexels"](q) is None
-assert "bad" not in calls
+assert not any(c.endswith("/bad") for c in calls)
 assert pptx_renderer.count_lines("日本語"*50,18,3)>1
 assert pptx_renderer.count_lines("X"*300,18,3)>1
 assert not pptx_renderer.content_image_fits({"points":["x"*1200]*3})
