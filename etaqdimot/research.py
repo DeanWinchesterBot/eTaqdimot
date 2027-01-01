@@ -6,12 +6,12 @@ import re
 import time
 import unicodedata
 import threading
-from collections import OrderedDict
+from collections import OrderedDict, Counter
 from urllib.parse import urlencode, quote, unquote, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError
 from lxml import html
-from . import wiki, content
+from . import wiki, content, images as image_quality
 from .text import require_language
 
 LANG = {"uz":"uz", "uzc":"uz", "uzn":"uz", "ru":"ru", "en":"en"}
@@ -26,11 +26,15 @@ SKIP = re.compile(r"^(?:manbalar|adabiyotlar|havolalar|yana qarang|izohlar|qaran
 STOP = set("va bilan haqida mavzusi asoslari the of and in a an for on about и в о об по".split())
 # Decimal points, abbreviations and initials are protected before sentence splitting.
 ABBR = re.compile(r"\b(?:[A-ZА-ЯЁ]|[IVX]+|Mr|Dr|Prof|St|etc|mas|yaʼni|mil|avv|г|им|т|д|рис)\.",re.I)
-HOSTS = {f"{lang}.{project}.org" for lang in set(LANG.values()) for project in ("wikipedia","wikibooks")} | {"commons.wikimedia.org","upload.wikimedia.org","thumb.wikimedia.org"}
+HOSTS = {f"{lang}.{project}.org" for lang in set(LANG.values()) for project in ("wikipedia","wikibooks","wikiversity")} | {"commons.wikimedia.org","upload.wikimedia.org","thumb.wikimedia.org","api.openverse.org"}
 MAX_HTML = 1_500_000
 MAX_JSON = 200_000
 UA = "eTaqdimotBot/2.0 (https://t.me/eTaqdimot_bot; source-attributed education)"
 class InsufficientResearch(RuntimeError): pass
+
+# Independent search provider has its own cooldown, never bypass Wikimedia limits.
+openverse_gate = wiki.Gate()
+
 
 def norm(s):
     s=unicodedata.normalize("NFKD",str(s).casefold())
@@ -52,7 +56,7 @@ def sentences(s):
     for x in re.split(r"(?<=[.!?])\s+(?=[«“\"'A-ZА-ЯЁʻʼ0-9])",s):
         x=x.replace("\uFFF0",".").strip()
         n=content._depth(x)
-        if 12<=n<=65 and len(x)<=530 and x[-1:] in ".!?":
+        if 7<=n<=65 and len(x)<=530 and x[-1:] in ".!?":
             yield x
 
 class SafeRedirect(HTTPRedirectHandler):
@@ -69,11 +73,12 @@ def fetch(url, params, deadline, limit):
     u=urlsplit(url)
     if u.scheme!="https" or u.hostname not in HOSTS or u.username or u.password or u.port not in (None,443):
         raise InsufficientResearch("Unsupported source")
+    gate=openverse_gate if u.hostname=="api.openverse.org" else wiki.gate
     remaining=deadline-time.monotonic()
-    if remaining<1 or not wiki.gate.lock.acquire(timeout=min(2,remaining)):
+    if remaining<1 or not gate.lock.acquire(timeout=min(2,remaining)):
         raise InsufficientResearch("Research busy")
     try:
-        if wiki.gate.blocked(): raise InsufficientResearch("Wikimedia cooldown")
+        if gate.blocked(): raise InsufficientResearch("Source cooldown")
         if params: url+="?"+urlencode(params)
         req=Request(url,headers={"User-Agent":UA,"Accept":"application/json, text/html"})
         try:
@@ -90,14 +95,60 @@ def fetch(url, params, deadline, limit):
             if e.code==429:
                 try: wait=int(e.headers.get("Retry-After","600"))
                 except (ValueError,TypeError): wait=600
-                wiki.gate.until=wiki.gate.clock.monotonic()+max(600,min(3600,wait))
+                gate.until=gate.clock.monotonic()+max(600,min(86400,wait))
             raise
     finally:
-        wiki.gate.lock.release()
+        gate.lock.release()
+
+def query_variants(topic, language):
+    first=ALIASES.get(norm(topic),{}).get(language,topic)
+    result=[first]
+    # Only strip generic request suffixes; never remove an actual subject word.
+    if language=="uz":
+        q=re.sub(r"\s+(?:sohasi bilimlari|fani asoslari|mavzusi haqida|haqida ma[ʼʻ’']?lumot|mavzusi|haqida|asoslari)$","",first,flags=re.I).strip()
+        if q and q!=first:result.append(q)
+    return result
+
+def linked_titles(raw, topic):
+    root=html.fromstring(raw)
+    scores=Counter()
+    anchors=terms(topic)
+    for a in root.xpath('//section//p//a[@rel="mw:WikiLink"]')[:300]:
+        href=a.get("href","")
+        if not href.startswith("./") or "#" in href or ":" in href:continue
+        title=unquote(href[2:]).replace("_"," ").strip()
+        label=clean(a.text_content())
+        if not 3<=len(title)<=90 or not terms(title) or re.search(r"^\d|\byil\b",title,re.I):continue
+        if not terms(label)&terms(title):continue
+        # Links in real prose are evidence of relationship, not independent proof.
+        if norm(title)==norm(topic):continue
+        scores[title]+=1+2*len(anchors&terms(title))+(1 if len(terms(title))>=2 else 0)
+    return [t for t,_ in scores.most_common(8)]
+
+def groups(rows):
+    """Consume adjacent complete sentences; count the exact displayed text."""
+    i=0
+    while i<len(rows):
+        # 3 or 4 complete paragraphs; allow short neighboring sentences to join.
+        points=[]
+        j=i
+        while j<len(rows) and len(points)<3:
+            point=rows[j]
+            j+=1
+            while content._depth(content.explanation(point))<12 and j<len(rows) and len(point)+len(rows[j])<=530:
+                point+=" "+rows[j];j+=1
+            points.append(point)
+        if len(points)==3:
+            depth=sum(content._depth(content.explanation(x)) for x in points)
+            if 48<=depth<=98 and all(content._depth(content.explanation(x))>=12 for x in points):
+                yield points
+                i=j
+                continue
+        i+=1
 
 def relevant(query,title):
     q,t=terms(query),terms(title)
-    return bool(q) and q<=t and len(t-q)<=3
+    return bool(q) and q<=t and (q==t if len(q)==1 else len(t-q)<=2)
 
 def sections(raw, intro):
     root=html.fromstring(raw)
@@ -126,7 +177,7 @@ def sections(raw, intro):
                     if "/wikipedia/commons/" not in src or ":" not in resource: continue
                     name=unquote(resource.split(":",1)[1]).replace("_"," ").strip()
                     caption=clean(" ".join(f.xpath("./figcaption//text()")))
-                    if name and len(name)<=180 and re.search(r"\.(?:jpe?g|png)$",name,re.I):
+                    if name and len(name)<=180 and re.search(r"\.(?:jpe?g|png|svg)$",name,re.I):
                         images.append((name,caption[:250]))
             result.append((heading[:90],rows[:70],images[:3]))
     return result
@@ -135,11 +186,19 @@ class Engine:
     def __init__(self, fetcher=fetch):
         self.fetch=fetcher
         self.cache=OrderedDict()
+        self.cache_sizes={}
+        self.page_cache=OrderedDict()
         self.lock=threading.Lock()
     def _get_json(self,host,params,deadline):
         return json.loads(self.fetch(f"https://{host}/w/api.php",{"action":"query","format":"json","formatversion":2,**params},deadline,MAX_JSON))
     def _pages(self,host,query,deadline,search=False):
-        params={"prop":"info|pageprops","inprop":"url","meta":"siteinfo","siprop":"rightsinfo","redirects":"1"}
+        cache_key=(host,query,search)
+        with self.lock:
+            entry=self.page_cache.get(cache_key)
+            if entry and time.monotonic()-entry[0]<300:
+                self.page_cache.move_to_end(cache_key)
+                return entry[1]
+        params={"prop":"info|pageprops|langlinks|pageimages","piprop":"name","pilicense":"free","lllang":"en","lllimit":1,"inprop":"url","meta":"siteinfo","siprop":"rightsinfo","redirects":"1"}
         params.update({"generator":"search","gsrsearch":query,"gsrnamespace":0,"gsrlimit":5} if search else {"titles":query})
         result=self._get_json(host,params,deadline).get("query",{})
         rights=result.get("rightsinfo",{})
@@ -153,6 +212,10 @@ class Engine:
             if not page.get("title") or not page.get("pageid") or not page.get("lastrevid"): continue
             if search and not relevant(query,page["title"]): continue
             pages.append((page,license_url))
+        with self.lock:
+            self.page_cache[cache_key]=(time.monotonic(),pages)
+            self.page_cache.move_to_end(cache_key)
+            while len(self.page_cache)>24:self.page_cache.popitem(last=False)
         return pages
     def _article(self,host,page,license_url,deadline,language):
         title=page["title"]
@@ -167,43 +230,85 @@ class Engine:
         raw=self.fetch(path,None,deadline,MAX_HTML)
         blocks=sections(raw,WORDS[language][0])
         # The article lead image is attached to the exact title, not guessed from a query.
-        lead=page.get("pageprops",{}).get("page_image_free","").replace("_"," ")
-        if blocks and blocks[0][0]==WORDS[language][0] and lead and len(lead)<=180 and re.search(r"\.(?:jpe?g|png)$",lead,re.I):
+        lead=(page.get("pageimage") or page.get("pageprops",{}).get("page_image_free","")).replace("_"," ")
+        if blocks and blocks[0][0]==WORDS[language][0] and lead and len(lead)<=180 and re.search(r"\.(?:jpe?g|png|svg)$",lead,re.I):
             blocks[0][2].insert(0,(lead,title))
         source={"title":title,"url":f"https://{host}/wiki/Special:PermanentLink/{int(rev)}",
                 "authors":f"https://{host}/w/index.php?title={quote(title.replace(' ','_'))}&action=history",
-                "license":license_url,"project":host}
+                "license":license_url,"project":host,"english_title":next((x.get("title","") for x in page.get("langlinks",[]) if x.get("lang")=="en"),""),"related":linked_titles(raw,title)}
         article=(source,blocks)
         with self.lock:
             self.cache[key]=article
             self.cache.move_to_end(key)
-            while len(self.cache)>8:self.cache.popitem(last=False)
+            self.cache_sizes[key]=len(json.dumps(article,ensure_ascii=False).encode("utf-8"))
+            while len(self.cache)>8 or sum(self.cache_sizes.values())>2*1024*1024:
+                old,_=self.cache.popitem(last=False)
+                self.cache_sizes.pop(old,None)
         return article
     def generate(self, topic, count, lang, seconds=30):
         language=LANG.get(lang)
         if not language or not 3<=count<=25 or not topic.strip() or "|" in topic or len(topic)>200: raise InsufficientResearch("Unsupported language or count")
         if seconds<3:raise InsufficientResearch("Research deadline")
         deadline=time.monotonic()+min(45,seconds)
-        query=ALIASES.get(norm(topic),{}).get(language,topic)
-        # Direct title first, then conservative search; a second wiki project if data is sparse.
+        queries=query_variants(topic,language)
+        # Exact, narrow mathematical topic: fully deterministic, derived examples.
+        # This is educational material, not a claim that it was scraped from a page.
+        if language=="uz" and norm(queries[-1])=="pifagor teoremasi" and count<=10:
+            from .research_math import pythagoras
+            deck=pythagoras(topic,count)
+            require_language(deck,language)
+            return deck
         articles=[]; seen=set()
-        for project in ("wikipedia","wikibooks"):
+        projects=("wikipedia","wikibooks","wikiversity") if language!="uz" else ("wikipedia","wikibooks")
+        def collect(host,query,search=False,related=False):
+            if time.monotonic()>deadline-2 or wiki.gate.blocked():return
+            try: pages=self._pages(host,query,deadline,search)
+            except Exception:return
+            for page,license_url in pages[:3]:
+                ident=(host,page["pageid"])
+                if ident in seen:continue
+                seen.add(ident)
+                try:
+                    article=self._article(host,page,license_url,deadline,language)
+                    if article[1]:
+                        if related: article=({**article[0],"context_source":True},article[1])
+                        articles.append(article)
+                except Exception:continue
+        def ready():
+            if not articles:return None
+            try:return assemble(topic,count,language,articles)
+            except (InsufficientResearch,ValueError):return None
+        for project in projects:
             host=f"{language}.{project}.org"
-            for search in (False,True):
-                if time.monotonic()>deadline-2:break
-                try: pages=self._pages(host,query,deadline,search)
-                except Exception: continue
-                for page,license_url in pages[:3]:
-                    ident=(host,page["pageid"])
-                    if ident in seen:continue
-                    seen.add(ident)
-                    try:
-                        article=self._article(host,page,license_url,deadline,language)
-                        if article[1]:articles.append(article)
-                        return assemble(topic,count,language,articles)
-                    except Exception:continue
-            if wiki.gate.blocked():break
+            for query in queries:
+                for search in (False,True):
+                    collect(host,query,search)
+                    deck=ready()
+                    if deck:return deck
+            if wiki.gate.blocked() or time.monotonic()>deadline-2:break
+        # Related source expansion only from links in a directly relevant article.
+        # Keep at least half of content in primary sources; no unrelated filler.
+        if articles:
+            primary=articles[0][0]
+            for title in primary.get("related",[])[:4]:
+                collect(primary["project"],title,related=True)
+                deck=ready()
+                if deck:return deck
         raise InsufficientResearch("Not enough relevant, same-language licensed evidence")
+
+
+def language_ok(text,language):
+    words=re.findall(r"[^\W\d_]+",text.casefold())
+    if not words:return False
+    letters=[c for c in text if c.isalpha()]
+    cyr=sum("CYRILLIC" in unicodedata.name(c,"") for c in letters)
+    if language=="ru":return cyr>=len(letters)*.48
+    if cyr>len(letters)*.28:return False
+    if language=="uz":
+        english=sum(w in {"the","and","of","with","that","from","is","are","was","were","for","in","to","by","as","has","have","an","this","it","not","be","a","should","will"} for w in words)
+        uzbek=sum(w in {"va","ham","uchun","bilan","bu","esa","orqali","yoki","boʻlgan","edi","bir","shuningdek"} or w.endswith(("ning","lar","lari","dan","dagi","gan","ishi")) for w in words)
+        if english>=4 and uzbek<2:return False
+    return True
 
 def assemble(topic,count,language,articles):
     # Pick entire source sentences, preserving their order and factual wording.
@@ -213,13 +318,12 @@ def assemble(topic,count,language,articles):
         for heading,rows,images in blocks:
             unique=[]
             for row in rows:
+                if not language_ok(row,language):continue
                 signature=terms(row)
                 if not signature or any(len(signature&old)/max(1,len(signature|old))>.75 for old in seen):continue
                 seen.append(signature);unique.append(row)
             # Adjacent sentences from a single section. No invented headings or filler.
-            for i in range(0,len(unique)-2,3):
-                points=unique[i:i+3]
-                if not 48<=sum(content._depth(x) for x in points)<=98:continue
+            for points in groups(unique):
                 words={w[:5] for w in terms(heading+" "+" ".join(points))}
                 matched=[]
                 for name,caption in images:
@@ -230,6 +334,12 @@ def assemble(topic,count,language,articles):
                         matched.append((name,len(overlap)))
                 matched.sort(key=lambda x:-x[1])
                 candidates.append((source,heading,points,[n for n,_ in matched]))
+    # Related pages are clearly labeled and cannot dominate the deck.
+    primary=[c for c in candidates if not c[0].get("context_source")]
+    related=[c for c in candidates if c[0].get("context_source")]
+    if len(primary)<(count-1+1)//2:raise InsufficientResearch("Too little primary topic evidence")
+    allowed=max(0,count-1-len(primary))
+    candidates=primary+related[:allowed]
     if len(candidates)<count-1: raise InsufficientResearch("Too few distinct detailed sections")
     # Disjoint chronological bins spread across the source. Alternating bins favor
     # well-matched documentary visuals, without sacrificing the depth threshold.
@@ -255,7 +365,9 @@ def assemble(topic,count,language,articles):
     for idx in indexes:
         source,heading,points,images=candidates[idx]
         heading_counts[heading]=heading_counts.get(heading,0)+1
-        if selected_headings.count(heading)==1 or heading_counts[heading]==1 and heading==WORDS[language][0]:
+        if source.get("context_source") and heading==WORDS[language][0]:
+            title=source["title"]
+        elif selected_headings.count(heading)==1 or heading_counts[heading]==1 and heading==WORDS[language][0]:
             title=heading
         else:
             # Source-derived headline, never generic numbering or invented classification.
@@ -264,15 +376,33 @@ def assemble(topic,count,language,articles):
         image=next((n for n in images if n not in used_images),"")
         if image:used_images.add(image)
         cards.append({"title":title[:120],"points":points,"highlight":f"{WORDS[language][1]}: {source['title']} · CC BY-SA"[:150],
-                      "source_ref":source,"image_query":"","image_entity":"",
-                      "research_image":image})
+                      "source_ref":{k:v for k,v in source.items() if k not in ("related","english_title")},"image_query":"","image_entity":"",
+                      "research_image":image,
+                      "research_images":[n for n in images if n!=image][:2],
+                      "research_query":photo_query(source,heading,language,points,first=idx==indexes[0])})
     content.require_detailed(cards,count)
     require_language(cards,language)
     return cards
 
+def photo_query(source,heading,language,points,first=False):
+    title=source["title"]
+    if heading==WORDS[language][0]:
+        if first:return (source.get("english_title") or title)[:100]
+        # Subsequent introductory extracts must name a specific concept in the text.
+        body=terms(" ".join(points))
+        for link in source.get("related",[]):
+            if terms(link) and terms(link)<=body:
+                return (title+" "+link)[:100]
+        return ""
+    # A vague heading (e.g. History) alone would otherwise match unrelated images.
+    if len(terms(heading))<2:return ""
+    return (title+" "+heading)[:100]
+
 def source_notes(item):
     ref=item.get("source_ref")
     if not isinstance(ref,dict):return ""
+    if ref.get("origin")=="computed":
+        return ("Original educational explanation and mathematical derivation. Related reading (not a quoted source): "+str(ref.get("url","")))
     # All field values are metadata from the pinned, permitted source.
     return ("Source excerpt (selected and rearranged; CC BY-SA)\n"
             + str(ref.get("title",""))+"\n"+str(ref.get("url",""))+"\n"
@@ -280,7 +410,7 @@ def source_notes(item):
 
 def commons_photo(name, deadline, fetcher=fetch):
     """Resolve an exact article-linked file; validate reuse rights and origin before download."""
-    if not name or len(name)>180 or not re.search(r"\.(?:jpe?g|png)$",name,re.I): return None
+    if not name or len(name)>180 or not re.search(r"\.(?:jpe?g|png|svg)$",name,re.I): return None
     params={"action":"query","format":"json","formatversion":2,"titles":"File:"+name,
             "prop":"imageinfo","iiprop":"url|mime|size|extmetadata","iiurlwidth":850}
     try:
@@ -295,8 +425,12 @@ def commons_photo(name, deadline, fetcher=fetch):
             except (ValueError,TypeError):return ""
         license_name=value("LicenseShortName").casefold()
         if not (license_name in ("public domain","cc0","cc0 1.0") or re.fullmatch(r"cc by(?:-sa)? (?:[1234]\.0|2\.5)",license_name)):return None
-        if info.get("mime") not in ("image/jpeg","image/png") or info.get("width",0)<300:return None
-        url=info.get("thumburl") or info.get("url") or ""
+        if info.get("mime") not in ("image/jpeg","image/png","image/svg+xml") or info.get("width",0)<250:return None
+        if info.get("mime")=="image/svg+xml":
+            # Vector diagrams are rendered by Wikimedia; never parse external SVG locally.
+            url=info.get("thumburl","")
+            if not urlsplit(url).path.lower().endswith(".png"):return None
+        else:url=info.get("thumburl") or info.get("url") or ""
         host=urlsplit(url).hostname
         if host not in ("upload.wikimedia.org","thumb.wikimedia.org"):return None
         raw=fetcher(url,None,deadline,4*1024*1024)
@@ -307,3 +441,81 @@ def commons_photo(name, deadline, fetcher=fetch):
                 "license_url":value("LicenseUrl")[:200],"title":page["title"][:160]}
         return photo,credit
     except Exception:return None
+
+def _photo_match(query,title):
+    # Filename/title only: description keywords alone do not establish identity.
+    q=image_quality._terms(query)
+    t=image_quality._terms(title)
+    return bool(q) and q<=t and len(t-q)<=10
+
+def commons_names(query,deadline,fetcher=fetch):
+    if not query or len(query)>100:return []
+    params={"action":"query","format":"json","formatversion":2,"list":"search",
+            "srnamespace":6,"srsearch":query,"srlimit":8}
+    try:
+        result=json.loads(fetcher("https://commons.wikimedia.org/w/api.php",params,deadline,MAX_JSON))
+        names=[]
+        for row in result.get("query",{}).get("search",[]):
+            title=row.get("title","")
+            if not title.startswith("File:"):continue
+            name=title[5:]
+            if _photo_match(query,name) and re.search(r"\.(?:jpe?g|png|svg)$",name,re.I):names.append(name)
+        return names[:3]
+    except Exception:return []
+
+def openverse_names(query,deadline,fetcher=fetch):
+    """Independent discovery, but verify original Commons rights before reuse."""
+    if not query or len(query)>100:return []
+    params={"q":query,"page_size":8,"license":"by,by-sa,cc0,pdm","mature":"false"}
+    try:
+        result=json.loads(fetcher("https://api.openverse.org/v1/images/",params,deadline,MAX_JSON))
+        names=[]
+        for row in result.get("results",[]):
+            if not _photo_match(query,row.get("title","")) or row.get("license") not in ("by","by-sa","cc0","pdm"):continue
+            u=urlsplit(row.get("url",""))
+            # Do not fetch arbitrary URLs supplied by search results. Resolve original
+            # file using Commons API, where license is checked again.
+            if u.scheme!="https" or u.hostname!="upload.wikimedia.org" or u.username or u.password or u.port not in (None,443):continue
+            if not u.path.startswith("/wikipedia/commons/") or "/thumb/" in u.path:continue
+            name=unquote(u.path.rsplit("/",1)[-1]).replace("_"," ")
+            if 0<len(name)<=180 and re.search(r"\.(?:jpe?g|png|svg)$",name,re.I):names.append(name)
+        return list(dict.fromkeys(names))[:3]
+    except Exception:return []
+
+photo_cache=OrderedDict()
+photo_lock=threading.Lock()
+def cached_photo(name,deadline,fetcher=fetch):
+    key=norm(name)
+    # Only production downloads are cached; test fixtures never leak into real cache.
+    if fetcher is fetch:
+        with photo_lock:
+            entry=photo_cache.get(key)
+            if entry and time.monotonic()-entry[0]<1800:
+                photo_cache.move_to_end(key)
+                return entry[1]
+    result=commons_photo(name,deadline,fetcher)
+    if result and fetcher is fetch:
+        with photo_lock:
+            photo_cache[key]=(time.monotonic(),result)
+            photo_cache.move_to_end(key)
+            while len(photo_cache)>8 or sum(len(v[1][0]) for v in photo_cache.values())>2*1024*1024:
+                photo_cache.popitem(last=False)
+    return result
+
+def find_photo(names,query,deadline,fetcher=fetch,accept=None):
+    """Article files first, then tightly matched search; bounded attempts."""
+    tried=set()
+    def attempt(candidates):
+        for name in candidates:
+            if len(tried)>=4 or time.monotonic()>deadline-1:break
+            key=norm(name)
+            if not key or key in tried:continue
+            tried.add(key)
+            item=cached_photo(name,deadline,fetcher)
+            if item and (accept is None or accept(item[0])):return item
+        return None
+    result=attempt(names[:3])
+    if result or not query or time.monotonic()>deadline-3 or wiki.gate.blocked():return result
+    result=attempt(commons_names(query,deadline,fetcher))
+    if result or len(tried)>=4 or time.monotonic()>deadline-3 or wiki.gate.blocked():return result
+    return attempt(openverse_names(query,deadline,fetcher))

@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 import hashlib
+import json
 from concurrent.futures import ThreadPoolExecutor
 
 from pptx import Presentation
@@ -697,9 +698,15 @@ class Renderer:
                 if not 0 < idx < last:
                     continue
                 if research_only:
+                    diagram=item.get("research_diagram",[])
                     name=item.get("research_image","")
-                    if not name: continue
-                    query,entity="commons-file:"+name,""
+                    alternatives=item.get("research_images",[])[:2]
+                    fallback=item.get("research_query","")
+                    if diagram:
+                        query,entity="research-diagram","local"
+                    else:
+                        if not name and not alternatives and not fallback: continue
+                        query,entity="research-photo:"+json.dumps({"names":[x for x in [name,*alternatives] if x],"query":fallback},ensure_ascii=False),name
                 else:
                     query, entity = image_quality.request_for(item, (render_meta or {}).get("topic", slides_data[0]["title"]), idx)
                 fits = studio_photo_fits(t, item, idx+1) if t.get("studio") else content_image_fits(item)
@@ -719,11 +726,23 @@ class Renderer:
                 # network deadline cannot concentrate successful photos up front.
                 search_order, scheduled = [], set()
                 while len(search_order) < len(tasks):
-                    task = image_quality.next_unfilled_task(tasks, {}, scheduled)
+                    pool=tasks
+                    if research_only:
+                        # Known documentary images and local diagrams before uncertain searches.
+                        known=[t for t in tasks if t[1] and t[0] not in scheduled]
+                        if known:pool=known
+                    task = image_quality.next_unfilled_task(pool, {}, scheduled)
                     search_order.append(task)
                     scheduled.add(task[0])
+                def load_photo(task):
+                    if research_only and task[2]=="research-diagram":
+                        from .research_math import render_triangle
+                        idx,_,_,filename=task
+                        return (idx,filename if render_triangle(slides_data[idx].get("research_diagram"),filename) else None)
+                    deadline=min(photo_deadline,time.monotonic()+(15 if task[1] else 10)) if research_only else photo_deadline
+                    return self.download_image(task, deadline, claimed, claim_lock)
                 with ThreadPoolExecutor(max_workers=1 if research_only else 2) as ex:
-                    for done, (idx, path) in enumerate(ex.map(lambda task: self.download_image(task, photo_deadline, claimed, claim_lock), search_order),1):
+                    for done, (idx, path) in enumerate(ex.map(load_photo, search_order),1):
                         if path:
                             with open(path, "rb") as f:
                                 digest = hashlib.sha256(f.read()).digest()

@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2027-01-01-research-test-v25"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2027-01-01-research-test-v26"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -1239,10 +1239,16 @@ def _generate_slide_data(topic: str, count: int, extra_info: str = "", deadline=
     # Experimental mode is restricted to the existing admin-only TEST setting.
     # Default and LIVE behavior remain exactly as before.
     if os.environ.get("RESEARCH_ENGINE","0") == "1" and is_closed():
-        if extra_info.strip():
-            raise research.InsufficientResearch("Research TEST does not support custom instructions yet")
-        seconds = min(40, deadline-time.time()) if deadline else 40
-        return research_engine.generate(topic,count,lang,seconds)
+        try:
+            if extra_info.strip():
+                raise research.InsufficientResearch("Research TEST does not support custom instructions yet")
+            seconds = min(40, deadline-time.time()) if deadline else 40
+            return research_engine.generate(topic,count,lang,seconds)
+        except research.InsufficientResearch:
+            # Paid/provider fallback is never implicit in keyless TEST mode.
+            if os.environ.get("RESEARCH_AI_FALLBACK","0")!="1":raise
+            if deadline and deadline-time.time()<10:raise
+            print("Research TEST: insufficient evidence; explicit AI fallback enabled")
     return ai_service.generate_slide_data(topic, count, extra_info, deadline, lang)
 
 
@@ -1330,19 +1336,28 @@ def image_from_commons(query: str, entity=""):
 
 def download_single_image(task, deadline=None, claimed=None, claim_lock=None):
     idx, entity, query, filename = task
-    if query.startswith("commons-file:"):
+    if query.startswith(("commons-file:","research-photo:")):
         if os.environ.get("ALLOW_COMMONS","1") != "1": return idx,None
-        result=research.commons_photo(query.removeprefix("commons-file:"),deadline or time.monotonic()+12)
-        if not result:return idx,None
-        data,credit=result
-        if claimed is not None:
-            digest=hashlib.sha256(data).digest()
-            with claim_lock:
-                if digest in claimed:return idx,None
-                claimed.add(digest)
-        with open(filename,"wb") as f:f.write(data)
-        with open(filename+".json","w",encoding="utf-8") as f:json.dump(credit,f,ensure_ascii=False)
-        return idx,filename
+        try:
+            spec=json.loads(query[len("research-photo:"):]) if query.startswith("research-photo:") else {"names":[query.removeprefix("commons-file:")],"query":""}
+            if not isinstance(spec,dict) or not isinstance(spec.get("names"),list):return idx,None
+            names=[n for n in spec["names"][:3] if isinstance(n,str) and len(n)<=180]
+            fallback=spec.get("query","")
+            if not isinstance(fallback,str) or len(fallback)>100:return idx,None
+            def claim(data):
+                if claimed is None:return True
+                digest=hashlib.sha256(data).digest()
+                with claim_lock:
+                    if digest in claimed:return False
+                    claimed.add(digest)
+                return True
+            result=research.find_photo(names,fallback,deadline or time.monotonic()+12,accept=claim)
+            if not result:return idx,None
+            data,credit=result
+            with open(filename,"wb") as f:f.write(data)
+            with open(filename+".json","w",encoding="utf-8") as f:json.dump(credit,f,ensure_ascii=False)
+            return idx,filename
+        except Exception:return idx,None
     if not image_quality.usable_query(query, entity):
         return idx, None
     # Named people, places and artefacts: documentary archives first.
