@@ -81,6 +81,7 @@ Keyin xohlasangiz Ism familiya va qo'shimcha ma'lumot kiritasiz, yoki ▶️ Dav
 📌 Mavzu: {0}	📌 Тема: {0}	📌 Topic: {0}
 📄 Slaydlar: {0} ta	📄 Слайдов: {0}	📄 Slides: {0}
 📄 Slaydlar: {0} bet	📄 Слайдов: {0}	📄 Slides: {0}
+🏫 Tashkilot: {0}	🏫 Организация: {0}	🏫 Organization: {0}
 👤 Ism familiya: {0}	👤 Имя и фамилия: {0}	👤 Full name: {0}
 ℹ️ Qo'shimcha ma'lumot: {0}	ℹ️ Дополнительные сведения: {0}	ℹ️ Extra details: {0}
 🌐 Til: {0}	🌐 Язык: {0}	🌐 Language: {0}

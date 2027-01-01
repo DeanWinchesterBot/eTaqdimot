@@ -50,6 +50,7 @@ let ui=makeSettings();assert.equal(ui.get("title").textContent,"⚙️ Settings"
 ui.get("formats").children[0].onclick();assert.equal(ui.sent.length,0);
 ui.get("formats").children[2].onclick();assert.deepEqual(ui.sent,[{format:"both"}]);
 ui=makeSettings();ui.get("ui").children[1].onclick();assert.deepEqual(ui.sent,[{ui:"ru"}]);
+ui=makeSettings();ui.get("profile").children[0].onclick();assert.deepEqual(ui.sent,[{setting:"profile"}]);
 console.log("PASS: silent settings opening, three UI languages, three output formats, only selection sends");
 // Bonus panels use authenticated API; opening either panel and redeeming do not send chat messages.
 (async()=>{

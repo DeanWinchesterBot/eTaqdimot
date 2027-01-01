@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace as N
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from etaqdimot import research,content,pptx_renderer,design_studio
+from etaqdimot import research,content,pptx_renderer,design_studio,profiles
 from pptx import Presentation
 from urllib.parse import urlsplit
 
@@ -43,7 +43,7 @@ tree=ast.parse((Path(__file__).resolve().parents[1]/"app.py").read_text())
 fn=next(x for x in tree.body if isinstance(x,ast.FunctionDef) and x.name=="_generate_slide_data")
 ns={"os":N(environ={"RESEARCH_ENGINE":"1"}),"is_closed":lambda:False,
     "ai_service":N(generate_slide_data=lambda *args:"original"),"research_engine":N(generate=lambda *args:"research"),
-    "time":N(time=lambda:0),"research":research}
+    "time":N(time=lambda:0),"research":research,"profiles":profiles}
 exec(compile(ast.Module(body=[fn],type_ignores=[]),"<test>","exec"),ns)
 assert ns["_generate_slide_data"]("Solar panels",3)=="original"
 ns["is_closed"]=lambda:True
@@ -192,3 +192,15 @@ assert research.options("TATU, 305-guruh, o'qituvchi: Karimov A.")==((),False)
 assert research.options("titul: Mening universitetim; rasmsiz")==((),True)
 assert research.options("titul: Test; focus: precipitation")== (("precipitation",),False)
 print("PASS: cover metadata is separated from generation and cache")
+
+# Title identity must never be passed into either external generation path.
+ns["os"].environ.clear()
+seen=[]
+ns["ai_service"]=N(generate_slide_data=lambda *a:seen.append(a[2]))
+ns["_generate_slide_data"]("Solar panels",3,profiles.pack("Private College","ordinary instructions"))
+assert seen==["ordinary instructions"]
+ns["os"].environ["RESEARCH_ENGINE"]="1";ns["is_closed"]=lambda:True
+ns["research_engine"]=N(generate=lambda *a,**k:seen.append(k.get("extra_info","")))
+ns["_generate_slide_data"]("Solar panels",3,profiles.pack("Private College",""))
+assert seen[-1]==""
+print("PASS: profile organization not sent to AI or research")

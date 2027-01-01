@@ -35,7 +35,7 @@ from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 
 from etaqdimot import accounts, ai as ai_core, pptx_renderer, database as storage, miniapp, content as content_quality, images as image_quality, backup as backup_core
-from etaqdimot import research, wiki, image_generator, design_studio, announcements, language_menu, interface, pdf as pdf_renderer, resources, security, survey
+from etaqdimot import research, wiki, image_generator, design_studio, announcements, language_menu, interface, pdf as pdf_renderer, resources, security, survey, profiles
 from etaqdimot.text import (
     LANGS, _AUTHOR_LABEL, parse_request, clean_slides, parse_json_array,
     valid_language, language_label, language_instruction, resolve_language, require_language,
@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2027-01-01-research-test-v28"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2027-01-01-profile-test-v29"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -1236,6 +1236,8 @@ research_engine = research.Engine()
 
 
 def _generate_slide_data(topic: str, count: int, extra_info: str = "", deadline=None, lang: str = "uz"):
+    # Private identity is title-only; never send it to an external provider.
+    _, extra_info = profiles.split(extra_info)
     # Experimental mode is restricted to the existing admin-only TEST setting.
     # Default and LIVE behavior remain exactly as before.
     if os.environ.get("RESEARCH_ENGINE","0") == "1" and is_closed():
@@ -2665,11 +2667,13 @@ def draft_summary_text(d: dict, uid: int) -> str:
     tpl = TEMPLATE_BY_ID[cur]["name"] if cur in TEMPLATE_BY_ID else L(uid,"tasodifiy")
     author = h_esc(d.get("author") or "—")
     extra = h_esc(d.get("extra") or "—")
+    organization = h_esc(d.get("organization") or "—")
     return (
         "📝 <b>Taqdimot tayyor qilishga oz qoldi</b>\n\n"
         f"📌 Mavzu: <b>{h_esc(d['topic'])}</b>\n"
         f"📄 Slaydlar: {d['count']} ta\n"
         f"👤 Ism familiya: {author}\n"
+        f"🏫 Tashkilot: {organization}\n"
         f"ℹ️ Qo'shimcha ma'lumot: {extra}\n"
         f"🎨 Shablon: {h_esc(tpl)}\n"
         f"🌐 Til: {h_esc(language_label(d.get('lang') or 'auto'))}\n\n"
@@ -2681,9 +2685,10 @@ def draft_keyboard(d: dict, uid=None):
     B = telebot.types.InlineKeyboardButton
     kb = telebot.types.InlineKeyboardMarkup()
     kb.row(B(L(uid, "👤 Ism familiya" + (" ✅" if d.get("author") else "")), callback_data="draft:author"))
+    kb.row(B("🏫 " + profiles.labels(get_ui_lang(uid))[2] + (" ✅" if d.get("organization") else ""), callback_data="draft:organization"))
     kb.row(B(L(uid, "📝 Qo'shimcha ma'lumotlar" + (" ✅" if d.get("extra") else "")), callback_data="draft:extra"))
     kb.row(B(L(uid, "🎨 Shablon"), callback_data="draft:tpl"), B(L(uid, "🌐 Til"), callback_data="draft:lang"))
-    has_info = bool(d.get("author") or d.get("extra"))
+    has_info = bool(d.get("author") or d.get("extra") or d.get("organization"))
     kb.row(B(L(uid, "🚀 Boshlash" if has_info else "▶️ Davom etish"), callback_data="draft:go"),
            B(L(uid, "❌ Bekor qilish"), callback_data="draft:cancel"))
     return kb
@@ -3823,6 +3828,7 @@ if bot:
             reply_markup=main_menu_keyboard(uid),
         )
         if is_new:
+            show_profile(uid, chat_id)
             threading.Thread(target=send_sample, args=(chat_id,), daemon=True).start()
 
     @bot.message_handler(commands=["help", "yordam"])
@@ -3886,12 +3892,56 @@ if bot:
             _pdf_slots.release()
             ack(call)
 
+    def show_profile(uid, chat_id):
+        cancel_wait(uid)
+        values = profiles.defaults(uid, get_setting)
+        t = profiles.labels(get_ui_lang(uid))
+        kb = telebot.types.InlineKeyboardMarkup()
+        B = telebot.types.InlineKeyboardButton
+        kb.row(B("✏️ " + t[1], callback_data="profile:name"))
+        kb.row(B("✏️ " + t[2], callback_data="profile:organization"))
+        kb.row(B(t[4], callback_data="profile:close"))
+        bot.send_message(chat_id, f"{t[0]}\n\n{t[1]}: {values['name'] or '—'}\n{t[2]}: {values['organization'] or '—'}\n\n{t[3]}", reply_markup=kb)
+
+    @bot.message_handler(commands=["profile"])
+    def cmd_profile(message):
+        if guard(message):
+            show_profile(message.from_user.id, message.chat.id)
+
+    @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("profile:"))
+    def cb_profile(call):
+        uid = call.from_user.id
+        if (not is_private(call.message) or call.message.chat.id != uid or is_banned(uid)
+                or not cb_flood_ok(uid) or (is_closed() and uid not in ADMIN_IDS)):
+            return ack(call)
+        field = call.data.split(":", 1)[1]
+        if field == "close":
+            current = get_draft(uid)
+            if current and current.get("step") in ("profile_name", "profile_organization"):
+                cancel_wait(uid)
+            ack(call)
+            try:
+                bot.edit_message_reply_markup(uid, call.message.message_id, reply_markup=None)
+            except Exception:
+                pass
+            return
+        if field not in profiles.FIELDS:
+            return ack(call)
+        edit_pending.pop(uid, None)
+        d = get_draft(uid) or {}
+        d["step"] = "profile_" + field
+        set_draft(uid, d)
+        t = profiles.labels(get_ui_lang(uid))
+        ack(call)
+        bot.send_message(uid, t[1 if field == "name" else 2] + ":\n" + t[5])
+
     def show_settings(uid, chat_id):
         B = telebot.types.InlineKeyboardButton
         kb = telebot.types.InlineKeyboardMarkup()
         kb.row(*[B(("✓ " if code==get_ui_lang(uid) else "")+name, callback_data="setui:"+code) for code,name in interface.NAMES.items()])
         kb.row(*[B(("✓ " if fmt == get_output_format(uid) else "") + label, callback_data="setfmt:"+fmt)
                  for fmt,label in (("pptx","PPTX"),("pdf","PDF"),("both",L(uid,"Ikkalasi ham")))])
+        kb.row(B(profiles.labels(get_ui_lang(uid))[0], callback_data="setact:profile"))
         for label,action in ((BTN_LANGUAGE,"lang"),(BTN_INVITE,"invite"),(BTN_PROMO,"promo"),(BTN_HELP,"help")):
             kb.row(B(L(uid,label),callback_data="setact:"+action))
         kb.row(B(L(uid,BTN_LANG_BACK),callback_data="setact:back"))
@@ -3904,7 +3954,9 @@ if bot:
             show_settings(message.from_user.id,message.chat.id)
 
     def settings_action(uid, chat_id, action):
-        if action == "invite":
+        if action == "profile":
+            show_profile(uid, chat_id)
+        elif action == "invite":
             bot.send_message(chat_id, invite_text(uid), reply_markup=invite_keyboard(uid))
         elif action == "promo":
             ask_promo(chat_id,uid)
@@ -3931,7 +3983,7 @@ if bot:
             apply_interface(uid,uid,code)
         elif kind=="setfmt":
             apply_output_format(uid,uid,code)
-        elif code in ("invite","promo","help","lang","back"):
+        elif code in ("invite","promo","help","lang","back","profile"):
             settings_action(uid,uid,code)
 
     def open_draft_language(uid,chat_id,d):
@@ -4316,7 +4368,7 @@ if bot:
             _go_recent[uid] = time.time()
             ack(call)
             started = start_slide_generation(chat_id, uid, d["topic"], d["count"],
-                                             author=d.get("author", ""), extra=d.get("extra", ""), lang=d.get("lang") or "uz")
+                                             author=d.get("author", ""), extra=profiles.pack(d.get("organization", ""), d.get("extra", "")), lang=d.get("lang") or "uz")
             if started:
                 if d.get("step") in ("lang_pick", "lang_custom"):
                     bot.send_message(chat_id, L(uid, "↩️ Asosiy menyu"), reply_markup=main_menu_keyboard(uid))
@@ -4338,11 +4390,14 @@ if bot:
         d["ts"] = time.time()
         d["chat_id"] = chat_id
         d["panel_msg_id"] = call.message.message_id
-        if action in ("author", "extra"):
+        if action in ("author", "extra", "organization"):
             d["step"] = action
             delete_quietly(chat_id, d.get("prompt_msg_id"))
-            if action == "author":
-                text = "👤 Ism familiyangizni yozing (masalan: Ali Valiyev).\nU titul slaydda «Tayyorladi: ...» bo'lib chiqadi."
+            if action == "organization":
+                t = profiles.labels(get_ui_lang(uid))
+                text = t[2] + ":\n" + t[5]
+            elif action == "author":
+                text = "👤 Ism familiyangizni yozing (masalan: Ali Valiyev).\nU titul slaydda «Tayyorladi: ...» bo'lib chiqadi." + "\n" + profiles.labels(get_ui_lang(uid))[5]
             else:
                 text = ("📝 Qo'shimcha ma'lumot yozing (masalan: TATU, 305-guruh, o'qituvchi: Karimov A.).\n"
                         "U titul slaydda ham ko'rinadi va slayd mazmuniga ko'rsatma bo'ladi.")
@@ -5304,7 +5359,7 @@ if bot:
                     kb.row(telebot.types.InlineKeyboardButton(L(uid,"🎁 Bonuslar"),web_app=telebot.types.WebAppInfo(url=settings_url(uid,True))))
                     bot.send_message(uid,L(uid,"🎁 Bonuslar"),reply_markup=kb)
                 return
-            if action in ("invite","promo","help","lang","back","server_zip"):
+            if action in ("invite","promo","help","lang","back","server_zip","profile"):
                 settings_action(uid,message.chat.id,action)
             return
         if isinstance(obj, dict) and "lang" in obj:
@@ -5344,7 +5399,7 @@ if bot:
     # ------------------------------------------------ oddiy matn: kutilayotgan javob yoki yangi mavzu
     @bot.message_handler(content_types=["text"])
     def handle_text(message):
-        if not is_private(message):
+        if not is_private(message) or message.chat.id != message.from_user.id:
             return
         uid = message.from_user.id
         chat_id = message.chat.id
@@ -5413,9 +5468,37 @@ if bot:
                 clear_draft(uid)
             do_redeem(chat_id, uid, text)
             return
+        if step in ("profile_name", "profile_organization"):
+            field = step.removeprefix("profile_")
+            t = profiles.labels(get_ui_lang(uid))
+            if not flood_ok(uid):
+                return
+            try:
+                value = profiles.clean(field, text)
+            except ValueError:
+                return bot.reply_to(message, t[7])
+            set_setting(profiles.key(uid, field), value)
+            cancel_wait(uid)
+            bot.send_message(chat_id, t[6])
+            show_profile(uid, chat_id)
+            return
+        if step == "organization":
+            try:
+                d["organization"] = profiles.clean("organization", text)
+            except ValueError:
+                return bot.reply_to(message, profiles.labels(get_ui_lang(uid))[7])
+            d["step"] = None
+            refresh_panel(uid)
+            return
         if step in ("author", "extra"):
-            value = re.sub(r"\s+", " ", text)[: (50 if step == "author" else 400)]
-            d[step] = value
+            if step == "author":
+                try:
+                    value = profiles.clean("name", text)
+                except ValueError:
+                    return bot.reply_to(message, profiles.labels(get_ui_lang(uid))[7])
+            else:
+                value = re.sub(r"\s+", " ", text)[:400]
+            d[step] = "" if value in ("-", "—") else value
             d["step"] = None
             d["ts"] = time.time()
             delete_quietly(chat_id, message.message_id)
@@ -5442,7 +5525,8 @@ if bot:
         if d:                                   # oldingi oyna va savol xabarlarini yig'ishtiramiz
             delete_quietly(chat_id, d.get("panel_msg_id"))
             delete_quietly(chat_id, d.get("prompt_msg_id"))
-        draft = {"topic": topic, "count": count, "author": "", "extra": "", "step": None, "chat_id": chat_id, "lang": get_lang(uid)}
+        identity = profiles.defaults(uid, get_setting)
+        draft = {"topic": topic, "count": count, "author": identity["name"], "organization": identity["organization"], "extra": "", "step": None, "chat_id": chat_id, "lang": get_lang(uid)}
         set_draft(uid, draft)
         sent = bot.send_message(chat_id, L(uid, draft_summary_text(draft, uid)), parse_mode="HTML",
                                 reply_markup=draft_keyboard(draft, uid))

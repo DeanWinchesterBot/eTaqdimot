@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pptx import Presentation
-from etaqdimot import design_studio, pptx_renderer
+from etaqdimot import design_studio, pptx_renderer, profiles
 
 slides = [
     {"title": "Yaponiya tarixi", "points": ["Tarixiy bosqichlar"]},
@@ -31,13 +31,16 @@ with TemporaryDirectory() as directory:
     renderer = engine(catalog + [local])
     def check(t):
         meta = {}
-        assert renderer.build(slides, str(out), template=t["id"], author="Test Author", fixed=True, render_meta=meta) == t["name"]
+        assert renderer.build(slides, str(out), template=t["id"], author="Test Author", extra=profiles.pack("Test University", ""), fixed=True, render_meta=meta) == t["name"]
         assert meta["template_id"] == t["id"]
         deck = Presentation(out)
         assert len(deck.slides) == len(slides)
         texts = "\n".join(sh.text for sl in deck.slides for sh in sl.shapes if sh.has_text_frame)
         assert "Yaponiya tarixi" in texts and "Jomon davri" in texts and "Test Author" in texts
         assert "Sample only" not in texts
+        assert "Test University" in "\n".join(sh.text for sh in deck.slides[0].shapes if sh.has_text_frame)
+        assert all("Test University" not in sh.text and "Test Author" not in sh.text for sl in list(deck.slides)[1:] for sh in sl.shapes if sh.has_text_frame)
+        assert profiles.MARKER not in texts
     for t in catalog + [local]:
         check(t)
     def broken(*args, **kwargs):

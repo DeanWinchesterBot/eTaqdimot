@@ -79,3 +79,25 @@ restored_store=accounts.Store(lambda:restored,threading.Lock(),{99})
 assert restored_store.pending_language(15)==3 and restored_store.pending_language(11) is None
 assert restored.execute("SELECT value FROM settings WHERE key='ui_lang:11'").fetchone()[0]=="ru"
 print("PASS: new users, all three languages, referral/bonus, stale/foreign callbacks, TEST gate, concurrent selection and persistence")
+
+# Optional identity never grants credits and survives restarts; no dependency on start mode.
+from etaqdimot import profiles
+def save_profile(uid,field,value):
+    db.execute("INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(profiles.key(uid,field),profiles.clean(field,value)));db.commit()
+assert profiles.defaults(11,setting)=={"name":"","organization":""}
+save_profile(11,"name","  Ali  Valiyev ")
+save_profile(11,"organization","Test University")
+assert profiles.defaults(11,setting)=={"name":"Ali Valiyev","organization":"Test University"}
+assert profiles.defaults(10,setting)=={"name":"","organization":""}
+assert store.get_credits(11)==3
+assert profiles.split(profiles.pack("Test University","more detail"))==("Test University","more detail")
+assert profiles.split("old extra")==("","old extra")
+save_profile(11,"organization","—")
+assert profiles.defaults(11,setting)["organization"]==""
+for field,value in [("name","x"*81),("organization","a\x00b"),("organization",profiles.MARKER)]:
+    try:profiles.clean(field,value)
+    except ValueError:pass
+    else:raise AssertionError("invalid identity accepted")
+db.backup(restored)
+assert restored.execute("SELECT value FROM settings WHERE key=?",(profiles.key(11,"name"),)).fetchone()[0]=="Ali Valiyev"
+print("PASS: private optional profile, clear, validation, user isolation, persistence, no credit changes")

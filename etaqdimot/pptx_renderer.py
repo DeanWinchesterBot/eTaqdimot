@@ -19,7 +19,7 @@ from pptx.util import Inches, Pt
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE, PP_PLACEHOLDER
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
-from . import design_studio, images as image_quality, resources, security, pptx_compat, research
+from . import design_studio, images as image_quality, resources, security, pptx_compat, research, profiles
 from .text import localize_text, _AUTHOR_LABEL
 
 _SECRET_ENVS = ("BOT_TOKEN", "GEMINI_API_KEY", "PEXELS_API_KEY", "PIXABAY_API_KEY",
@@ -661,7 +661,9 @@ class Renderer:
 
     def _build_unlocked(self, slides_data: list, output_file: str, template: int = 0, author: str = "", extra: str = "", lang: str = "uz", progress=None, render_meta=None, fixed=False) -> str:
         _ctx.lang = lang
+        org, extra = profiles.split(extra)
         if slides_data[0].get("source")=="Research Engine":extra=research.cover_metadata(extra)
+        extra = profiles.cover(org, extra)
         prs = Presentation()
         prs.slide_width = 12192000  # exact 16:9 at 7.5 inches tall
         prs.slide_height = Inches(7.5)
