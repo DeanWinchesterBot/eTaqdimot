@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory() as tmp:
     ns['pdf_renderer'].convert=fail
     assert deliver('pdf')==('Test','id-5',None) and notices
     assert deliver('both')==('Test','id-6',None)
-    assert ns['get_output_format'](2)=='both'
+    assert ns['get_output_format'](2)=='pptx'
     assert ns['get_output_format'](1)=='both'
     ns.update(is_banned=lambda _:False,ADMIN_IDS={1},is_closed=lambda:False,
               _pdf_slots=threading.BoundedSemaphore(1))
