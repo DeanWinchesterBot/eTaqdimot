@@ -109,6 +109,10 @@ try:
     assert request("/api/profile",launch=launch)[0]==403
     assert request("/api/bonus",launch=profile_token)[0]==403
     assert request("/api/profile",signed(17),launch=profile_token)[0]==403
+    expired=miniapp.bonus_launch_token(18,ns["BOT_TOKEN"],now=time.time()-86401,scope="profile")
+    assert request("/api/profile",launch=expired)[0]==403
+    assert request("/api/profile",signed(18),launch=expired)[0]==200
+    assert request("/api/profile",signed(18)+"&hash=invalid",launch=expired)[0]==403
     assert request("/api/profile",launch=profile_token)[2]=={"name":"","organization":""}
     assert request("/api/profile",method="POST",launch=profile_token,body={"name":"Test User","organization":"Test University"})[2]=={"name":"Test User","organization":"Test University"}
     assert request("/api/profile",signed(17))[2]=={"name":"","organization":""}

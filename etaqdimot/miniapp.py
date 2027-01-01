@@ -140,8 +140,12 @@ def start_api_server(port, miniapp_url, verify_init_data, dash_data, users_query
             if u.path == "/api/profile" and profile_auth:
                 uid=profile_auth(self.headers.get("X-Init-Data",""),self.headers.get("X-Bonus-Token",""))
                 if not self._authorized(uid): return
-                state=profile_state(uid)
-                return self._send(200,state) if state is not None else self._send(403,{"error":"auth"})
+                try:
+                    state=profile_state(uid)
+                    return self._send(200,state) if state is not None else self._send(403,{"error":"auth"})
+                except Exception as e:
+                    print("Profile API xatosi:",safe_err(e,100))
+                    return self._send(500,{"error":"server"})
             if u.path == "/api/bonus" and bonus_auth:
                 uid = bonus_auth(self.headers.get("X-Init-Data",""),self.headers.get("X-Bonus-Token",""))
                 if not self._authorized(uid): return

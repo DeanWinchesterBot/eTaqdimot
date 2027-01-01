@@ -71,6 +71,8 @@ print("PASS: evidence depth, exact source revision, licensing, cache, rejection,
 
 # Reject a tangential company article for a one-word educational topic.
 assert not research.relevant("Logistika","Logistika menejmenti instituti")
+assert research.topic_facet("Alisher Navoiy asarlari","uz")[0]=="Alisher Navoiy"
+assert research.facet_match("Adabiy merosi",research.topic_facet("Alisher Navoiy asarlari","uz")[1])
 assert research.query_variants("Logistika sohasi bilimlari","uz")[-1]=="Logistika"
 assert research.query_variants("Ruxshunoslik kirish","uz")==["Psixologiya"]
 assert not research.language_ok("This is a completely unrelated paragraph from an English article and it should not be accepted.", "uz")

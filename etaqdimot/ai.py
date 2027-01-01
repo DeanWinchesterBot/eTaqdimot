@@ -417,7 +417,7 @@ Faqat JSON massivni qaytar.
 
     def generate_slide_data(self, topic: str, count: int, extra_info: str = "", deadline=None, lang: str = "uz"):
         if not self.client and not self.fallback_providers():
-            raise RuntimeError("GEMINI_API_KEY sozlanmagan.")
+            raise RuntimeError("Faol AI provayderi yo‘q: API kalitlari yoki vaqtinchalik cheklovlarni tekshiring.")
         if deadline is None:
             deadline = self.clock.time() + self.job_timeout
         # Reserve time for final rendering; normal requests should not spend

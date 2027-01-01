@@ -116,6 +116,7 @@ FACETS={
     "madaniyati":("madaniyat","madaniyati"),
     "hayoti":("hayoti","tarjimayi holi","biografiyasi","yoshlik yillari"),
     "ijodi":("ijodi","ijodiy faoliyati","asarlari"),
+    "asarlari":("asarlari","ijodi","ijodiy faoliyati","adabiy merosi","badiiy asarlari"),
 }
 def uz_latin(value):
     table={"а":"a","б":"b","в":"v","г":"g","д":"d","е":"e","ё":"yo","ж":"j","з":"z","и":"i","й":"y","к":"k","л":"l","м":"m","н":"n","о":"o","п":"p","р":"r","с":"s","т":"t","у":"u","ф":"f","х":"x","ц":"ts","ч":"ch","ш":"sh","щ":"sh","ъ":"ʼ","ь":"","э":"e","ю":"yu","я":"ya","ў":"oʻ","қ":"q","ғ":"gʻ","ҳ":"h"}
@@ -473,6 +474,7 @@ class Engine:
                 try:assemble(topic,n,language,articles,focus)
                 except (InsufficientResearch,ValueError):continue
                 raise InsufficientResearch("Not enough relevant, same-language licensed evidence",n)
+        print(f"Research manbalar: {len(articles)} maqola; tekshirilgan sig‘im: {capacity}; Wikimedia cooldown={wiki.gate.blocked()}")
         raise InsufficientResearch("Not enough relevant, same-language licensed evidence")
 
 

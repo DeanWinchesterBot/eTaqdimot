@@ -8,7 +8,7 @@
 <h2 id="profileTitle"></h2><div class="group" id="profile"></div><section class="group sub" id="profilePanel" hidden>
 <form id="profileForm"><label class="note" id="profileNameLabel" for="profileName"></label><input id="profileName" maxlength="80" autocomplete="name" disabled>
 <label class="note" id="profileOrgLabel" for="profileOrg"></label><input id="profileOrg" maxlength="140" autocomplete="organization" disabled>
-<p class="note" id="profileNotice"></p><button type="submit" class="primary" id="profileSave" disabled></button><p class="note" id="profileStatus" role="status"></p></form></section>
+<p class="note" id="profileNotice"></p><button type="submit" class="primary" id="profileSave" disabled></button><p class="note" id="profileStatus" role="status"></p><button type="button" class="secondary" id="profileRetry" hidden></button></form></section>
 <h2 id="slideTitle">Taqdimot tili</h2><div class="group"><button id="lang"><span id="langLabel"></span><span class="mark">›</span></button></div>
 <h2 id="formatTitle">Standart fayl formati</h2><div class="group" id="formats"></div><p id="formatNote" class="note"></p>
 </div><h2 id="bonusTitle"></h2><div class="group" id="bonuses"></div>
@@ -39,25 +39,32 @@ const b=bdict[ui]||bdict.uz, inline=q.get("entry")==="bonus", frag=new URLSearch
 let api="",launch=frag.get("launch")||"",ref=frag.get("ref")||"",state=null,loading=false;
 if(!/^https:\/\/t\.me\/[A-Za-z0-9_]+\?start=ref_\d+$/.test(ref))ref="";
 try{const u=new URL(q.get("api")||"");if(u.protocol==="https:"&&!u.username&&!u.password&&!u.search&&!u.hash&&(u.origin==="https://etaqdimot.fadehost.app"||u.origin===location.origin))api=u.href.replace(/\/$/,"")}catch(e){}
-const init=tg&&tg.initData||"";
-const apiReady=()=>Boolean(api&&(init||launch));
+const currentInit=()=>tg&&tg.initData||frag.get("tgWebAppData")||"";
+const apiReady=()=>Boolean(api&&(currentInit()||launch));
 const call=async(path,body)=>{
- const headers={"X-Init-Data":init,"X-Bonus-Token":path==="/api/profile"?(frag.get("profile")||""):launch};if(body)headers["Content-Type"]="application/json";
+ const headers={"X-Init-Data":currentInit(),"X-Bonus-Token":path==="/api/profile"?(frag.get("profile")||""):launch};if(body)headers["Content-Type"]="application/json";
  const controller=typeof AbortController!=="undefined"?new AbortController():null;
  const timer=controller?setTimeout(()=>controller.abort(),12000):null;
  try{const r=await fetch(api+path,{method:body?"POST":"GET",headers,body:body?JSON.stringify(body):undefined,cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer",signal:controller?controller.signal:undefined});
- if(r.status===403)throw Error("auth");if(!r.ok)throw Error("server");return await r.json()}finally{if(timer)clearTimeout(timer)}
+ if(r.status===403)throw Error("auth");if(!r.ok)throw Error("HTTP "+r.status);return await r.json()}finally{if(timer)clearTimeout(timer)}
 };
 let profileLoaded=false,profileBusy=false;
 const profileInputs=enabled=>{for(const id of ["profileName","profileOrg","profileSave"])$(id).disabled=!enabled};
 const profilePaint=v=>{$("profileName").value=v.name||"";$("profileOrg").value=v.organization||"";profileLoaded=true;profileInputs(true)};
 $("profileNameLabel").textContent=profileText[2];$("profileOrgLabel").textContent=profileText[3];$("profileNotice").textContent=profileText[4];$("profileSave").textContent=profileText[5];
+const profileRetryText={uz:["Qayta yuklash","API manzili sozlanmagan.","Sessiya tugagan. Botga /start yuboring va sozlamalarni qayta oching.","Server bilan aloqa yo‘q."],ru:["Повторить","Адрес API не настроен.","Сессия истекла. Отправьте /start и откройте настройки заново.","Нет связи с сервером."],en:["Retry","API address is not configured.","Session expired. Send /start to the bot and reopen settings.","Cannot connect to the server."]}[ui]||["Qayta yuklash","API manzili sozlanmagan.","Botga /start yuboring.","Server bilan aloqa yo‘q."];
+$("profileRetry").textContent=profileRetryText[0];
+const loadProfile=async()=>{
+ if(profileBusy)return;
+ profileBusy=true;profileInputs(false);$("profileRetry").hidden=true;
+ try{if(!api)throw Error("config");if(!(currentInit()||frag.get("profile")))throw Error("auth");profilePaint(await call("/api/profile"));$("profileStatus").textContent=""}
+ catch(e){$("profileStatus").textContent=e.message==="config"?profileRetryText[1]:e.message==="auth"?profileRetryText[2]:/^HTTP [0-9]{3}$/.test(e.message)?profileText[7]+" ("+e.message+")":profileRetryText[3];$("profileRetry").hidden=false}finally{profileBusy=false}
+};
+$("profileRetry").onclick=loadProfile;
 row("profile","👤 "+profileText[1],false,async()=>{
  $("profilePanel").hidden=!$("profilePanel").hidden;
- if($("profilePanel").hidden||profileLoaded||profileBusy)return;
- profileBusy=true;profileInputs(false);
- try{if(!api||!(init||frag.get("profile")))throw Error("auth");profilePaint(await call("/api/profile"));$("profileStatus").textContent=""}
- catch(e){$("profileStatus").textContent=profileText[7]}finally{profileBusy=false}
+ if($("profilePanel").hidden||profileLoaded)return;
+ await loadProfile();
 });
 $("profileForm").onsubmit=async ev=>{ev.preventDefault();if(!profileLoaded||profileBusy)return;
  profileBusy=true;profileInputs(false);

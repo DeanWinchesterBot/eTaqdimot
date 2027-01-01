@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2027-01-01-providers-v33"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2027-01-01-recovery-v34"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -532,7 +532,7 @@ def verify_profile_auth(init, token):
     scoped=miniapp.verify_bonus_launch(token,BOT_TOKEN,scope="profile") if token else None
     if init:
         uid=miniapp.verify_init_data(init,BOT_TOKEN,None)
-        return uid if uid is not None and (not token or scoped==uid) else None
+        return uid if uid is not None and (scoped is None or scoped==uid) else None
     return scoped
 
 
@@ -1277,7 +1277,8 @@ def _generate_slide_data(topic: str, count: int, extra_info: str = "", deadline=
                 research.options(extra_info)
                 return research_engine.generate(topic,count,lang,seconds,extra_info=extra_info)
             return research_engine.generate(topic,count,lang,seconds)
-        except research.InsufficientResearch:
+        except research.InsufficientResearch as e:
+            print(f"Research: {type(e).__name__}; verified capacity={e.available_count}; AI fallback={os.environ.get('RESEARCH_AI_FALLBACK','0')}")
             # Paid/provider fallback is never implicit in keyless mode.
             if os.environ.get("RESEARCH_AI_FALLBACK","0")!="1":raise
             if deadline and deadline-time.time()<10:raise
@@ -3367,6 +3368,8 @@ def process_slide_job(chat_id: int, uid: int, topic: str, count: int, wait_msg, 
                 finish_status(chat_id, wait_msg, f"❌ So'ralgan miqdor uchun yetarli manba topilmadi. {e.available_count} ta slayd bilan qayta urinib ko'ring. Balansingizdan kredit olinmadi.", uid)
             elif isinstance(e,research.InsufficientResearch) and profiles.split(extra)[1].strip():
                 finish_status(chat_id,wait_msg,"❌ Qo'shimcha talablar bo'yicha yetarli manba topilmadi yoki ko'rsatma qo'llab-quvvatlanmaydi. Kredit olinmadi. Masalan: titul: TATU; e'tibor: tarix; misollar bilan; rasmsiz.",uid)
+            elif isinstance(e,research.InsufficientResearch):
+                finish_status(chat_id,wait_msg,"❌ Mavzu bo‘yicha yetarli ishonchli manba topilmadi. Mavzuni aniqlashtiring yoki keyinroq urinib ko‘ring. Kredit olinmadi.",uid)
             else:
                 finish_status(chat_id, wait_msg,
                     "❌ Qayta yasab bo'lmadi. Birozdan keyin yana urinib ko'ring." if rebuild_source else
