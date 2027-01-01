@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2026-12-31-renderer-v16"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2027-01-01-language-onboarding-v17"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -1222,6 +1222,7 @@ def set_ui_lang(uid: int, code: str):
     with db_lock:
         _db.executemany("INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                         [(f"ui_lang:{uid}", code), (f"lang:{uid}", code)])
+        _db.execute("DELETE FROM settings WHERE key=?", (f"welcome_pending:{uid}",))
         _db.commit()
     return True
 
@@ -3663,9 +3664,33 @@ if bot:
                              reply_markup=main_menu_keyboard(uid))
 
     # ------------------------------------------------ /start va pastki menyu
+    def first_language_prompt(uid):
+        kb = telebot.types.InlineKeyboardMarkup(row_width=1)
+        for code in ("uz", "ru", "en"):
+            kb.add(telebot.types.InlineKeyboardButton(interface.NAMES[code], callback_data=f"firstlang:{code}"))
+        bot.send_message(uid, "🌐 Tilni tanlang / Выберите язык / Choose your language:", reply_markup=kb)
+
+    @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("firstlang:"))
+    def cb_first_language(call):
+        uid = _from_id(call)
+        if (not is_private(call.message) or call.message.chat.id != uid or is_banned(uid)
+                or (uid not in ADMIN_IDS and is_closed()) or not cb_flood_ok(uid)):
+            return ack(call)
+        code = call.data.split(":", 1)[1]
+        granted = account_store.choose_first_language(uid, code)
+        if granted is None:
+            return ack(call)
+        ack(call)
+        try:
+            bot.edit_message_text(L(uid, f"✅ Interfeys tili: {interface.NAMES[code]}"), uid, call.message.message_id)
+        except Exception:
+            pass
+        set_user_commands(uid, uid)
+        welcome_user(uid, uid, True, granted)
+
     @bot.message_handler(commands=["start"])
     def cmd_start(message):
-        if not is_private(message):
+        if not is_private(message) or message.chat.id != _from_id(message):
             return
         uid = message.from_user.id
         ref = None
@@ -3678,8 +3703,8 @@ if bot:
         cancel_feedback(uid, message.chat.id)
         edit_pending.pop(uid, None)
         clear_draft(uid)
-        show_banner(uid)
         if uid in ADMIN_IDS:
+            show_banner(uid)
             mode = "🔒 TEST (faqat adminlar)" if get_mode() == "test" else "🌐 LIVE (hamma uchun)"
             bot.reply_to(
                 message,
@@ -3697,7 +3722,15 @@ if bot:
                 )
             except Exception as e:
                 print("Taklif qilganga xabar yuborilmadi:", safe_err(e, 100))
-        greet = L(uid,"Salom! 👋" if is_new else "Qaytganingiz bilan! 👋")
+        pending = account_store.pending_language(uid)
+        if pending is not None:
+            first_language_prompt(uid)
+            return
+        welcome_user(message.chat.id, uid, is_new, granted)
+
+    def welcome_user(chat_id, uid, is_new=False, granted=0):
+        show_banner(uid)
+        greet = L(uid, "Salom! 👋" if is_new else "Qaytganingiz bilan! 👋")
         bonus = L(uid,f"\n🎁 Sizga {granted} ta bepul slayd berildi.") if is_new else ""
         if is_new and granted > FREE_START:
             bonus += "\n" + {
@@ -3706,8 +3739,8 @@ if bot:
                 "en": "🎄 New Year gift: +2 credits (included in the total above).",
             }.get(get_ui_lang(uid), "🎄 Yangi yil sovg'asi: +2 kredit.")
         credits = L(uid,"cheksiz") if uid in ADMIN_IDS else L(uid,f"{get_credits(uid)} ta")
-        bot.reply_to(
-            message,
+        bot.send_message(
+            chat_id,
             L(uid,f"{greet} Men mavzu bo'yicha tayyor taqdimot (slayd) yasab beraman.")+bonus+"\n\n"
             + (L(uid,"📢 Yangilik:")+"\n"+get_setting("news").strip()+"\n\n" if get_setting("news").strip() else "")
             + L(uid,"📌 Boshlash uchun pastdagi «📊 Taqdimot yaratish» tugmasini bosing yoki mavzuni yozing.\n"
@@ -3716,7 +3749,7 @@ if bot:
             reply_markup=main_menu_keyboard(uid),
         )
         if is_new:
-            threading.Thread(target=send_sample, args=(message.chat.id,), daemon=True).start()
+            threading.Thread(target=send_sample, args=(chat_id,), daemon=True).start()
 
     @bot.message_handler(commands=["help", "yordam"])
     @bot.message_handler(func=lambda m: interface.canonical((m.text or "").strip()) == BTN_HELP)
@@ -3730,14 +3763,7 @@ if bot:
             return
         bot.reply_to(message, interface.HELP.get(get_ui_lang(uid), HELP_TEXT), parse_mode="HTML", reply_markup=main_menu_keyboard(uid))
 
-    def apply_interface(uid, chat_id, code):
-        if not set_ui_lang(uid, code):
-            return
-        d = get_draft(uid)
-        if d and "topic" in d and not d.get("lang_override"):
-            d["lang"] = code
-            set_draft(uid,d)
-            refresh_panel(uid)
+    def set_user_commands(uid, chat_id):
         if uid not in ADMIN_IDS:
             try:
                 bot.set_my_commands([telebot.types.BotCommand(cmd,L(uid,label)) for cmd,label in (
@@ -3746,6 +3772,16 @@ if bot:
                     scope=telebot.types.BotCommandScopeChat(chat_id))
             except Exception as e:
                 print("Interfeys buyruqlari:",safe_err(e,100))
+
+    def apply_interface(uid, chat_id, code):
+        if not set_ui_lang(uid, code):
+            return
+        d = get_draft(uid)
+        if d and "topic" in d and not d.get("lang_override"):
+            d["lang"] = code
+            set_draft(uid,d)
+            refresh_panel(uid)
+        set_user_commands(uid, chat_id)
         bot.send_message(chat_id, L(uid, f"✅ Interfeys tili: {interface.NAMES[code]}"), reply_markup=main_menu_keyboard(uid))
 
     def apply_output_format(uid, chat_id, fmt):
@@ -5231,6 +5267,10 @@ if bot:
         chat_id = message.chat.id
         register_user(uid, message.from_user.username)
         if is_banned(uid):
+            return
+        if get_setting(f"welcome_pending:{uid}", ""):
+            if flood_ok(uid):
+                first_language_prompt(uid)
             return
         text = (message.text or "").strip()
         d = get_draft(uid)

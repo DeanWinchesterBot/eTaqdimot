@@ -41,6 +41,11 @@ class Store:
                     "INSERT INTO users (id, username, credits, invited_by, created_at) VALUES (?,?,?,?,datetime('now'))",
                     (uid, username or "", granted, inviter),
                 )
+                # Persist the first-language choice in the same transaction as signup.
+                # Existing accounts are not opted into onboarding retroactively.
+                if uid not in self.admin_ids:
+                    db.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                               (f"welcome_pending:{uid}", str(granted)))
                 rewarded = None
                 if inviter:
                     if referral_max <= 0 or inviter_count < referral_max:
@@ -52,6 +57,28 @@ class Store:
                     else:
                         db.execute("UPDATE users SET invited_count=invited_count+1 WHERE id=?", (inviter,))
                 return True, rewarded, granted
+
+    def pending_language(self, uid):
+        if uid in self.admin_ids:
+            return None
+        with self.lock:
+            row = self.database().execute("SELECT value FROM settings WHERE key=?", (f"welcome_pending:{uid}",)).fetchone()
+            return int(row[0]) if row and str(row[0]).isdigit() else None
+
+    def choose_first_language(self, uid, code):
+        """Claim onboarding exactly once, atomically saving both language settings."""
+        if uid in self.admin_ids or code not in ("uz", "ru", "en"):
+            return None
+        with self.lock:
+            db = self.database()
+            with db:
+                row = db.execute("SELECT value FROM settings WHERE key=?", (f"welcome_pending:{uid}",)).fetchone()
+                if not row or not str(row[0]).isdigit():
+                    return None
+                db.executemany("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                               [(f"ui_lang:{uid}", code),(f"lang:{uid}", code)])
+                db.execute("DELETE FROM settings WHERE key=?", (f"welcome_pending:{uid}",))
+                return int(row[0])
 
     def get_credits(self, uid):
         with self.lock:
