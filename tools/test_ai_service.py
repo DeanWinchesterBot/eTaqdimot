@@ -41,7 +41,7 @@ assert [a[0] for a in events]==["gemini","post","post"]
 events.clear()
 service.primary="groq"
 assert service.generate_slide_data("Japanese management",2,lang="en")[1]["points"]==body["points"]
-assert [a[0] for a in events]==["post","post"]
+assert [a[0] for a in events]==["post"]  # broken model stays quarantined
 events.clear()
 service.primary="gemini";env["RESEARCH"]="1"
 assert not service.research_topic("Japan")

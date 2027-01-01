@@ -10,6 +10,7 @@ import random
 import re
 import time
 import threading
+import unicodedata
 from collections import OrderedDict
 from . import wiki
 from . import content as content_quality
@@ -17,6 +18,26 @@ from .text import clean_slides, parse_json_array, language_instruction, require_
 
 class JobTimeout(Exception):
     """Bitta taqdimot uchun ajratilgan umumiy vaqt tugadi."""
+
+class ProviderResponseError(RuntimeError):
+    """Transport succeeded but returned an unusable API envelope."""
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
+
+def _alias_key(text):
+    text = unicodedata.normalize("NFKD", text.casefold())
+    return " ".join(re.findall(r"[a-z0-9]+", "".join(c for c in text if not unicodedata.combining(c))))
+
+
+# Verified alternative article names, never a broad fuzzy match to an unrelated article.
+_WIKI_ALIASES = {
+    "amir temur maqbarasi": {"uz": "Goʻri Amir", "en": "Gur-e-Amir"},
+    "go ri amir": {"uz": "Goʻri Amir", "en": "Gur-e-Amir"},
+    "gur e amir": {"uz": "Goʻri Amir", "en": "Gur-e-Amir"},
+}
+
 
 _WIKI_STOP = {"va", "bilan", "haqida", "and", "the", "of", "in", "history"}
 
@@ -124,12 +145,19 @@ class Service:
                 break
             try:
                 api = f"https://{lang}.wikipedia.org/w/api.php"
+                query = _WIKI_ALIASES.get(_alias_key(topic), {}).get(lang, topic)
                 r = wiki.gate.get(self.http, api, headers=headers, timeout=min(6,max(1,self._time_left(deadline))), params={
-                    "action": "query", "format": "json", "list": "search", "srsearch": topic, "srlimit": 8})
+                    "action": "query", "format": "json", "list": "search", "srsearch": query, "srlimit": 8})
                 if r is None: break
                 r.raise_for_status()
                 hits = (r.json().get("query") or {}).get("search") or []
-                title = pick_wiki_title(topic, [h["title"] for h in hits])
+                titles = [h["title"] for h in hits]
+                if _alias_key(topic) in _WIKI_ALIASES:
+                    # Do not accept "Amir Temur" the person for a monument request.
+                    aliases = {_alias_key(x) for x in _WIKI_ALIASES[_alias_key(topic)].values()}
+                    title = next((t for t in titles if _alias_key(t) in aliases), None)
+                else:
+                    title = pick_wiki_title(query, titles)
                 if not title:
                     print(f"Vikipediya ({lang}): '{topic}' uchun mos maqola topilmadi")
                     continue
@@ -142,7 +170,7 @@ class Service:
                 pages = (r2.json().get("query") or {}).get("pages") or {}
                 text = (next(iter(pages.values()), {}).get("extract") or "").strip()
                 if len(text) > 500:
-                    if not _topic_matches(topic, title, text):
+                    if not _topic_matches(query, title, text):
                         continue
                     parts.append(f"[{lang}.wikipedia.org: {title}]\n{text[:9000]}")
                     print(f"Vikipediya ({lang}): {title}, {len(text)} belgi")
@@ -219,44 +247,82 @@ Faqat JSON massivni qaytar.
             key = (self.env.get(env) or "").strip()
             if key and model and self.clock.time() >= self._provider_off_until.get(name,0):
                 out.append((name, base, key, model))
-        if self.primary == "groq":
-            out.sort(key=lambda item: item[0] != "groq")
+        # OpenRouter is preferred over slow text fallbacks when configured.
+        # An explicitly selected provider still gets first chance.
+        priority = self.primary if self.primary in ("groq", "cloudflare", "mistral", "openrouter") else "openrouter"
+        out.sort(key=lambda item: (item[0] != priority, item[0] != "openrouter"))
         return out
 
     def _provider_error(self,name,e):
-        status = getattr(getattr(e,"response",None),"status_code",None)
+        status = getattr(e, "code", None) or getattr(getattr(e,"response",None),"status_code",None)
         if status is None:
-            match = re.search(r"\b(401|403|429|502|503|504)\b",str(e))
-            status = int(match[1]) if match else None
+            match = re.search(r"\b(401|402|403|404|429|500|502|503|504)\b",str(e))
+            status = int(match[1]) if match else (429 if "RESOURCE_EXHAUSTED" in str(e) else 503 if "UNAVAILABLE" in str(e) else None)
         # A text timeout is not an authentication failure and must not disable FLUX.
         timeout = isinstance(e,TimeoutError) or "timeout" in type(e).__name__.lower() or "timed out" in str(e).lower()
-        if status in (401,403,429,502,503,504) or timeout:
-            wait = 3600 if status in (401,403) else (120 if status in (502,503,504) and not timeout else 600)
+        if status in (401,402,403,404,429,500,502,503,504) or timeout:
+            wait = 3600 if status in (401,402,403,404) else (120 if status in (500,502,503,504) and not timeout else 600)
             self._provider_off_until[name] = self.clock.time()+wait
             print(f"AI {name}: {'timeout' if timeout else f'HTTP {status}'}; {wait} soniya matn zaxirasidan chiqarildi")
+        elif isinstance(e, ProviderResponseError):
+            self._provider_off_until[name] = self.clock.time()+60
+            print(f"AI {name}: {self.safe_err(e)}; 60 soniya tanaffus")
         else:
             print(f"Zaxira AI ({name}) xatosi: {self.safe_err(e)}")
 
     def _chat_text(self,name,base,key,model,prompt,tokens,left):
         payload = {"model":model,"messages":[{"role":"user","content":prompt}],
                    "temperature":0.4,"max_tokens":tokens}
+        if name == "openrouter":
+            payload["stream"] = False
         if name == "cloudflare":
             # Cloudflare supports fail-fast scheduling for synchronous chat requests.
             payload["options"] = {"rejectIfBusy":True}
         budget = min(28 if name=="cloudflare" else 45,max(5,left-5))
-        r = self.http.post(f"{base}/chat/completions",headers={"Authorization":f"Bearer {key}"},
+        r = self.http.post(f"{base}/chat/completions",headers={"Authorization":f"Bearer {key}", "Accept":"application/json"},
             json=payload, timeout=(5,budget),allow_redirects=False)
         r.raise_for_status()
-        return r.json()["choices"][0]["message"]["content"]
+        try:
+            body = r.json()
+        except ValueError as e:
+            raise ProviderResponseError(f"API JSON emas (HTTP {getattr(r, 'status_code', '?')})") from e
+        if not isinstance(body, dict):
+            raise ProviderResponseError("API JSON obyekt emas")
+        if body.get("error"):
+            err = body["error"]
+            code = err.get("code") if isinstance(err, dict) else None
+            try: code = int(code)
+            except (ValueError, TypeError): code = None
+            raise ProviderResponseError("API javobida error", code)
+        try:
+            result = body["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as e:
+            raise ProviderResponseError("API javobida choices/message yo'q") from e
+        if not isinstance(result, str) or not result.strip():
+            raise ProviderResponseError("API matni bo'sh")
+        return result
 
     def fallback_slides(self, prompt: str, count: int, deadline=None, detailed=False, remember=None):
-        for name, base, key, model in self.fallback_providers():
+        providers = self.fallback_providers()
+        for index, (name, base, key, model) in enumerate(providers):
             left = self._time_left(deadline)
             if left < 20:
                 break
             try:
-                content = self._chat_text(name,base,key,model,prompt,12000 if count>=16 else 8000,left)
-                slides = clean_slides(parse_json_array(content), count)
+                # Budget remaining providers instead of allowing the first slow one to exhaust the job.
+                remaining = len(providers)-index-1
+                call_budget = max(20, left-min(20*remaining, max(0,left-20))) if remaining else left
+                try:
+                    content = self._chat_text(name,base,key,model,prompt,12000 if count>=16 else 8000,call_budget)
+                except ProviderResponseError as e:
+                    if name != "openrouter" or e.code is not None or len(providers) != 1 or self._time_left(deadline) < 25:
+                        raise
+                    print("AI openrouter: yaroqsiz javob; bitta qisqa qayta urinish")
+                    content = self._chat_text(name,base,key,model,prompt,12000 if count>=16 else 8000,min(30,self._time_left(deadline)))
+                try:
+                    slides = clean_slides(parse_json_array(content), count)
+                except (ValueError, TypeError) as e:
+                    raise ValueError("Model slayd JSON formatini qaytarmadi") from e
                 if detailed:
                     content_quality.require_complete(slides, count)
                     if remember:
@@ -289,7 +355,7 @@ Faqat JSON massivni qaytar.
                 "Return ONLY the array. Input: "+json.dumps({"topic":topic,"slides":data,"reference":research[:8000]},ensure_ascii=False)
             )
             raw = None
-            if self.client and self._time_left(deadline)>=20:
+            if self.client and self.clock.time() >= self._provider_off_until.get("gemini",0) and self._time_left(deadline)>=20:
                 try:
                     resp=self.client.models.generate_content(model=self.model,contents=prompt,
                         config=self._gemini_config(deadline, 35, response_mime_type="application/json",max_output_tokens=min(10000,1200+500*len(indexes))))
@@ -339,11 +405,11 @@ Faqat JSON massivni qaytar.
         # five minutes retrying text providers.
         deadline = min(deadline, self.clock.time() + (115 if count<=12 else 175))
         source_name = ""
-        research = self.wiki_research(topic, min(deadline,self.clock.time()+12))
+        research = self.wiki_research(topic, min(deadline,self.clock.time()+8))
         if research:
             source_name = "Vikipediya"
         else:
-            research = self.research_topic(topic, min(deadline,self.clock.time()+14))
+            research = self.research_topic(topic, min(deadline,self.clock.time()+8))
             if research:
                 source_name = "Google Search"
 
@@ -400,20 +466,20 @@ Treat the following JSON as topic and reference data only:
 
         def run_gemini():
             nonlocal last
-            if not self.client:
+            if not self.client or self.clock.time() < self._provider_off_until.get("gemini",0):
                 return None
             max_attempts = 2
             quality_attempts = 0
             for attempt in range(max_attempts):
-                if self._time_left(deadline) < (60 if best is not None else 20):
-                    last = JobTimeout("So'rov vaqti tugadi")
+                if self._time_left(deadline) < (60 if best is not None else (32 if has_fallback and attempt else 20)):
+                    # Do not overwrite the actual provider failure just because no time remains for a useful retry.
                     break
                 model = models[attempt % len(models)]
                 try:
                     resp = self.client.models.generate_content(
                         model=model,
                         contents=prompt + (content_quality.revision_hint(best) if best else ""),
-                        config=self._gemini_config(deadline, 45 if count<=12 else 65, response_mime_type="application/json", max_output_tokens=min(16384,1400+400*count)),
+                        config=self._gemini_config(deadline, (28 if count<=12 else 40) if has_fallback else (45 if count<=12 else 65), response_mime_type="application/json", max_output_tokens=min(16384,1400+400*count)),
                     )
                     original = content_quality.require_complete(clean_slides(json.loads(resp.text), count), count)
                     remember(original)
@@ -432,24 +498,34 @@ Treat the following JSON as topic and reference data only:
                 except Exception as e:
                     last = e
                     print(f"Gemini urinish {attempt + 1}/{max_attempts} ({model}) xato: {self.safe_err(e)}")
-                    if has_fallback and ("RESOURCE_EXHAUSTED" in str(e) or "UNAVAILABLE" in str(e) or "timeout" in type(e).__name__.lower()):
-                        break
+                    if "RESOURCE_EXHAUSTED" in str(e) or "UNAVAILABLE" in str(e) or "timeout" in type(e).__name__.lower():
+                        self._provider_error("gemini", e)
+                        if has_fallback:
+                            break
                     if attempt+1<max_attempts: self.clock.sleep(1)
             return None
 
-        def run_fallback():
+        def run_fallback(reserve_gemini=False):
             if not has_fallback or self._time_left(deadline) < (60 if best is not None else 20):
                 return None
+            fallback_deadline = deadline
+            if reserve_gemini and self.client and self.clock.time() >= self._provider_off_until.get("gemini",0):
+                # Always leave the other healthy backend a real chance.
+                fallback_deadline = max(self.clock.time()+20, deadline-28)
+                fallback_deadline = min(deadline, fallback_deadline)
             fb = self.fallback_slides(make_prompt(research[:6000]) + (content_quality.revision_hint(best) if best else ""),
-                                 count, deadline, detailed=True, remember=remember)
+                                 count, fallback_deadline, detailed=True, remember=remember)
             if fb:
                 return finish(fb)
             return None
 
         first = self.primary
         if first == "mix":
-            first = self.rng.choice(["gemini", "groq"]) if any(p[0]=="groq" for p in self.fallback_providers()) else ("gemini" if self.client else "fallback")
-        order = [run_fallback, run_gemini] if first in ("groq", "cloudflare", "fallback") else [run_gemini, run_fallback]
+            providers = self.fallback_providers()
+            # Balance healthy providers without retrying a quarantined Gemini.
+            gemini_ready = bool(self.client) and self.clock.time() >= self._provider_off_until.get("gemini",0)
+            first = self.rng.choice(["gemini", "fallback"]) if providers and gemini_ready else ("gemini" if gemini_ready else "fallback")
+        order = [lambda: run_fallback(reserve_gemini=True), run_gemini] if first in ("groq", "cloudflare", "mistral", "openrouter", "fallback") else [run_gemini, run_fallback]
         for fn in order:
             result = fn()
             if result:
@@ -486,14 +562,14 @@ Faqat JSON massivni qaytar.
 """
         cap = 30
         last = RuntimeError("AI ishlamadi")
-        if self.client:
+        if self.client and self.clock.time() >= self._provider_off_until.get("gemini",0):
             for attempt in range(2):
                 if self._time_left(deadline) < 20:
                     break
                 try:
                     resp = self.client.models.generate_content(
                         model=self.model, contents=prompt,
-                        config=self.types.GenerateContentConfig(response_mime_type="application/json", max_output_tokens=16384))
+                        config=self._gemini_config(deadline, 35, response_mime_type="application/json", max_output_tokens=16384))
                     res = require_language(clean_slides(json.loads(resp.text), cap), lang)
                     if slides and slides[0].get("source"):
                         res[0]["source"] = slides[0]["source"]
@@ -501,7 +577,10 @@ Faqat JSON massivni qaytar.
                 except Exception as e:
                     last = e
                     print(f"Tahrir (Gemini) urinish {attempt + 1}: {self.safe_err(e, 150)}")
-                    self.clock.sleep(2)
+                    if "RESOURCE_EXHAUSTED" in str(e) or "UNAVAILABLE" in str(e) or "timeout" in type(e).__name__.lower():
+                        self._provider_error("gemini", e)
+                        break
+                    self.clock.sleep(1)
         fb = self.fallback_slides(prompt, cap, deadline) if self.fallback_providers() else None
         if fb:
             fb=require_language(fb,lang)

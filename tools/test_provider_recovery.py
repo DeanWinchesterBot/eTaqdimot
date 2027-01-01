@@ -103,3 +103,48 @@ clock.now+=600
 assert svc.fallback_providers()[0][0]=="cloudflare"
 print("PASS: Cloudflare timeout quarantine and recovery")
 print("PASS: shared Wikimedia 429, no redundant language requests, cached source, quarantined invalid Groq, Cloudflare repair, detailed content, named variants")
+
+# The exact reported incident: alias search, blank OpenRouter envelope, fallback recovery.
+def alias_get(url, **kw):
+    if kw["params"].get("list"):
+        assert kw["params"]["srsearch"]=="Goʻri Amir"
+        return Response({"query":{"search":[{"title":"Amir Temur"},{"title":"Goʻri Amir"}]}})
+    assert kw["params"]["titles"]=="Goʻri Amir"
+    return Response({"query":{"pages":{"1":{"extract":"Goʻri Amir - Amir Temur maqbarasi. "*200}}}})
+svc=ai.Service(None,None,N(get=alias_get),str,"mock","gemini",300,clock=clock,env={"USE_WIKI":"1"})
+assert "Goʻri Amir" in svc.wiki_research("Amir Temur maqbarasi")
+class Blank(Response):
+    def json(self): raise ValueError("Expecting value: line 1 column 1 (char 0)")
+route=[]
+def provider_post(url,**kw):
+    if "openrouter.ai" in url:
+        route.append("openrouter")
+        assert kw["json"]["stream"] is False
+        assert kw["headers"]["Accept"]=="application/json"
+        return Blank()
+    route.append("cloudflare")
+    return cf(url,**kw)
+svc=ai.Service(None,None,N(post=provider_post),str,"mock","mix",300,clock=clock,
+    env={**env,"OPENROUTER_API_KEY":"test","OPENROUTER_MODEL":"openrouter/free","GROQ_API_KEY":"bad"})
+assert [p[0] for p in svc.fallback_providers()][:2]==["openrouter","cloudflare"]
+assert not content.content_issues(svc.generate_slide_data("Japan",10,lang="en"))
+assert route==["openrouter","cloudflare"]
+assert not any(p[0]=="openrouter" for p in svc.fallback_providers())
+clock.now+=60
+assert svc.fallback_providers()[0][0]=="openrouter"
+# API can return HTTP 200 with an embedded quota error; classify it instead of generic JSON failure.
+svc.http=N(post=lambda *a,**k:Response({"error":{"code":429,"message":"limit"}}))
+assert svc.fallback_slides("topic",10) is None
+assert not svc.fallback_providers()
+print("PASS: exact monument alias, OpenRouter priority, blank JSON recovery, embedded quota error, cooldown")
+# A single transient bad reply on a sole OpenRouter backend is retried, without a loop.
+retry_calls=[]
+def retry_post(url,**kw):
+    retry_calls.append(url)
+    if len(retry_calls)==1: return Blank()
+    out=[title]+[dict(row,points=detailed(i)) for i,row in enumerate(deck[1:],2)]
+    return Response({"choices":[{"message":{"content":json.dumps(out)}}]})
+svc=ai.Service(None,None,N(post=retry_post),str,"mock","mix",300,clock=clock,env={
+    "OPENROUTER_API_KEY":"test","OPENROUTER_MODEL":"openrouter/free","USE_WIKI":"0","RESEARCH":"0"})
+assert len(svc.generate_slide_data("Japan",10,lang="en"))==10 and len(retry_calls)==2
+print("PASS: one bounded OpenRouter retry when no alternative provider is configured")
