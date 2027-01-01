@@ -697,7 +697,7 @@ class Renderer:
             print(f"Rasm qidiruv: {len(tasks)} ta mos slayd / {max(0,last-1)} ta; USE_IMAGES={self.use_images}, Pixabay={bool(self.pixabay_key)}, Pexels={bool(self.pexels_key)}")
             if tasks:
                 seen_images = set()
-                photo_deadline = time.monotonic() + (55 if self.generate_image else 85)
+                photo_deadline = time.monotonic() + (28 if self.generate_image else 40)
                 claimed, claim_lock = set(), threading.Lock()
                 # Search the beginning, end and largest gaps first, so a short
                 # network deadline cannot concentrate successful photos up front.
@@ -717,19 +717,27 @@ class Renderer:
                         if progress: progress("photos",f"{done}/{len(tasks)} · 🖼 {len(image_paths)}")
                 if self.generate_image:
                     # Separate budget so slow stock searches never starve the generator.
-                    deadline = time.monotonic() + 48
+                    deadline = time.monotonic() + 32
                     attempted = set()
-                    while len(attempted) < 4 and time.monotonic() < deadline:
-                        task = image_quality.next_unfilled_task(tasks, image_paths, attempted)
-                        if task is None: break
+                    # Two remote jobs at a time, still no local model and at most four attempts.
+                    def generate(task):
                         idx, entity, query, filename = task
-                        attempted.add(idx)
-                        path = self.generate_image(slides_data[idx], (render_meta or {}).get("topic", slides_data[0]["title"]),
-                                                   query, entity, filename, deadline)
-                        if path:
-                            image_paths[idx] = path
-                            print(f"Rasm {idx}: AI illustration (FLUX)")
-                            if progress: progress("photos", f"🖼 {len(image_paths)}/{len(tasks)}")
+                        return idx, self.generate_image(slides_data[idx], (render_meta or {}).get("topic", slides_data[0]["title"]),
+                                                        query, entity, filename, deadline)
+                    with ThreadPoolExecutor(max_workers=2) as ex:
+                        while len(attempted) < 4 and time.monotonic() < deadline-8:
+                            batch = []
+                            while len(batch)<2 and len(attempted)<4:
+                                task = image_quality.next_unfilled_task(tasks, image_paths, attempted)
+                                if task is None: break
+                                attempted.add(task[0])
+                                batch.append(task)
+                            if not batch: break
+                            for idx, path in ex.map(generate, batch):
+                                if path:
+                                    image_paths[idx] = path
+                                    print(f"Rasm {idx}: AI illustration (FLUX)")
+                                    if progress: progress("photos", f"🖼 {len(image_paths)}/{len(tasks)}")
                 print(f"Rasmlar: {len(image_paths)}/{len(tasks)} ta olindi")
             if progress: progress("render")
             for idx, item in enumerate(slides_data):

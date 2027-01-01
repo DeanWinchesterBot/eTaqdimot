@@ -57,6 +57,8 @@ assert svc.fallback_providers()[0][0]=="groq"
 gen_calls=[]
 def gemini(**kw):
     gen_calls.append(kw["contents"])
+    assert kw["config"]["http_options"]["retry_options"]=={"attempts":1}
+    assert kw["config"]["http_options"]["timeout"]<=45000
     if "Expand ONLY" in kw["contents"]:
         data=json.loads(kw["contents"].split("Input: ",1)[1])
         return N(text=json.dumps([{"index":row["index"],"points":detailed(row["index"])} for row in data["slides"]]))
@@ -78,7 +80,7 @@ env={"RESEARCH":"0","USE_WIKI":"0","PROOFREAD":"0","CLOUDFLARE_ACCOUNT_ID":"a"*3
 svc=ai.Service(N(models=N(generate_content=gemini)),N(GenerateContentConfig=lambda **kw:kw),N(post=cf),str,"mock","gemini",300,clock=clock,env=env)
 result=svc.generate_slide_data("Japan",10,lang="en")
 assert not content.content_issues(result)
-assert len(gen_calls)==4 and not cf_calls
+assert len(gen_calls)==2 and not cf_calls
 svc.primary="cloudflare"
 assert not content.content_issues(svc.generate_slide_data("Japan",10,lang="en")) and len(cf_calls)==1
 assert result[1]["title"]==deck[1]["title"] and result[1]["image_query"]==deck[1]["image_query"]

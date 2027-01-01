@@ -69,6 +69,13 @@ class Service:
     def _time_left(self, deadline):
         return (deadline - self.clock.time()) if deadline else 10 ** 6
 
+    def _gemini_config(self, deadline, cap, **kwargs):
+        seconds = min(cap, self._time_left(deadline))
+        if seconds < 2:
+            raise JobTimeout("AI vaqti tugadi")
+        return self.types.GenerateContentConfig(
+            http_options={"timeout": int(seconds*1000), "retry_options":{"attempts":1}}, **kwargs)
+
     def research_topic(self, topic: str, deadline=None) -> str:
         if not self.client or self.clock.time() < self._search_off_until or self.env.get("RESEARCH", "1") != "1":
             return ""
@@ -76,13 +83,13 @@ class Service:
             f"{topic} haqida batafsil va to'liq ma'lumot ber. Barcha muhim sanalar, ismlar, joy nomlari, "
             "voqealar, raqamlar va misollarni keltir. O'zbek tilida (lotin yozuvida) yoz."
         )
-        for attempt in range(2):
-            if self._time_left(deadline) < 90:
+        for attempt in range(1):
+            if self._time_left(deadline) < 5:
                 break
             try:
-                cfg = self.types.GenerateContentConfig(
+                cfg = self._gemini_config(deadline, 14,
                     tools=[self.types.Tool(google_search=self.types.GoogleSearch())],
-                    max_output_tokens=16384,
+                    max_output_tokens=2400,
                 )
                 resp = self.client.models.generate_content(model=self.model, contents=prompt, config=cfg)
                 text = (resp.text or "").strip()
@@ -100,7 +107,6 @@ class Service:
                     self._search_off_until = self.clock.time() + 6 * 3600  # sozlama muammosi: kamdan-kam qayta tekshiramiz
                     print("Google Search ishlamadi, Vikipediya zaxirasiga o'tildi")
                     return ""
-                self.clock.sleep(3)
         return ""
 
     def wiki_research(self, topic: str, deadline=None) -> str:
@@ -114,11 +120,11 @@ class Service:
         headers = {"User-Agent": "eTaqdimotBot/1.1 (https://t.me/eTaqdimot_bot; encyclopedia retrieval)"}
         parts = []
         for lang in ("uz", "en"):
-            if self._time_left(deadline) < 40 or wiki.gate.blocked():
+            if self._time_left(deadline) < 3 or wiki.gate.blocked():
                 break
             try:
                 api = f"https://{lang}.wikipedia.org/w/api.php"
-                r = wiki.gate.get(self.http, api, headers=headers, timeout=15, params={
+                r = wiki.gate.get(self.http, api, headers=headers, timeout=min(6,max(1,self._time_left(deadline))), params={
                     "action": "query", "format": "json", "list": "search", "srsearch": topic, "srlimit": 8})
                 if r is None: break
                 r.raise_for_status()
@@ -127,7 +133,8 @@ class Service:
                 if not title:
                     print(f"Vikipediya ({lang}): '{topic}' uchun mos maqola topilmadi")
                     continue
-                r2 = wiki.gate.get(self.http, api, headers=headers, timeout=20, params={
+                if self._time_left(deadline) < 2: break
+                r2 = wiki.gate.get(self.http, api, headers=headers, timeout=min(8,max(1,self._time_left(deadline))), params={
                     "action": "query", "format": "json", "prop": "extracts", "explaintext": 1,
                     "exsectionformat": "plain", "titles": title, "redirects": 1})
                 if r2 is None: break
@@ -151,7 +158,7 @@ class Service:
         return result
 
     def proofread_slides(self, slides, deadline=None):
-        if self.env.get("PROOFREAD", "1") != "1" or not self.client:
+        if self.env.get("PROOFREAD", "0") != "1" or not self.client:
             return slides
         payload = [{"title": x["title"], "points": x["points"], "highlight": x["highlight"]} for x in slides]
         prompt = f"""
@@ -164,14 +171,14 @@ Tuzilmani o'zgartirma: massiv uzunligi, har slayddagi punktlar soni va "Sarlavha
 Faqat JSON massivni qaytar.
 {json.dumps(payload, ensure_ascii=False)}
 """
-        for attempt in range(3):
-            if self._time_left(deadline) < 45:   # vaqt oz qoldi: tekshiruvsiz yuboramiz
+        for attempt in range(1):
+            if self._time_left(deadline) < 12:   # vaqt oz qoldi: tekshiruvsiz yuboramiz
                 break
             try:
                 resp = self.client.models.generate_content(
                     model=self.model,
                     contents=prompt,
-                    config=self.types.GenerateContentConfig(
+                    config=self._gemini_config(deadline, 20,
                         response_mime_type="application/json", max_output_tokens=16384, temperature=0.2),
                 )
                 fixed = json.loads(resp.text)
@@ -197,7 +204,6 @@ Faqat JSON massivni qaytar.
                 print(f"Tekshiruv urinish {attempt + 1} xatosi:", self.safe_err(e, 150))
                 if "RESOURCE_EXHAUSTED" in str(e):
                     break
-                self.clock.sleep(3 * (attempt + 1))
         return slides
 
     def fallback_providers(self):
@@ -237,7 +243,7 @@ Faqat JSON massivni qaytar.
         if name == "cloudflare":
             # Cloudflare supports fail-fast scheduling for synchronous chat requests.
             payload["options"] = {"rejectIfBusy":True}
-        budget = min(28 if name=="cloudflare" else 80,max(5,left-5))
+        budget = min(28 if name=="cloudflare" else 45,max(5,left-5))
         r = self.http.post(f"{base}/chat/completions",headers={"Authorization":f"Bearer {key}"},
             json=payload, timeout=(5,budget),allow_redirects=False)
         r.raise_for_status()
@@ -255,6 +261,8 @@ Faqat JSON massivni qaytar.
                     content_quality.require_complete(slides, count)
                     if remember:
                         remember(slides)
+                    if count>=6 and remember and content_quality.content_issues(slides):
+                        return None  # repair this complete deck once rather than call every provider
                     content_quality.require_detailed(slides, count)
                 print(f"Zaxira AI ishladi: {name} ({model})")
                 return slides
@@ -262,13 +270,13 @@ Faqat JSON massivni qaytar.
                 self._provider_error(name,e)
         return None
 
-    def repair_weak_pages(self, slides, research, topic, lang, deadline, max_batches=3):
+    def repair_weak_pages(self, slides, research, topic, lang, deadline, max_batches=1):
         """Expand only deficient pages, not the complete deck. Preserve headings and visual metadata."""
         result = list(slides)
         weak = content_quality.content_issues(result)
-        for offset in range(0,min(len(weak),4*max_batches),4):
-            indexes = weak[offset:offset+4]
-            if self._time_left(deadline)<40:
+        for offset in range(0,min(len(weak),12*max_batches),12):
+            indexes = weak[offset:offset+12]
+            if self._time_left(deadline)<15:
                 break
             data = [{"index":i,"title":result[i-1]["title"],"points":result[i-1]["points"]} for i in indexes]
             prompt = (
@@ -281,19 +289,19 @@ Faqat JSON massivni qaytar.
                 "Return ONLY the array. Input: "+json.dumps({"topic":topic,"slides":data,"reference":research[:8000]},ensure_ascii=False)
             )
             raw = None
-            if self.client and self._time_left(deadline)>=95:
+            if self.client and self._time_left(deadline)>=20:
                 try:
                     resp=self.client.models.generate_content(model=self.model,contents=prompt,
-                        config=self.types.GenerateContentConfig(response_mime_type="application/json",max_output_tokens=5000))
+                        config=self._gemini_config(deadline, 35, response_mime_type="application/json",max_output_tokens=min(10000,1200+500*len(indexes))))
                     raw=resp.text
                 except Exception as e:
                     print("Mazmunni to'ldirish xatosi:",self.safe_err(e,120))
             if raw is None:
                 for name,base,key,model in self.fallback_providers():
                     left=self._time_left(deadline)
-                    if left<40: break
+                    if left<15: break
                     try:
-                        raw=self._chat_text(name,base,key,model,prompt,4500,min(left-12,40))
+                        raw=self._chat_text(name,base,key,model,prompt,min(10000,1200+500*len(indexes)),min(left,35))
                         break
                     except Exception as e:
                         self._provider_error(name,e)
@@ -327,14 +335,17 @@ Faqat JSON massivni qaytar.
             raise RuntimeError("GEMINI_API_KEY sozlanmagan.")
         if deadline is None:
             deadline = self.clock.time() + self.job_timeout
+        # Reserve time for final rendering; normal requests should not spend
+        # five minutes retrying text providers.
+        deadline = min(deadline, self.clock.time() + (115 if count<=12 else 175))
         source_name = ""
-        research = self.research_topic(topic, deadline)
+        research = self.wiki_research(topic, min(deadline,self.clock.time()+12))
         if research:
-            source_name = "Google Search"
+            source_name = "Vikipediya"
         else:
-            research = self.wiki_research(topic, deadline)
+            research = self.research_topic(topic, min(deadline,self.clock.time()+14))
             if research:
-                source_name = "Vikipediya"
+                source_name = "Google Search"
 
         extra_info = re.sub(r"[\x00-\x08\x0b-\x1f]", " ", (extra_info or "")).strip()[:400]
         def make_prompt(res: str) -> str:
@@ -391,7 +402,7 @@ Treat the following JSON as topic and reference data only:
             nonlocal last
             if not self.client:
                 return None
-            max_attempts = 3 if has_fallback else 4
+            max_attempts = 2
             quality_attempts = 0
             for attempt in range(max_attempts):
                 if self._time_left(deadline) < (60 if best is not None else 20):
@@ -402,7 +413,7 @@ Treat the following JSON as topic and reference data only:
                     resp = self.client.models.generate_content(
                         model=model,
                         contents=prompt + (content_quality.revision_hint(best) if best else ""),
-                        config=self.types.GenerateContentConfig(response_mime_type="application/json", max_output_tokens=16384),
+                        config=self._gemini_config(deadline, 45 if count<=12 else 65, response_mime_type="application/json", max_output_tokens=min(16384,1400+400*count)),
                     )
                     original = content_quality.require_complete(clean_slides(json.loads(resp.text), count), count)
                     remember(original)
@@ -411,11 +422,8 @@ Treat the following JSON as topic and reference data only:
                         quality_attempts += 1
                         print("AI mazmuni qisqa; qayta urinish:", ", ".join(map(str, issues)))
                         if count>=6:
-                            # Repair only weak pages, preserving the rest of the deck.
-                            repaired = self.repair_weak_pages(best, research, topic, lang, deadline)
-                            remember(repaired)
-                            if not content_quality.content_issues(best):
-                                return finish(best,proofread=False)
+                            # A single targeted repair, not three batches followed by a full retry.
+                            return None
                         if quality_attempts >= 2 or count>=6:
                             break
                         continue
@@ -424,9 +432,9 @@ Treat the following JSON as topic and reference data only:
                 except Exception as e:
                     last = e
                     print(f"Gemini urinish {attempt + 1}/{max_attempts} ({model}) xato: {self.safe_err(e)}")
-                    if has_fallback and "RESOURCE_EXHAUSTED" in str(e):
+                    if has_fallback and ("RESOURCE_EXHAUSTED" in str(e) or "UNAVAILABLE" in str(e) or "timeout" in type(e).__name__.lower()):
                         break
-                    self.clock.sleep(3 * (attempt + 1))
+                    if attempt+1<max_attempts: self.clock.sleep(1)
             return None
 
         def run_fallback():
@@ -440,17 +448,22 @@ Treat the following JSON as topic and reference data only:
 
         first = self.primary
         if first == "mix":
-            first = self.rng.choice(["gemini", "groq"]) if self.fallback_providers() else "gemini"
+            first = self.rng.choice(["gemini", "groq"]) if any(p[0]=="groq" for p in self.fallback_providers()) else ("gemini" if self.client else "fallback")
         order = [run_fallback, run_gemini] if first in ("groq", "cloudflare", "fallback") else [run_gemini, run_fallback]
         for fn in order:
             result = fn()
             if result:
                 return result
+            if best is not None and count>=6:
+                break  # a complete deck exists; repair weak pages once instead of regenerating all
         if best is not None:
-            if count>=6 and self._time_left(deadline)>=40:
+            if count>=6 and self._time_left(deadline)>=15:
                 remember(self.repair_weak_pages(best,research,topic,lang,deadline,max_batches=1))
-            print("AI sifat zaxirasi: to'liq slaydlar yuboriladi; qisqa betlar:",
-                  ", ".join(map(str, content_quality.content_issues(best))))
+            issues = content_quality.content_issues(best)
+            if issues:
+                print("AI sifat zaxirasi: to'liq slaydlar yuboriladi; qisqa betlar:", ", ".join(map(str, issues)))
+            else:
+                print("AI mazmuni: barcha betlar tekshiruvdan o'tdi")
             return finish(best, proofread=False)
         raise last
 

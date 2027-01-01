@@ -22,10 +22,10 @@ class Generator:
             return None
         # Documentary identity remains in real-photo search. Generated pictures are explicitly illustrative.
         subject = str(query or item.get("title") or topic)[:180]
-        prompt = ("Create one tasteful editorial educational illustration, not a slide, for this specific subject: "
-                  + subject + ". Context: " + str(topic)[:120] + ". Show a concrete relevant object or concept. "
+        prompt = ("Create a highly photorealistic editorial image for an educational presentation, not a slide, of this specific subject: "
+                  + subject + ". Context: " + str(topic)[:120] + ". Show the concrete subject in a realistic environment, natural light, accurate physical textures, realistic proportions, professional documentary-style photography, sharp detail. "
                   "No text or logos. Avoid invented documentary evidence, identifiable portraits of real people, "
-                  "or purportedly accurate historical artifacts or maps. Use a clearly illustrative visual style.")
+                  "or purportedly accurate historical artifacts or maps. For historical topics use a plausible staged reconstruction or contextual scene, not a fake archival photo. No cartoon, anime, vector art, painting, plastic 3D render or exaggerated illustration.")
         try:
             remaining = max(1, min(22, deadline-time.monotonic()-2))
             url = f"https://api.cloudflare.com/client/v4/accounts/{self.account}/ai/run/{MODEL}"

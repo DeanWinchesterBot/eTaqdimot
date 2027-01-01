@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2027-01-01-spaced-images-v21"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2027-01-01-speed-photo-v22"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -1243,7 +1243,7 @@ def _fetch_relevant_image(query, candidates, headers=None, entity="", attributio
     for url in image_quality.best_candidates(query, candidates, entity)[:2]:
         try:
             with _photo_slots:
-                with requests.get(url, headers=headers or {}, timeout=(8, 15), stream=True) as img:
+                with requests.get(url, headers=headers or {}, timeout=(3, 8), stream=True) as img:
                     raw = b"".join(resources.bounded_chunks(img, 8 * MB))
                 if len(raw) > 1000:
                     data = resources.compact_photo(raw, max_side=1100)
@@ -1260,7 +1260,7 @@ def image_from_pexels(query: str, entity=""):
         "https://api.pexels.com/v1/search",
         headers={"Authorization": PEXELS_API_KEY},
         params={"query": query, "per_page": 12},
-        timeout=15,
+        timeout=6,
     )
     r.raise_for_status()
     return _fetch_relevant_image(query, [
@@ -1275,7 +1275,7 @@ def image_from_pixabay(query: str, entity=""):
         "https://pixabay.com/api/",
         params={"key": PIXABAY_API_KEY, "q": query, "image_type": "photo",
                 "orientation": "all", "safesearch": "true", "per_page": 15},
-        timeout=15,
+        timeout=6,
     )
     r.raise_for_status()
     return _fetch_relevant_image(query, [
@@ -1295,7 +1295,7 @@ def image_from_commons(query: str, entity=""):
             "gsrsearch": f"filetype:bitmap {query}", "gsrnamespace": 6, "gsrlimit": 20,
             "prop": "imageinfo", "iiprop": "url|mime|size|extmetadata", "iiurlwidth": 900,
         },
-        timeout=15,
+        timeout=6,
     )
     if r is None:
         return None
@@ -3233,6 +3233,7 @@ def process_slide_job(chat_id: int, uid: int, topic: str, count: int, wait_msg, 
     out_file = f"slayd_{chat_id}_{uuid.uuid4().hex[:12]}.pptx"
     delivered = False
     phase = "generation"
+    started = time.monotonic()
     try:
         progress = job_progress(chat_id, uid, wait_msg)
         progress("analysis")
@@ -3243,6 +3244,8 @@ def process_slide_job(chat_id: int, uid: int, topic: str, count: int, wait_msg, 
         lang = resolve_language(topic, lang, get_ui_lang(uid))
         data = generate_slide_data(topic, count, extra_info=extra, deadline=time.time() + JOB_TIMEOUT_SEC, lang=lang)
         require_language(data, lang)
+        print(f"Slayd bosqichi: matn {time.monotonic()-started:.1f}s")
+        rendered_at = time.monotonic()
         phase = "rendering"
         shown = localize_slides(data, lang)
         meta = {"topic": topic}
@@ -3257,12 +3260,14 @@ def process_slide_job(chat_id: int, uid: int, topic: str, count: int, wait_msg, 
             caption += f"\n🌐 Til: {language_label(lang)}"
         caption += f"\n💳 Qolgan balans: {left}"
         pretty_name = safe_filename(topic)[:60].strip(" .") or "taqdimot"
+        print(f"Slayd bosqichi: rasmlar va PPTX {time.monotonic()-rendered_at:.1f}s")
         phase = "delivery"
         did = save_delivery(uid, chat_id, topic, count, author, extra, lang, data,
                             origin="rebuild" if rebuild_source else "original",
                             parent_id=rebuild_source["did"] if rebuild_source else None, template_id=meta.get("template_id"))
         progress("upload")
         send_presentation(chat_id, uid, did, out_file, pretty_name, caption)
+        print(f"Slayd bosqichi: jami {time.monotonic()-started:.1f}s")
         delivered = True   # fayl yetkazildi: shundan keyin xato bo'lsa ham kredit qaytarilmaydi
         finish_status(chat_id, wait_msg, "✅ Taqdimot tayyor. Fayl yuborildi.", uid)
         try:

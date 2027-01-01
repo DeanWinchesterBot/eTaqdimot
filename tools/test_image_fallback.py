@@ -22,10 +22,14 @@ class Response:
     def raise_for_status(self):pass
     def iter_content(self,n):yield payload
 calls=[]
+parallel_gate=threading.Barrier(2,timeout=3)
 def post(url,**kw):
     calls.append((url,kw))
     assert url.endswith(image_generator.MODEL)
     assert not kw["allow_redirects"]
+    assert "photorealistic" in kw["json"]["prompt"] and "No cartoon" in kw["json"]["prompt"]
+    assert "not a fake archival photo" in kw["json"]["prompt"]
+    parallel_gate.wait()  # fails if FLUX requests are accidentally serialized
     return Response()
 os.environ["CLOUDFLARE_ACCOUNT_ID"]="a"*32
 os.environ["CLOUDFLARE_API_TOKEN"]="fake-test-token"
