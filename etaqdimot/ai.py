@@ -220,20 +220,26 @@ Faqat JSON massivni qaytar.
     def _provider_error(self,name,e):
         status = getattr(getattr(e,"response",None),"status_code",None)
         if status is None:
-            match = re.search(r"\b(401|403|429)\b",str(e))
+            match = re.search(r"\b(401|403|429|502|503|504)\b",str(e))
             status = int(match[1]) if match else None
-        if status in (401,403,429):
-            wait = 3600 if status in (401,403) else 600
+        # A text timeout is not an authentication failure and must not disable FLUX.
+        timeout = isinstance(e,TimeoutError) or "timeout" in type(e).__name__.lower() or "timed out" in str(e).lower()
+        if status in (401,403,429,502,503,504) or timeout:
+            wait = 3600 if status in (401,403) else (120 if status in (502,503,504) and not timeout else 600)
             self._provider_off_until[name] = self.clock.time()+wait
-            print(f"AI {name}: HTTP {status}; {wait} soniya zaxiradan chiqarildi")
+            print(f"AI {name}: {'timeout' if timeout else f'HTTP {status}'}; {wait} soniya matn zaxirasidan chiqarildi")
         else:
             print(f"Zaxira AI ({name}) xatosi: {self.safe_err(e)}")
 
     def _chat_text(self,name,base,key,model,prompt,tokens,left):
+        payload = {"model":model,"messages":[{"role":"user","content":prompt}],
+                   "temperature":0.4,"max_tokens":tokens}
+        if name == "cloudflare":
+            # Cloudflare supports fail-fast scheduling for synchronous chat requests.
+            payload["options"] = {"rejectIfBusy":True}
+        budget = min(28 if name=="cloudflare" else 80,max(5,left-5))
         r = self.http.post(f"{base}/chat/completions",headers={"Authorization":f"Bearer {key}"},
-            json={"model":model,"messages":[{"role":"user","content":prompt}],
-                  "temperature":0.4,"max_tokens":tokens},
-            timeout=min(80,max(5,left)),allow_redirects=False)
+            json=payload, timeout=(5,budget),allow_redirects=False)
         r.raise_for_status()
         return r.json()["choices"][0]["message"]["content"]
 
@@ -275,21 +281,22 @@ Faqat JSON massivni qaytar.
                 "Return ONLY the array. Input: "+json.dumps({"topic":topic,"slides":data,"reference":research[:8000]},ensure_ascii=False)
             )
             raw = None
-            for name,base,key,model in self.fallback_providers():
-                left=self._time_left(deadline)
-                if left<40: break
-                try:
-                    raw=self._chat_text(name,base,key,model,prompt,4500,min(left-12,40))
-                    break
-                except Exception as e:
-                    self._provider_error(name,e)
-            if raw is None and self.client and self._time_left(deadline)>=95:
+            if self.client and self._time_left(deadline)>=95:
                 try:
                     resp=self.client.models.generate_content(model=self.model,contents=prompt,
                         config=self.types.GenerateContentConfig(response_mime_type="application/json",max_output_tokens=5000))
                     raw=resp.text
                 except Exception as e:
                     print("Mazmunni to'ldirish xatosi:",self.safe_err(e,120))
+            if raw is None:
+                for name,base,key,model in self.fallback_providers():
+                    left=self._time_left(deadline)
+                    if left<40: break
+                    try:
+                        raw=self._chat_text(name,base,key,model,prompt,4500,min(left-12,40))
+                        break
+                    except Exception as e:
+                        self._provider_error(name,e)
             if raw is None:
                 break
             try:
@@ -433,7 +440,7 @@ Treat the following JSON as topic and reference data only:
 
         first = self.primary
         if first == "mix":
-            first = self.rng.choice(["gemini", "groq"])
+            first = self.rng.choice(["gemini", "groq"]) if self.fallback_providers() else "gemini"
         order = [run_fallback, run_gemini] if first in ("groq", "cloudflare", "fallback") else [run_gemini, run_fallback]
         for fn in order:
             result = fn()

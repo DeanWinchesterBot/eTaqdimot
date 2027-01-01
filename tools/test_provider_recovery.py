@@ -78,8 +78,26 @@ env={"RESEARCH":"0","USE_WIKI":"0","PROOFREAD":"0","CLOUDFLARE_ACCOUNT_ID":"a"*3
 svc=ai.Service(N(models=N(generate_content=gemini)),N(GenerateContentConfig=lambda **kw:kw),N(post=cf),str,"mock","gemini",300,clock=clock,env=env)
 result=svc.generate_slide_data("Japan",10,lang="en")
 assert not content.content_issues(result)
-assert len(gen_calls)==1 and len(cf_calls)<=3
+assert len(gen_calls)==4 and not cf_calls
+svc.primary="cloudflare"
+assert not content.content_issues(svc.generate_slide_data("Japan",10,lang="en")) and len(cf_calls)==1
 assert result[1]["title"]==deck[1]["title"] and result[1]["image_query"]==deck[1]["image_query"]
 assert images.matches_entity("Gur-i Mir","Gur-i Amir mausoleum")
 assert images.matches_entity("Bibi-Khanym Mosque","Bibi Khanum Mosque")
+class ReadTimeout(Exception): pass
+attempts=[]
+def timeout_post(url,**kw):
+    attempts.append(url)
+    assert kw["timeout"]==(5,28)
+    assert kw["json"]["options"]=={"rejectIfBusy":True}
+    raise ReadTimeout("Read timed out.")
+svc=ai.Service(None,None,N(post=timeout_post),str,"mock","gemini",300,clock=clock,env=env)
+assert svc.fallback_slides("topic",10) is None
+assert not svc.fallback_providers()
+for _ in range(4):
+    assert svc.fallback_slides("topic",10) is None
+assert len(attempts)==1
+clock.now+=600
+assert svc.fallback_providers()[0][0]=="cloudflare"
+print("PASS: Cloudflare timeout quarantine and recovery")
 print("PASS: shared Wikimedia 429, no redundant language requests, cached source, quarantined invalid Groq, Cloudflare repair, detailed content, named variants")
