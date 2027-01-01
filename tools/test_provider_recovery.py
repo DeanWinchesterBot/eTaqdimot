@@ -1,0 +1,85 @@
+"""Check 429 backoff, source cache, Groq authentication quarantine and targeted repair."""
+import json,sys
+from pathlib import Path
+from types import SimpleNamespace as N
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from etaqdimot import ai, wiki, content, images
+class Clock:
+    now=1000
+    def time(self): return self.now
+    def monotonic(self): return self.now
+    def sleep(self,n): self.now+=n
+clock=Clock()
+gate=wiki.Gate(clock);wiki.gate=gate
+class Response:
+    def __init__(self,payload=None,status=200):self.payload=payload;self.status_code=status;self.headers={"Retry-After":"720"}
+    def raise_for_status(self):
+        if self.status_code>=400:raise RuntimeError(f"HTTP {self.status_code}")
+    def json(self):return self.payload
+calls=[]
+def limited(url,**kw):
+    calls.append(url);return Response(status=429)
+http=N(get=limited)
+assert gate.get(http,"https://en.wikipedia.org/w/api.php") is None
+assert gate.get(http,"https://commons.wikimedia.org/w/api.php") is None
+assert len(calls)==1 and gate.blocked()
+clock.now+=720
+assert not gate.blocked()
+def get(url,**kw):
+    calls.append(url)
+    assert "uz.wikipedia.org" in url
+    if kw["params"].get("list"):return Response({"query":{"search":[{"title":"Amir Temur"}]}})
+    return Response({"query":{"pages":{"1":{"extract":"Amir Temur founded an empire. "*300}}}})
+env={"RESEARCH":"0","PROOFREAD":"0","USE_WIKI":"1"}
+svc=ai.Service(None,None,N(get=get),str,"mock","gemini",300,clock=clock,env=env)
+before=len(calls)
+assert svc.wiki_research("Amir Temur")
+assert len(calls)==before+2
+assert svc.wiki_research("Amir Temur") and len(calls)==before+2
+
+# An invalid key is attempted once, then excluded, while Cloudflare uses the same token as FLUX.
+title={"title":"Japan","points":["Overview"]}
+def detailed(i):
+    return [
+        f"Background: Chapter {i} describes how regional communities developed distinct institutions and practices in response to economic changes within a specific historical setting.",
+        f"Development: During chapter {i}, local leaders established administrative procedures that connected villages, supported trade between regions, and strengthened responsibilities across their institutions.",
+        f"Impact: Evidence in chapter {i} helps explain how social traditions and material conditions shaped decisions, later developments, and everyday life for local communities."
+    ]
+deck=[title]+[{"title":f"Historical period {i}","points":["Short"],"image_query":"Japanese temple architecture"} for i in range(1,10)]
+def fail(*a,**kw):
+    calls.append("groq");return Response(status=401)
+svc=ai.Service(None,None,N(post=fail),str,"mock","gemini",300,clock=clock,env={"GROQ_API_KEY":"bad"})
+assert svc.fallback_slides("topic",2) is None
+assert not svc.fallback_providers()
+assert svc.fallback_slides("topic",2) is None and calls.count("groq")==1
+clock.now+=3600
+assert svc.fallback_providers()[0][0]=="groq"
+gen_calls=[]
+def gemini(**kw):
+    gen_calls.append(kw["contents"])
+    if "Expand ONLY" in kw["contents"]:
+        data=json.loads(kw["contents"].split("Input: ",1)[1])
+        return N(text=json.dumps([{"index":row["index"],"points":detailed(row["index"])} for row in data["slides"]]))
+    return N(text=json.dumps(deck))
+cf_calls=[]
+def cf(url,**kw):
+    cf_calls.append(url)
+    assert "/accounts/"+("a"*32)+"/ai/v1/chat/completions" in url
+    assert kw["json"]["model"]=="@cf/google/gemma-4-26b-a4b-it"
+    assert kw["headers"]["Authorization"]=="Bearer test"
+    prompt=kw["json"]["messages"][0]["content"]
+    if "Expand ONLY" in prompt:
+        data=json.loads(prompt.split("Input: ",1)[1])
+        out=[{"index":row["index"],"points":detailed(row["index"])} for row in data["slides"]]
+    else:
+        out=[title]+[dict(row,points=detailed(i)) for i,row in enumerate(deck[1:],2)]
+    return Response({"choices":[{"message":{"content":json.dumps(out)}}]})
+env={"RESEARCH":"0","USE_WIKI":"0","PROOFREAD":"0","CLOUDFLARE_ACCOUNT_ID":"a"*32,"CLOUDFLARE_API_TOKEN":"test"}
+svc=ai.Service(N(models=N(generate_content=gemini)),N(GenerateContentConfig=lambda **kw:kw),N(post=cf),str,"mock","gemini",300,clock=clock,env=env)
+result=svc.generate_slide_data("Japan",10,lang="en")
+assert not content.content_issues(result)
+assert len(gen_calls)==1 and len(cf_calls)<=3
+assert result[1]["title"]==deck[1]["title"] and result[1]["image_query"]==deck[1]["image_query"]
+assert images.matches_entity("Gur-i Mir","Gur-i Amir mausoleum")
+assert images.matches_entity("Bibi-Khanym Mosque","Bibi Khanum Mosque")
+print("PASS: shared Wikimedia 429, no redundant language requests, cached source, quarantined invalid Groq, Cloudflare repair, detailed content, named variants")

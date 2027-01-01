@@ -9,6 +9,8 @@ _ALIASES = {"temur":"timur","japanese":"japan","uzbekistani":"uzbekistan","autom
 
 def _ordered_terms(text):
     text = re.sub(r"\b(?:amir\s+temur|amir\s+timur|tamerlane|timur\s+lenk|temur\s+lang|тимур|тамерлан)\b", "timur", str(text or ""), flags=re.I)
+    text = re.sub(r"\b(?:gur[ -]i[ -](?:mir|amir)|gur[ -]e[ -]amir|guri[ -]amir|go[ʻ‘’\']?ri[ -]amir)\b", "guramir", text, flags=re.I)
+    text = re.sub(r"\b(?:bibi[ -](?:khanym|khanum|khānum|xonim|khanim))\b", "bibikhanum", text, flags=re.I)
     text = unicodedata.normalize("NFKD", str(text or "").casefold())
     text = "".join(c for c in text if not unicodedata.combining(c))
     words = re.findall(r"[^\W\d_]+", text, re.UNICODE)

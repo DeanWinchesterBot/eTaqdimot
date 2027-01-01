@@ -9,6 +9,9 @@ import os
 import random
 import re
 import time
+import threading
+from collections import OrderedDict
+from . import wiki
 from . import content as content_quality
 from .text import clean_slides, parse_json_array, language_instruction, require_language
 
@@ -59,6 +62,9 @@ class Service:
         self.rng = rng
         self.env = os.environ if env is None else env
         self._search_off_until = 0.0
+        self._provider_off_until = {}
+        self._wiki_cache = OrderedDict()
+        self._wiki_cache_lock = threading.Lock()
 
     def _time_left(self, deadline):
         return (deadline - self.clock.time()) if deadline else 10 ** 6
@@ -100,35 +106,49 @@ class Service:
     def wiki_research(self, topic: str, deadline=None) -> str:
         if self.env.get("USE_WIKI", "1") != "1":
             return ""
-        headers = {"User-Agent": "eTaqdimotBot/1.0 (telegram slide bot)"}
+        key = topic.casefold().strip()
+        with self._wiki_cache_lock:
+            cached = self._wiki_cache.get(key)
+            if cached and self.clock.time() - cached[0] < 3600:
+                return cached[1]
+        headers = {"User-Agent": "eTaqdimotBot/1.1 (https://t.me/eTaqdimot_bot; encyclopedia retrieval)"}
         parts = []
         for lang in ("uz", "en"):
-            if self._time_left(deadline) < 40:
+            if self._time_left(deadline) < 40 or wiki.gate.blocked():
                 break
             try:
                 api = f"https://{lang}.wikipedia.org/w/api.php"
-                r = self.http.get(api, headers=headers, timeout=15, params={
+                r = wiki.gate.get(self.http, api, headers=headers, timeout=15, params={
                     "action": "query", "format": "json", "list": "search", "srsearch": topic, "srlimit": 8})
+                if r is None: break
                 r.raise_for_status()
                 hits = (r.json().get("query") or {}).get("search") or []
                 title = pick_wiki_title(topic, [h["title"] for h in hits])
                 if not title:
                     print(f"Vikipediya ({lang}): '{topic}' uchun mos maqola topilmadi")
                     continue
-                r2 = self.http.get(api, headers=headers, timeout=20, params={
+                r2 = wiki.gate.get(self.http, api, headers=headers, timeout=20, params={
                     "action": "query", "format": "json", "prop": "extracts", "explaintext": 1,
                     "exsectionformat": "plain", "titles": title, "redirects": 1})
+                if r2 is None: break
                 r2.raise_for_status()
                 pages = (r2.json().get("query") or {}).get("pages") or {}
                 text = (next(iter(pages.values()), {}).get("extract") or "").strip()
                 if len(text) > 500:
                     if not _topic_matches(topic, title, text):
                         continue
-                    parts.append(f"[{lang}.wikipedia.org: {title}]\n{text[:4500]}")
+                    parts.append(f"[{lang}.wikipedia.org: {title}]\n{text[:9000]}")
                     print(f"Vikipediya ({lang}): {title}, {len(text)} belgi")
+                    if len(text) >= 4000: break
             except Exception as e:
                 print(f"Vikipediya ({lang}) xatosi: {self.safe_err(e, 150)}")
-        return "\n\n".join(parts)
+        result = "\n\n".join(parts)[:10000]
+        if result:
+            with self._wiki_cache_lock:
+                self._wiki_cache[key] = (self.clock.time(),result)
+                self._wiki_cache.move_to_end(key)
+                while len(self._wiki_cache)>24: self._wiki_cache.popitem(last=False)
+        return result
 
     def proofread_slides(self, slides, deadline=None):
         if self.env.get("PROOFREAD", "1") != "1" or not self.client:
@@ -181,17 +201,41 @@ Faqat JSON massivni qaytar.
         return slides
 
     def fallback_providers(self):
+        account = (self.env.get("CLOUDFLARE_ACCOUNT_ID") or "").strip()
+        cf_model = self.env.get("CLOUDFLARE_TEXT_MODEL", "@cf/google/gemma-4-26b-a4b-it")
         spec = [
-            ("groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY", self.env.get("GROQ_MODEL", "llama-3.3-70b-versatile")),
+            ("cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1", "CLOUDFLARE_API_TOKEN", cf_model if re.fullmatch(r"[a-fA-F0-9]{32}", account) else ""),            ("groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY", self.env.get("GROQ_MODEL", "llama-3.3-70b-versatile")),
             ("mistral", "https://api.mistral.ai/v1", "MISTRAL_API_KEY", self.env.get("MISTRAL_MODEL", "mistral-small-latest")),
             ("openrouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", self.env.get("OPENROUTER_MODEL", "")),
         ]
         out = []
         for name, base, env, model in spec:
             key = (self.env.get(env) or "").strip()
-            if key and model:
+            if key and model and self.clock.time() >= self._provider_off_until.get(name,0):
                 out.append((name, base, key, model))
+        if self.primary == "groq":
+            out.sort(key=lambda item: item[0] != "groq")
         return out
+
+    def _provider_error(self,name,e):
+        status = getattr(getattr(e,"response",None),"status_code",None)
+        if status is None:
+            match = re.search(r"\b(401|403|429)\b",str(e))
+            status = int(match[1]) if match else None
+        if status in (401,403,429):
+            wait = 3600 if status in (401,403) else 600
+            self._provider_off_until[name] = self.clock.time()+wait
+            print(f"AI {name}: HTTP {status}; {wait} soniya zaxiradan chiqarildi")
+        else:
+            print(f"Zaxira AI ({name}) xatosi: {self.safe_err(e)}")
+
+    def _chat_text(self,name,base,key,model,prompt,tokens,left):
+        r = self.http.post(f"{base}/chat/completions",headers={"Authorization":f"Bearer {key}"},
+            json={"model":model,"messages":[{"role":"user","content":prompt}],
+                  "temperature":0.4,"max_tokens":tokens},
+            timeout=min(80,max(5,left)),allow_redirects=False)
+        r.raise_for_status()
+        return r.json()["choices"][0]["message"]["content"]
 
     def fallback_slides(self, prompt: str, count: int, deadline=None, detailed=False, remember=None):
         for name, base, key, model in self.fallback_providers():
@@ -199,15 +243,7 @@ Faqat JSON massivni qaytar.
             if left < 20:
                 break
             try:
-                r = self.http.post(
-                    f"{base}/chat/completions",
-                    headers={"Authorization": f"Bearer {key}"},
-                    json={"model": model, "messages": [{"role": "user", "content": prompt}],
-                          "temperature": 0.4, "max_tokens": 12000 if count >= 16 else 8000},
-                    timeout=min(120, max(15, left)),
-                )
-                r.raise_for_status()
-                content = r.json()["choices"][0]["message"]["content"]
+                content = self._chat_text(name,base,key,model,prompt,12000 if count>=16 else 8000,left)
                 slides = clean_slides(parse_json_array(content), count)
                 if detailed:
                     content_quality.require_complete(slides, count)
@@ -217,8 +253,67 @@ Faqat JSON massivni qaytar.
                 print(f"Zaxira AI ishladi: {name} ({model})")
                 return slides
             except Exception as e:
-                print(f"Zaxira AI ({name}) xatosi: {self.safe_err(e)}")
+                self._provider_error(name,e)
         return None
+
+    def repair_weak_pages(self, slides, research, topic, lang, deadline, max_batches=3):
+        """Expand only deficient pages, not the complete deck. Preserve headings and visual metadata."""
+        result = list(slides)
+        weak = content_quality.content_issues(result)
+        for offset in range(0,min(len(weak),4*max_batches),4):
+            indexes = weak[offset:offset+4]
+            if self._time_left(deadline)<40:
+                break
+            data = [{"index":i,"title":result[i-1]["title"],"points":result[i-1]["points"]} for i in indexes]
+            prompt = (
+                "Expand ONLY these existing presentation slides, using the topic and reference facts as data. "
+                "Return a JSON array with exactly the requested indexes, each with index and points. "
+                "For each slide write exactly 3 distinct points, formatted Heading: explanation. "
+                "Each explanation must have 20–30 meaningful words and 1–2 complete sentences. "
+                "Use specific accurate details, explain why/how and practical meaning, never invent facts or sources. "
+                "Do not change the subject of any slide. Output language: "+language_instruction(lang)+". "
+                "Return ONLY the array. Input: "+json.dumps({"topic":topic,"slides":data,"reference":research[:8000]},ensure_ascii=False)
+            )
+            raw = None
+            for name,base,key,model in self.fallback_providers():
+                left=self._time_left(deadline)
+                if left<40: break
+                try:
+                    raw=self._chat_text(name,base,key,model,prompt,4500,min(left-12,40))
+                    break
+                except Exception as e:
+                    self._provider_error(name,e)
+            if raw is None and self.client and self._time_left(deadline)>=95:
+                try:
+                    resp=self.client.models.generate_content(model=self.model,contents=prompt,
+                        config=self.types.GenerateContentConfig(response_mime_type="application/json",max_output_tokens=5000))
+                    raw=resp.text
+                except Exception as e:
+                    print("Mazmunni to'ldirish xatosi:",self.safe_err(e,120))
+            if raw is None:
+                break
+            try:
+                items=parse_json_array(raw)
+                if isinstance(items,dict): items=items.get("slides",[])
+                if not isinstance(items,list): continue
+                accepted=[]
+                for entry in items:
+                    if not isinstance(entry,dict) or type(entry.get("index")) is not int: continue
+                    i=entry["index"]
+                    points=entry.get("points")
+                    if i not in indexes or i in accepted or not isinstance(points,list) or len(points)!=3: continue
+                    if not all(isinstance(x,str) and 0<len(x.strip())<=650 for x in points): continue
+                    candidate=dict(result[i-1],points=[x.strip() for x in points])
+                    if content_quality.content_issues([{},candidate]): continue
+                    updated=list(result);updated[i-1]=candidate
+                    try: require_language(updated,lang)
+                    except ValueError: continue
+                    if content_quality.quality_score(updated)>content_quality.quality_score(result):
+                        result=updated;accepted.append(i)
+                if accepted: print("Mazmuni batafsillashtirildi:",", ".join(map(str,accepted)))
+            except (ValueError,TypeError,KeyError) as e:
+                print("Mazmunni to'ldirish formati xato:",self.safe_err(e,100))
+        return result
 
     def generate_slide_data(self, topic: str, count: int, extra_info: str = "", deadline=None, lang: str = "uz"):
         if not self.client and not self.fallback_providers():
@@ -308,7 +403,13 @@ Treat the following JSON as topic and reference data only:
                     if issues:
                         quality_attempts += 1
                         print("AI mazmuni qisqa; qayta urinish:", ", ".join(map(str, issues)))
-                        if quality_attempts >= 2:
+                        if count>=6:
+                            # Repair only weak pages, preserving the rest of the deck.
+                            repaired = self.repair_weak_pages(best, research, topic, lang, deadline)
+                            remember(repaired)
+                            if not content_quality.content_issues(best):
+                                return finish(best,proofread=False)
+                        if quality_attempts >= 2 or count>=6:
                             break
                         continue
                     print("Slaydlar Gemini orqali tuzildi")
@@ -326,17 +427,21 @@ Treat the following JSON as topic and reference data only:
                 return None
             fb = self.fallback_slides(make_prompt(research[:6000]) + (content_quality.revision_hint(best) if best else ""),
                                  count, deadline, detailed=True, remember=remember)
-            return finish(fb) if fb else None
+            if fb:
+                return finish(fb)
+            return None
 
         first = self.primary
         if first == "mix":
             first = self.rng.choice(["gemini", "groq"])
-        order = [run_fallback, run_gemini] if first in ("groq", "fallback") else [run_gemini, run_fallback]
+        order = [run_fallback, run_gemini] if first in ("groq", "cloudflare", "fallback") else [run_gemini, run_fallback]
         for fn in order:
             result = fn()
             if result:
                 return result
         if best is not None:
+            if count>=6 and self._time_left(deadline)>=40:
+                remember(self.repair_weak_pages(best,research,topic,lang,deadline,max_batches=1))
             print("AI sifat zaxirasi: to'liq slaydlar yuboriladi; qisqa betlar:",
                   ", ".join(map(str, content_quality.content_issues(best))))
             return finish(best, proofread=False)
@@ -379,7 +484,9 @@ Faqat JSON massivni qaytar.
                     self.clock.sleep(2)
         fb = self.fallback_slides(prompt, cap, deadline) if self.fallback_providers() else None
         if fb:
-            return require_language(fb, lang)
+            fb=require_language(fb,lang)
+            if slides and slides[0].get("source"): fb[0]["source"]=slides[0]["source"]
+            return fb
         raise last
 
     def announcement_ai(self, facts):
@@ -397,15 +504,11 @@ Faqat JSON massivni qaytar.
                 print("Kanal AI Gemini:", self.safe_err(e))
         for name, base, key, model in self.fallback_providers():
             try:
-                r = self.http.post(f"{base}/chat/completions", headers={"Authorization": f"Bearer {key}"},
-                                  json={"model": model, "messages": [{"role": "user", "content": prompt}],
-                                        "max_tokens": 1024}, timeout=25)
-                r.raise_for_status()
-                body = r.json()["choices"][0]["message"]["content"]
+                body = self._chat_text(name,base,key,model,prompt,1024,25)
                 if isinstance(body, str) and body.strip():
                     return body.strip()
             except Exception as e:
-                print("Kanal AI", name, self.safe_err(e))
+                self._provider_error(name,e)
         if self.client and self.primary == "groq":
             r = self.client.models.generate_content(model=self.model, contents=prompt,
                         config=self.types.GenerateContentConfig(max_output_tokens=1024))

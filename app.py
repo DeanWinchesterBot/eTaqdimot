@@ -35,7 +35,7 @@ from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 
 from etaqdimot import accounts, ai as ai_core, pptx_renderer, database as storage, miniapp, content as content_quality, images as image_quality, backup as backup_core
-from etaqdimot import image_generator, design_studio, announcements, language_menu, interface, pdf as pdf_renderer, resources, security, survey
+from etaqdimot import wiki, image_generator, design_studio, announcements, language_menu, interface, pdf as pdf_renderer, resources, security, survey
 from etaqdimot.text import (
     LANGS, _AUTHOR_LABEL, parse_request, clean_slides, parse_json_array,
     valid_language, language_label, language_instruction, resolve_language, require_language,
@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2027-01-01-images-admin-v18"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2027-01-01-quality-fallback-v19"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -1287,7 +1287,7 @@ def image_from_commons(query: str, entity=""):
     if not image_quality.usable_query(query, entity):
         return None
     headers = {"User-Agent": "eTaqdimotBot/1.0 (telegram slide bot)"}
-    r = requests.get(
+    r = wiki.gate.get(requests,
         "https://commons.wikimedia.org/w/api.php",
         headers=headers,
         params={
@@ -1297,6 +1297,8 @@ def image_from_commons(query: str, entity=""):
         },
         timeout=15,
     )
+    if r is None:
+        return None
     r.raise_for_status()
     candidates, attribution = [], {}
     for page in (r.json().get("query") or {}).get("pages", {}).values():
@@ -1323,7 +1325,7 @@ def download_single_image(task, deadline=None, claimed=None, claim_lock=None):
     # Named people, places and artefacts: documentary archives first.
     providers = [("pixabay", image_from_pixabay), ("pexels", image_from_pexels)]
     if IMAGE_SOURCE == "pexels": providers.reverse()
-    if os.environ.get("ALLOW_COMMONS", "1") == "1":
+    if os.environ.get("ALLOW_COMMONS", "1") == "1" and not wiki.gate.blocked():
         if entity: providers.insert(0, ("commons", image_from_commons))
         else: providers.append(("commons", image_from_commons))
     for name, fn in providers:
@@ -6017,7 +6019,7 @@ def run_bot():
                                           "va izohiga /restore deb yozing.")
                 except Exception:
                     pass
-    print(f"AI tartibi: AI_PRIMARY={AI_PRIMARY} (gemini | groq | mix), model: {GEMINI_MODEL}")
+    print(f"AI tartibi: AI_PRIMARY={AI_PRIMARY} (gemini | cloudflare | groq | mix), model: {GEMINI_MODEL}")
     print("Zaxira AI:", [f"{n} ({m})" for n, _b, _k, m in fallback_providers()] or "yo'q (GROQ_API_KEY kiritilmagan)")
     print(f"Yuklama: {BOT_THREADS} ta qabul oqimi, {SLIDE_WORKERS} ta slayd ishchisi, navbat {SLIDE_QUEUE_MAX} gacha, bir so'rov {JOB_TIMEOUT_SEC} soniyagacha")
     print("Resurs rejimi: Telegram file_id, oqimli ZIP, bitta og'ir render, lokal ZIP Mini App")
