@@ -35,7 +35,7 @@ from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 
 from etaqdimot import accounts, ai as ai_core, pptx_renderer, database as storage, miniapp, content as content_quality, images as image_quality, backup as backup_core
-from etaqdimot import design_studio, announcements, language_menu, interface, pdf as pdf_renderer, resources, security, survey
+from etaqdimot import image_generator, design_studio, announcements, language_menu, interface, pdf as pdf_renderer, resources, security, survey
 from etaqdimot.text import (
     LANGS, _AUTHOR_LABEL, parse_request, clean_slides, parse_json_array,
     valid_language, language_label, language_instruction, resolve_language, require_language,
@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2027-01-01-language-onboarding-v17"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2027-01-01-images-admin-v18"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -92,7 +92,7 @@ MAX_TEMPLATE_MB = int(os.environ.get("MAX_TEMPLATE_MB", "15"))     # internetdan
 ALLOW_PRIVATE_URLS = os.environ.get("ALLOW_PRIVATE_URLS", "0") == "1"   # faqat sinov uchun (ichki tarmoq manzillari)
 
 _SECRET_ENVS = ("BOT_TOKEN", "GEMINI_API_KEY", "PEXELS_API_KEY", "PIXABAY_API_KEY",
-                "GROQ_API_KEY", "MISTRAL_API_KEY", "OPENROUTER_API_KEY", "BACKUP_PASSWORD")
+                "GROQ_API_KEY", "MISTRAL_API_KEY", "OPENROUTER_API_KEY", "BACKUP_PASSWORD", "CLOUDFLARE_API_TOKEN")
 
 
 def safe_err(e, n=200):
@@ -1360,11 +1360,30 @@ lighter = pptx_renderer.lighter
 _tpl = pptx_renderer._tpl
 
 
+def reserve_generated_image():
+    # Global persistent cap: count attempts, not just successful requests.
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    with db_lock:
+        with _db:
+            row = _db.execute("SELECT value FROM settings WHERE key='image_gen_quota'").fetchone()
+            try:
+                state = json.loads(row[0]) if row else {}
+                count = int(state.get("count", 0)) if state.get("day") == day else 0
+            except (ValueError, TypeError, AttributeError):
+                count = 0
+            if count >= 30:
+                return False
+            _db.execute("INSERT INTO settings(key,value) VALUES('image_gen_quota',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (json.dumps({"day":day,"count":count+1}),))
+            return True
+
+
 def build_pptx(slides_data: list, output_file: str, template: int = 0, author: str = "", extra: str = "", lang: str = "uz", progress=None, render_meta=None, fixed=False) -> str:
     engine = pptx_renderer.Renderer(
         TEMPLATES, TEMPLATE_BY_ID, BUILTIN_TEMPLATES, build_file=build_pptx_file,
         download_image=download_single_image, remove=_remove, use_images=USE_IMAGES,
-        max_images=MAX_IMAGES, pixabay_key=PIXABAY_API_KEY, pexels_key=PEXELS_API_KEY, error=safe_err)
+        max_images=MAX_IMAGES, pixabay_key=PIXABAY_API_KEY, pexels_key=PEXELS_API_KEY, error=safe_err,
+        generate_image=image_generator.Generator(requests, reserve_generated_image, safe_err) if image_generator.configured() else None)
     return engine.build(slides_data, output_file, template, author, extra, lang, progress, render_meta, fixed)
 
 
@@ -1496,7 +1515,7 @@ def main_menu_keyboard(uid: int):
             kb.row(telebot.types.KeyboardButton(BTN_A_TPL_APP, web_app=telebot.types.WebAppInfo(url=miniapp_url(uid, admin=True))))
         else:
             kb.row(BTN_A_TPL_ADD, BTN_A_TPL_DEL)
-        kb.row(settings_button(uid))
+        kb.row(templates_button(uid), settings_button(uid))
         return kb
     kb.row(L(uid, BTN_CREATE))
     kb.row(templates_button(uid), L(uid, BTN_BALANCE))
@@ -2538,6 +2557,7 @@ def send_single_template(chat_id: int, uid: int, tid: int):
                 _single_cache.pop(tid, None)
     except Exception as e:
         print("Shablon ko'rinishi yuborilmadi:", safe_err(e))
+        bot.send_message(chat_id, L(uid, single_caption(tid, uid)), reply_markup=single_template_keyboard(tid, uid))
 
 
 # ---------------------------------------------------------------- "Ism familiya / Qo'shimcha" oynasi (qoralama)
@@ -4001,6 +4021,9 @@ if bot:
             return
         uid = message.from_user.id
         cancel_wait(uid)
+        if uid in ADMIN_IDS:
+            send_single_template(message.chat.id, uid, first_tpl_id(get_template(uid)))
+            return
         if MINIAPP_URL:   # eski klaviatura yoki /shablon: yangi klaviatura bilan Mini App tugmasini ko'rsatamiz
             bot.reply_to(message, L(uid, "🎨 Shablonlarni ko'rish va tanlash uchun pastdagi «🎨 Shablonlar» tugmasini bosing 👇"),
                          reply_markup=main_menu_keyboard(uid))
@@ -4297,7 +4320,9 @@ if bot:
             d["step"] = None
             delete_quietly(chat_id, d.get("prompt_msg_id"))
             d["prompt_msg_id"] = None
-            if MINIAPP_URL:
+            if uid in ADMIN_IDS:
+                send_single_template(chat_id, uid, first_tpl_id(get_template(uid)))
+            elif MINIAPP_URL:
                 # tg.sendData faqat pastki (reply) klaviaturadagi web_app tugmasidan ishlaydi
                 kb = telebot.types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True)
                 kb.row(templates_button(uid))
@@ -5977,7 +6002,8 @@ def run_bot():
     print("PDF konvertori:", "mavjud (LibreOffice yoki yengil ichki konvertor)" if pdf_renderer.available() else "mavjud emas; PPTX ishlaydi")
     print("Mini App (shablonlar):", MINIAPP_URL or "o'chiq (MINIAPP_URL kiritilmagan, oddiy galereya ishlaydi)")
     if not (PEXELS_API_KEY or PIXABAY_API_KEY):
-        print("Eslatma: PIXABAY_API_KEY topilmadi, taqdimotlar rasmsiz chiqadi")
+        print("Eslatma: stock API kalitlari topilmadi; Wikimedia zaxirasi ishlatiladi")
+    print(f"AI rasmlar: {'FLUX yoqilgan (4/taqdimot, 30/kun)' if image_generator.configured() else 'o‘chiq (Cloudflare kalitlari kerak)'}; USE_IMAGES={USE_IMAGES}, MAX_IMAGES={MAX_IMAGES}")
     cleanup_leftovers()
     threading.Thread(target=cleanup_loop, daemon=True).start()
     if BACKUP_ENABLED and ADMIN_IDS:

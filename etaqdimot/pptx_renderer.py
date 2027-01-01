@@ -192,7 +192,7 @@ def add_image(slide, t, path, x, y, w, h):
         pic.line.color.rgb = rgb(t["border"])
         pic.line.width = Pt(1)
         if credit:
-            attribution = f"{credit['artist']} · {credit['license']}\n{credit['source'].replace('https://','')}"
+            attribution = ("AI illustration · FLUX" if credit.get("generated") else f"{credit['artist']} · {credit['license']}\n{credit['source'].replace('https://','')}")
             add_text(slide,x,y+photo_h,w,.65,[(attribution,9,False,t.get("text",t["dark"]),0)])
             notes = slide.notes_slide.notes_text_frame
             if notes is not None:
@@ -454,7 +454,7 @@ def content_grid_fits(item):
 
 
 def studio_photo_plan(t, item, number):
-    for scale in (1.0,.82,.68):
+    for scale in (1.0,.82,.68,.55):
         plan = design_studio.content_plan(t,item["title"],item.get("points") or [""],number,item.get("highlight") or "",image=True,photo_scale=scale)
         if min((_studio_point_fit(op) for op in plan if op[0]=="point"),default=0)>=13:
             return plan
@@ -628,7 +628,7 @@ def build_pptx_file(slides_data: list, output_file: str, t: dict, author: str = 
 
 class Renderer:
     def __init__(self, templates, by_id, builtins, *, build_file, download_image, remove,
-                 use_images, max_images, pixabay_key="", pexels_key="", error=safe_err):
+                 use_images, max_images, pixabay_key="", pexels_key="", error=safe_err, generate_image=None):
         self.templates = templates
         self.by_id = by_id
         self.builtins = builtins
@@ -640,6 +640,7 @@ class Renderer:
         self.pixabay_key = pixabay_key
         self.pexels_key = pexels_key
         self.error = error
+        self.generate_image = generate_image
 
     def build(self, slides_data, output_file, template=0, author="", extra="", lang="uz",
               progress=None, render_meta=None, fixed=False):
@@ -679,12 +680,12 @@ class Renderer:
         image_paths, tasks = {}, []
         stamp = uuid.uuid4().hex   # bir vaqtda ishlayotgan so'rovlar rasm fayllarini aralashtirib yubormasligi uchun
         if progress: progress("photos")
-        if self.use_images:
+        if self.use_images and self.max_images:
             for idx, item in enumerate(slides_data):
                 query, entity = image_quality.request_for(item, (render_meta or {}).get("topic", slides_data[0]["title"]), idx)
                 fits = studio_photo_fits(t, item, idx+1) if t.get("studio") else content_image_fits(item)
                 if (0 < idx < last and len(tasks) < self.max_images
-                        and image_quality.usable_query(query, entity)
+                        and (image_quality.usable_query(query, entity) or self.generate_image is not None)
                         and fits):
                     if layouts[idx] == "grid" and not t.get("studio"):
                         layouts[idx] = "list"
@@ -694,7 +695,7 @@ class Renderer:
             print(f"Rasm qidiruv: {len(tasks)} ta mos slayd / {max(0,last-1)} ta; USE_IMAGES={self.use_images}, Pixabay={bool(self.pixabay_key)}, Pexels={bool(self.pexels_key)}")
             if tasks:
                 seen_images = set()
-                photo_deadline = time.monotonic() + 100
+                photo_deadline = time.monotonic() + (55 if self.generate_image else 85)
                 claimed, claim_lock = set(), threading.Lock()
                 with ThreadPoolExecutor(max_workers=2) as ex:
                     for done, (idx, path) in enumerate(ex.map(lambda task: self.download_image(task, photo_deadline, claimed, claim_lock), tasks),1):
@@ -705,6 +706,20 @@ class Renderer:
                                 seen_images.add(digest)
                                 image_paths[idx] = path
                         if progress: progress("photos",f"{done}/{len(tasks)} · 🖼 {len(image_paths)}")
+                if self.generate_image:
+                    # Separate budget so slow stock searches never starve the generator.
+                    deadline = time.monotonic() + 48
+                    attempts = 0
+                    for idx, entity, query, filename in tasks:
+                        if idx in image_paths: continue
+                        if attempts >= 4 or time.monotonic() >= deadline: break
+                        attempts += 1
+                        path = self.generate_image(slides_data[idx], (render_meta or {}).get("topic", slides_data[0]["title"]),
+                                                   query, entity, filename, deadline)
+                        if path:
+                            image_paths[idx] = path
+                            print(f"Rasm {idx}: AI illustration (FLUX)")
+                            if progress: progress("photos", f"🖼 {len(image_paths)}/{len(tasks)}")
                 print(f"Rasmlar: {len(image_paths)}/{len(tasks)} ta olindi")
             if progress: progress("render")
             for idx, item in enumerate(slides_data):

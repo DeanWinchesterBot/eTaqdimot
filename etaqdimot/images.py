@@ -3,11 +3,12 @@ import re
 import unicodedata
 
 _STOP = set("a an the of and for in on with by to from at photo photos image images picture pictures illustration background stock design graphic concept visual abstract template presentation beautiful business professional people person office work workplace team teamwork laptop computer technology modern digital portrait photograph historical history file jpg jpeg png".split())
-_ALIASES = {"japanese":"japan","uzbekistani":"uzbekistan","automobile":"car","automobiles":"car",
+_ALIASES = {"temur":"timur","japanese":"japan","uzbekistani":"uzbekistan","automobile":"car","automobiles":"car",
             "qodiriy":"qodiri","qadiri":"qodiri","kadiri":"qodiri","qadiry":"qodiri",
             "abdullah":"abdulla","toshkent":"tashkent","samarqand":"samarkand","yaponiya":"japan"}
 
 def _ordered_terms(text):
+    text = re.sub(r"\b(?:amir\s+temur|amir\s+timur|tamerlane|timur\s+lenk|temur\s+lang|тимур|тамерлан)\b", "timur", str(text or ""), flags=re.I)
     text = unicodedata.normalize("NFKD", str(text or "").casefold())
     text = "".join(c for c in text if not unicodedata.combining(c))
     words = re.findall(r"[^\W\d_]+", text, re.UNICODE)
@@ -59,6 +60,8 @@ def request_for(item, topic="", index=1):
     if entity and not _terms(entity) <= _terms(query):
         query=f"{entity} {query}".strip()[:120]
     if not query and entity: query=entity
+    if not query and index > 0:
+        query = str(item.get("title") or "").strip()[:120]
     return query,entity
 
 def query_variants(query, entity=""):
@@ -66,4 +69,7 @@ def query_variants(query, entity=""):
     # Preserve the concrete identity, only alternate spelling for documentary searches.
     q=re.sub(r"\bQodiriy\b","Qadiri",query,flags=re.I)
     if q!=query: variants.append(q)
+    if re.search(r"\b(?:amir\s+temur|amir\s+timur|tamerlane|temur|timur)\b", query, flags=re.I):
+        alternate = re.sub(r"\b(?:amir\s+temur|amir\s+timur|tamerlane|temur|timur)\b", "Timur", query, flags=re.I)
+        if alternate not in variants: variants.append(alternate)
     return variants

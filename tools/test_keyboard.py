@@ -56,6 +56,7 @@ def main_return(uid=1):
     rows=bot.sent[-1][2].rows
     assert any(ns['BTN_SETTINGS'] in row for row in rows)
     assert (ns['BTN_A_STATS'] in rows[0]) if uid==99 else (ns['BTN_CREATE'] in rows[0])
+    if uid==99: assert any(ns['BTN_TEMPLATES'] in row for row in rows)
 assert set(language_menu.DEFAULTS)==set(ns['LANG_BUTTONS'])
 assert len(ns['LANG_BUTTONS'])==13
 assert 'ja' not in ns['LANG_BUTTONS']
