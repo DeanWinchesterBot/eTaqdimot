@@ -672,7 +672,7 @@ class Renderer:
                     title_item=dict(title_item)
                     title_item.update({k:local[k] for k in ("research_diagram","research_flow") if k in local})
                 elif not computed:
-                    title_item=dict(title_item,research_query=topic[:100])
+                    title_item=dict(title_item,research_query=title_item.get("research_query") or topic[:100])
             for idx, item in enumerate(slides_data):
                 if idx==0:item=title_item
                 if idx==last and not research_only:

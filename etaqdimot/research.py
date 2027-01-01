@@ -150,6 +150,65 @@ def query_variants(topic, language):
                 result.append("Python")
     return result
 
+# A generic, deterministic query planner. Search terms are derived from the user's
+# topic, not from a list of supported subjects. Every decomposed hit must prove
+# the entire topic in its own excerpt before it can become a slide.
+GENERIC_WORDS=set("mavzusi mavzu haqida asoslari kirish ahamiyati roli orni o‘rni ta’siri tasiri tushunchasi xususiyatlari bo‘yicha boyicha ma’lumot malumot introduction overview importance role impact effects study analysis research basics topic the of in on for and a an to with и в на о об для роль значение влияние основы введение обзор".split())
+
+def query_words(value,language):
+    value=uz_latin(value) if language=="uz" else value
+    value=re.sub(r"[ʻʼ’‘'`]", "",value.casefold())
+    return re.findall(r"[^\W_]+",value)
+
+def stem(word,language):
+    if language=="uz":
+        for _ in range(2):
+            old=word
+            for suffix in ("laridagi","larining","larida","lardagi","larini","lardan","larning","ning","dagi","nin","larni","larda","idan","iga","ida","dan","lar","ni","da","ga"):
+                if word.endswith(suffix) and len(word)-len(suffix)>=4:
+                    word=word[:-len(suffix)];break
+            if word==old:break
+    elif language=="en" and len(word)>4 and word.endswith("s") and not word.endswith("ss"):
+        word=word[:-1]
+    return word
+
+def topic_terms(value,language):
+    return {stem(w,language) for w in query_words(value,language) if len(w)>2 and w not in STOP and w not in GENERIC_WORDS}
+
+def term_match(word,words,language):
+    return word in words or (language in ("uz","ru") and len(word)>=6 and any(len(other)>=6 and word[:5]==other[:5] for other in words))
+
+def covers(required,value,language):
+    found=topic_terms(value,language)
+    return bool(required) and all(term_match(w,found,language) for w in required)
+
+def query_plan(topic,language):
+    raw=uz_latin(topic) if language=="uz" else topic
+    tokens=re.findall(r"[^\W_]+(?:[ʻʼ’‘'`][^\W_]*)*",raw)
+    filtered=[x for x in tokens if topic_terms(x,language)]
+    required=topic_terms(raw,language)
+    if len(required)<2:return []
+    # Prioritize coherent adjacent noun phrases, then smaller anchor terms.
+    # Use normalized noun forms as well as originals: search is not exact-title-only.
+    candidates=[]
+    for width in (2,1,3):
+        for i in range(len(filtered)-width+1):
+            chunk=filtered[i:i+width]
+            if width==len(filtered) and len(filtered)>2:continue
+            # Preserve apostrophes and letters that are part of the Uzbek spelling.
+            words=[stem(x.casefold(),language) for x in chunk]
+            query=" ".join(words)
+            anchor=topic_terms(query,language)
+            if not anchor or query in candidates or norm(query)==norm(raw):continue
+            candidates.append(query)
+    # Limit outbound requests and favor multiword anchors over broad nouns.
+    return [(q,tuple(sorted(topic_terms(q,language))),tuple(sorted(required))) for q in candidates[:8]]
+
+def generic_evidence(source,heading,points,language):
+    required=set(source.get("required_terms",()))
+    if not required:return True
+    return covers(required,source["title"]+" "+heading+" "+" ".join(points),language)
+
 def cover_metadata(extra):
     """Keep personal cover text local; generation directives never appear on slides."""
     if not isinstance(extra,str):return ""
@@ -353,8 +412,8 @@ class Engine:
         self.lock=threading.Lock()
     def _get_json(self,host,params,deadline):
         return json.loads(self.fetch(f"https://{host}/w/api.php",{"action":"query","format":"json","formatversion":2,**params},deadline,MAX_JSON))
-    def _pages(self,host,query,deadline,search=False,link_target="en"):
-        cache_key=(host,query,search,link_target)
+    def _pages(self,host,query,deadline,search=False,link_target="en",anchor=()):
+        cache_key=(host,query,search,link_target,anchor)
         with self.lock:
             entry=self.page_cache.get(cache_key)
             if entry and time.monotonic()-entry[0]<300:
@@ -372,7 +431,9 @@ class Engine:
         for page in result.get("pages",[]):
             if page.get("missing") or page.get("ns")!=0 or "disambiguation" in page.get("pageprops",{}): continue
             if not page.get("title") or not page.get("pageid") or not page.get("lastrevid"): continue
-            if search and not relevant(query,page["title"]): continue
+            if anchor:
+                if not covers(set(anchor),page["title"],host.split(".")[0]):continue
+            elif search and not relevant(query,page["title"]): continue
             pages.append((page,license_url))
         with self.lock:
             self.page_cache[cache_key]=(time.monotonic(),pages)
@@ -483,12 +544,12 @@ class Engine:
                 return deck
         articles=[]; seen=set()
         projects=("wikipedia","wikibooks","wikiversity") if language!="uz" else ("wikipedia","wikibooks")
-        def collect(host,query,search=False,related=False,facet=None,linked=False):
+        def collect(host,query,search=False,related=False,facet=None,linked=False,anchor=(),required=()):
             if time.monotonic()>deadline-2 or wiki.gate.blocked():return
-            try: pages=self._pages(host,query,deadline,search)
+            try: pages=self._pages(host,query,deadline,search,anchor=anchor)
             except Exception:return
             for page,license_url in pages[:3]:
-                ident=(host,page["pageid"],facet)
+                ident=(host,page["pageid"],facet,required)
                 if ident in seen:continue
                 seen.add(ident)
                 try:
@@ -496,6 +557,7 @@ class Engine:
                     if article[1]:
                         if related: article=({**article[0],"context_source":True},article[1])
                         if linked: article=({**article[0],"linked_title":True},article[1])
+                        if required: article=({**article[0],"required_terms":required},article[1])
                         articles.append(article)
                 except Exception:continue
         capacity=0
@@ -511,6 +573,7 @@ class Engine:
         def expand_primary(limit):
             if not articles:return None
             primary=articles[0][0]
+            if primary.get("required_terms"):return None
             for title in primary.get("related",[])[:limit]:
                 if title in expanded or time.monotonic()>deadline-3:continue
                 expanded.add(title)
@@ -531,6 +594,13 @@ class Engine:
                     collect(host,facet[0],facet=facet[1])
                     deck=ready()
                     if deck:return deck
+                # For arbitrary long topics, query title anchors first and then
+                # check the complete topic against each individual text group.
+                for query,anchor,required in query_plan(queries[-1],language):
+                    if time.monotonic()>deadline-3 or wiki.gate.blocked():break
+                    collect(host,query,search=True,anchor=anchor,required=required)
+                    deck=ready()
+                    if deck:return deck
                 # Try directly linked context while time remains, before slower secondary projects.
                 deck=expand_primary(2)
                 if deck:return deck
@@ -547,6 +617,11 @@ class Engine:
                                     deck=ready()
                                     if deck:return deck
                         except Exception:continue
+            if project!="wikipedia":
+                for query,anchor,required in query_plan(queries[-1],language)[:3]:
+                    collect(host,query,search=True,anchor=anchor,required=required)
+                    deck=ready()
+                    if deck:return deck
             if wiki.gate.blocked() or time.monotonic()>deadline-2:break
         # Related source expansion only from links in a directly relevant article.
         # Keep at least half of content in primary sources; no unrelated filler.
@@ -586,9 +661,13 @@ def assemble(topic,count,language,articles,focus=()):
                 if not language_ok(row,language):continue
                 signature=terms(row)
                 if not signature or any(len(signature&old)/max(1,len(signature|old))>.75 for old in seen):continue
-                seen.append(signature);unique.append(row)
+                unique.append(row)
             # Adjacent sentences from a single section. No invented headings or filler.
             for points in groups(unique):
+                if not generic_evidence(source,heading,points,language):continue
+                signatures=[terms(point) for point in points]
+                if any(any(len(signature&old)/max(1,len(signature|old))>.75 for old in seen+signatures[:i]) for i,signature in enumerate(signatures)):continue
+                seen.extend(signatures)
                 words={w[:5] for w in terms(heading+" "+" ".join(points))}
                 matched=[]
                 for name,caption in images:
@@ -630,9 +709,18 @@ def assemble(topic,count,language,articles,focus=()):
             if len(forced)>=slots:break
             forced.add(idx)
         indexes=sorted(forced)
-    cards=[{"title":articles[0][0]["title"][:120] if articles[0][0].get("linked_title") or language in ("ru","en") and not relevant(topic,articles[0][0]["title"]) else topic[:120],"points":[WORDS[language][2]],"highlight":"","source":"Research Engine"}]
+    cover_source=primary[0][0]
+    cover_title=cover_source["title"][:120] if not cover_source.get("required_terms") and (cover_source.get("linked_title") or language in ("ru","en") and not relevant(topic,cover_source["title"])) else topic[:120]
+    cards=[{"title":cover_title,"points":[WORDS[language][2]],"highlight":"","source":"Research Engine"}]
+    if not cover_source.get("required_terms"):
+        cover=next((c for c in primary if c[0]["url"]==cover_source["url"] and c[1]==WORDS[language][0] and c[3]),None)
+        if cover and not any(cover[3][0] in candidates[i][3] for i in indexes):cards[0]["research_image"]=cover[3][0]
+        cards[0]["research_entity_id"]=cover_source.get("entity_id","")
+        cards[0]["research_query"]=(cover_source.get("english_title") or cover_source["title"])[:100]
+    else:
+        cards[0]["research_query"]=topic[:100]
     heading_counts={}
-    used_images=set()
+    used_images={cards[0]["research_image"]} if cards[0].get("research_image") else set()
     selected_headings=[candidates[i][1] for i in indexes]
     for idx in indexes:
         source,heading,points,images=candidates[idx]
@@ -668,7 +756,11 @@ def photo_query(source,heading,language,points,first=False):
                 return (title+" "+link)[:100]
         return ""
     # A vague heading (e.g. History) alone would otherwise match unrelated images.
-    if len(terms(heading))<2:return ""
+    if len(terms(heading))<2:
+        body=terms(" ".join(points))
+        for link in source.get("related",[]):
+            if len(terms(link))>=2 and terms(link)<=body:return (title+" "+link)[:100]
+        return ""
     return (title+" "+heading)[:100]
 
 def source_notes(item):

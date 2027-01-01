@@ -138,3 +138,7 @@ with tempfile.TemporaryDirectory() as tmp:
     app.bot.stop_bot()
     app._db.close()
 print('PASS: real app startup, handler registration and SQLite without network')
+
+# Also exercise a previously unknown topic against deterministic public-source HTTP fixtures.
+import runpy
+runpy.run_path(str(Path(__file__).resolve().with_name("test_universal_research.py")),run_name="__main__")

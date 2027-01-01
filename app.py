@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2027-01-01-independent-v35"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2027-01-01-universal-v36"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -1466,7 +1466,7 @@ def build_pptx(slides_data: list, output_file: str, template: int = 0, author: s
         TEMPLATES, TEMPLATE_BY_ID, BUILTIN_TEMPLATES, build_file=build_pptx_file,
         download_image=download_single_image, remove=_remove, use_images=USE_IMAGES,
         max_images=MAX_IMAGES, pixabay_key=PIXABAY_API_KEY, pexels_key=PEXELS_API_KEY, error=safe_err,
-        generate_image=image_generator.Generator(requests, reserve_generated_image, safe_err, available=lambda: reserve_generated_image(reserve=False), exhausted=lambda: reserve_generated_image(reserve=False, block=True)) if image_generator.configured() else None)
+        generate_image=image_generator.Generator(requests, reserve_generated_image, safe_err, available=lambda: reserve_generated_image(reserve=False), exhausted=lambda: reserve_generated_image(reserve=False, block=True)) if image_generator.configured() and (slides_data[0].get("source")!="Research Engine" or os.environ.get("RESEARCH_AI_IMAGES",os.environ.get("RESEARCH_AI_FALLBACK","0"))=="1") else None)
     return engine.build(slides_data, output_file, template, author, extra, lang, progress, render_meta, fixed)
 
 
@@ -6234,7 +6234,7 @@ def run_bot():
                                           "va izohiga /restore deb yozing.")
                 except Exception:
                     pass
-    print("Research Engine:", "yoqilgan" if os.environ.get("RESEARCH_ENGINE","0")=="1" else "o‘chiq", "| AI fallback:", os.environ.get("RESEARCH_AI_FALLBACK","0"), "| lokal mavzular va tekshirilgan disk keshi")
+    print("Research Engine:", "yoqilgan" if os.environ.get("RESEARCH_ENGINE","0")=="1" else "o‘chiq", "| AI fallback:", os.environ.get("RESEARCH_AI_FALLBACK","0"), "| erkin mavzu qidiruvi, tekshirilgan manbalar va disk keshi")
     print(f"AI tartibi: AI_PRIMARY={AI_PRIMARY} (gemini | cloudflare | groq | mistral | openrouter | mix), model: {GEMINI_MODEL}")
     print("AI zaxira:", ", ".join(name for name,*_ in ai_service.fallback_providers()) or "sozlanmagan", "| Google Search:", "opt-in" if os.environ.get("GOOGLE_SEARCH","0")=="1" else "o‘chiq (free rejim)")
     print("API himoyasi: OpenRouter 50/kun, Cloudflare matn 3500 taxminiy Neuron/kun, stock 24 soat kesh")
