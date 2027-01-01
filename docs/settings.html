@@ -5,7 +5,10 @@
 [hidden]{display:none!important}.sub{margin-top:10px;padding:14px}.sub input{width:100%;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--muted);border-radius:10px;padding:12px;min-height:46px;outline-offset:2px}.sub .primary{background:var(--accent);color:var(--tg-theme-button-text-color,#fff);border-radius:10px;justify-content:center;margin-top:10px;font-weight:600}.sub .secondary{color:var(--accent);justify-content:center}.sub button:disabled{opacity:.5}.metrics{display:flex;gap:12px;margin:6px 0 16px}.metric{flex:1;background:var(--bg);border-radius:12px;padding:12px;font-size:13px;color:var(--muted)}.metric strong{display:block;color:var(--fg);font-size:23px;margin-top:4px}#promoStatus,#inviteStatus{white-space:pre-line;overflow-wrap:anywhere}.ok{color:#239955}.bad{color:#d44}
 </style></head><body>
 <h1 id="title">⚙️ Sozlamalar</h1><div id="preferences"><h2 id="uiTitle">Bot tili</h2><div id="ui" class="group"></div><p class="note" id="note"></p>
-<h2 id="profileTitle"></h2><div class="group" id="profile"></div>
+<h2 id="profileTitle"></h2><div class="group" id="profile"></div><section class="group sub" id="profilePanel" hidden>
+<form id="profileForm"><label class="note" id="profileNameLabel" for="profileName"></label><input id="profileName" maxlength="80" autocomplete="name" disabled>
+<label class="note" id="profileOrgLabel" for="profileOrg"></label><input id="profileOrg" maxlength="140" autocomplete="organization" disabled>
+<p class="note" id="profileNotice"></p><button type="submit" class="primary" id="profileSave" disabled></button><p class="note" id="profileStatus" role="status"></p></form></section>
 <h2 id="slideTitle">Taqdimot tili</h2><div class="group"><button id="lang"><span id="langLabel"></span><span class="mark">›</span></button></div>
 <h2 id="formatTitle">Standart fayl formati</h2><div class="group" id="formats"></div><p id="formatNote" class="note"></p>
 </div><h2 id="bonusTitle"></h2><div class="group" id="bonuses"></div>
@@ -25,8 +28,9 @@ const row=(id,label,selected,fn)=>{const b=document.createElement("button"),a=do
 $("title").textContent="⚙️ "+t[0];$("back").textContent=t[11];
 for(const [code,label] of [["uz","🇺🇿 O‘zbekcha"],["ru","🇷🇺 Русский"],["en","🇬🇧 English"]])row("ui",label,ui===code,()=>{if(ui!==code)send({ui:code})});
 for(const [code,label] of [["pptx","PowerPoint (.pptx)"],["pdf","PDF (.pdf)"],["both",t[12]+" (.pptx + .pdf)"]])row("formats",label,fmt===code,()=>{if(fmt!==code)send({format:code})});
-const profileText=({uz:["Taqdimot profili","Ism va tashkilot"],ru:["Профиль презентаций","Имя и организация"],en:["Presentation profile","Name and organization"]})[ui]||["Taqdimot profili","Ism va tashkilot"];
-$("profileTitle").textContent=profileText[0];row("profile","👤 "+profileText[1],false,()=>send({setting:"profile"}));
+const profileTexts={uz:["Taqdimot profili","Ism va tashkilot","Ism-familiya","Universitet yoki tashkilot","Ixtiyoriy. Bo‘sh qoldirsangiz, titulga yozilmaydi.","Saqlash","Saqlandi","Profilni yuklab bo‘lmadi. Sozlamalarni qayta oching.","Saqlab bo‘lmadi. Ma’lumotlarni tekshiring."],ru:["Профиль презентаций","Имя и организация","Имя и фамилия","Университет или организация","Необязательно. Пустые поля не появятся на титульном слайде.","Сохранить","Сохранено","Не удалось загрузить профиль. Откройте настройки заново.","Не удалось сохранить. Проверьте данные."],en:["Presentation profile","Name and organization","Full name","University or organization","Optional. Empty fields will not appear on the title slide.","Save","Saved","Could not load profile. Reopen settings.","Could not save. Check the details."]};
+const profileText=profileTexts[ui]||profileTexts.uz;
+$("profileTitle").textContent=profileText[0];
 const bdict={
 uz:{title:"Bonuslar",invited:"Taklif qilinganlar",balance:"Balans",reward:n=>"Har bir yangi do‘st uchun +"+n+" ta bepul taqdimot.",link:"Sening taklif havolang",copy:"Havolani nusxalash",share:"Do‘stga yuborish",copied:"Havola nusxalandi",promo:"Promokodni kiriting",apply:"Faollashtirish",offline:"API bilan aloqa yo‘q. Kodni bot orqali yuborish mumkin.",retry:"Bot orqali davom etish",reopen:"Bonuslarni qayta ochish",auth:"Sessiya tugagan yoki ruxsat yo‘q.",error:"Ulanishda xato. Qayta urinib ko‘ring.",invalid:"Promokodni kiriting.",wait:"Tekshirilmoqda...",unlimited:"Cheksiz"},
 ru:{title:"Бонусы",invited:"Приглашено",balance:"Баланс",reward:n=>"+"+n+" бесплатных презентаций за каждого нового друга.",link:"Ваша реферальная ссылка",copy:"Копировать ссылку",share:"Отправить другу",copied:"Ссылка скопирована",promo:"Введите промокод",apply:"Активировать",offline:"API недоступен. Можно отправить код через бота.",retry:"Продолжить через бота",reopen:"Открыть бонусы заново",auth:"Сессия истекла или нет доступа.",error:"Ошибка подключения. Повторите попытку.",invalid:"Введите промокод.",wait:"Проверяем...",unlimited:"Безлимит"},
@@ -38,11 +42,27 @@ try{const u=new URL(q.get("api")||"");if(u.protocol==="https:"&&!u.username&&!u.
 const init=tg&&tg.initData||"";
 const apiReady=()=>Boolean(api&&(init||launch));
 const call=async(path,body)=>{
- const headers={"X-Init-Data":init,"X-Bonus-Token":launch};if(body)headers["Content-Type"]="application/json";
+ const headers={"X-Init-Data":init,"X-Bonus-Token":path==="/api/profile"?(frag.get("profile")||""):launch};if(body)headers["Content-Type"]="application/json";
  const controller=typeof AbortController!=="undefined"?new AbortController():null;
  const timer=controller?setTimeout(()=>controller.abort(),12000):null;
  try{const r=await fetch(api+path,{method:body?"POST":"GET",headers,body:body?JSON.stringify(body):undefined,cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer",signal:controller?controller.signal:undefined});
  if(r.status===403)throw Error("auth");if(!r.ok)throw Error("server");return await r.json()}finally{if(timer)clearTimeout(timer)}
+};
+let profileLoaded=false,profileBusy=false;
+const profileInputs=enabled=>{for(const id of ["profileName","profileOrg","profileSave"])$(id).disabled=!enabled};
+const profilePaint=v=>{$("profileName").value=v.name||"";$("profileOrg").value=v.organization||"";profileLoaded=true;profileInputs(true)};
+$("profileNameLabel").textContent=profileText[2];$("profileOrgLabel").textContent=profileText[3];$("profileNotice").textContent=profileText[4];$("profileSave").textContent=profileText[5];
+row("profile","👤 "+profileText[1],false,async()=>{
+ $("profilePanel").hidden=!$("profilePanel").hidden;
+ if($("profilePanel").hidden||profileLoaded||profileBusy)return;
+ profileBusy=true;profileInputs(false);
+ try{if(!api||!(init||frag.get("profile")))throw Error("auth");profilePaint(await call("/api/profile"));$("profileStatus").textContent=""}
+ catch(e){$("profileStatus").textContent=profileText[7]}finally{profileBusy=false}
+});
+$("profileForm").onsubmit=async ev=>{ev.preventDefault();if(!profileLoaded||profileBusy)return;
+ profileBusy=true;profileInputs(false);
+ try{profilePaint(await call("/api/profile",{name:$("profileName").value.trim(),organization:$("profileOrg").value.trim()}));$("profileStatus").textContent=profileText[6]}
+ catch(e){$("profileStatus").textContent=profileText[8]}finally{profileBusy=false;profileInputs(true)}
 };
 const paint=()=>{if(state){$("metrics").hidden=false;$("invitedCount").textContent=String(state.invited);$("creditsCount").textContent=state.unlimited?b.unlimited:String(state.credits);if(/^https:\/\/t\.me\/[A-Za-z0-9_]+\?start=ref_\d+$/.test(state.link||""))ref=state.link}
  $("refLink").value=ref;$("rewardNote").textContent=b.reward(state?state.bonus:(q.get("bonus")||"1"));$("share").disabled=$("copy").disabled=!ref};

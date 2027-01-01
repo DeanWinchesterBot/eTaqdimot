@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from etaqdimot import miniapp, database, security, accounts
+from etaqdimot import miniapp, database, security, accounts, profiles
 from types import SimpleNamespace as N
 
 tree = ast.parse((Path(__file__).resolve().parents[1] / "app.py").read_text())
@@ -55,7 +55,8 @@ ns.update(security_event=monitor.record,re=re,_db=db,db_lock=threading.Lock(),RE
           is_closed=lambda:False,invite_link=lambda uid:f"https://t.me/testbot?start=ref_{uid}",flood_ok=lambda uid:True,
           _promo_fails={},PROMO_FAIL_MAX=5,deque=deque)
 ns["account_store"] = accounts.Store(lambda: ns["_db"], ns["db_lock"], ns["ADMIN_IDS"])
-names = ["verify_init_data","verify_bonus_auth","bonus_state","bonus_redeem","redeem_promo","get_credits","_promo_blocked","_promo_fail","start_api_server","analytics_webapp_url","stats_keyboard","main_menu_keyboard"]
+ns["profiles"]=profiles
+names = ["verify_profile_auth","profile_state","profile_save","verify_init_data","verify_bonus_auth","bonus_state","bonus_redeem","redeem_promo","get_credits","_promo_blocked","_promo_fail","start_api_server","analytics_webapp_url","stats_keyboard","main_menu_keyboard"]
 names += [k for k in nodes if k.startswith("BTN_")]
 exec(compile(ast.Module(body=[nodes[k] for k in names], type_ignores=[]), "<miniapp>", "exec"), ns)
 kb = ns["main_menu_keyboard"](17)
@@ -103,6 +104,17 @@ try:
     status,headers,_=request("/api/dash",method="OPTIONS")
     assert status==204 and "X-Bonus-Token" in headers["Access-Control-Allow-Headers"]
     launch=miniapp.bonus_launch_token(18,ns["BOT_TOKEN"])
+    profile_token=miniapp.bonus_launch_token(18,ns["BOT_TOKEN"],scope="profile")
+    assert request("/api/profile")[0]==403
+    assert request("/api/profile",launch=launch)[0]==403
+    assert request("/api/bonus",launch=profile_token)[0]==403
+    assert request("/api/profile",signed(17),launch=profile_token)[0]==403
+    assert request("/api/profile",launch=profile_token)[2]=={"name":"","organization":""}
+    assert request("/api/profile",method="POST",launch=profile_token,body={"name":"Test User","organization":"Test University"})[2]=={"name":"Test User","organization":"Test University"}
+    assert request("/api/profile",signed(17))[2]=={"name":"","organization":""}
+    assert request("/api/profile",signed(19))[0]==403
+    assert request("/api/profile",method="POST",launch=profile_token,body={"name":"x"*81,"organization":""})[0]==400
+    assert request("/api/profile",method="POST",launch=profile_token,body={"name":"","organization":""})[2]=={"name":"","organization":""}
     assert request("/api/bonus")[0]==403
     assert request("/api/bonus",signed(18))[2]["invited"]==2
     assert request("/api/bonus?uid=17",launch=launch)[2]["link"].endswith("ref_18")

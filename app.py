@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2027-01-01-live-v30"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2027-01-01-visual-v31"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -528,10 +528,37 @@ def bonus_redeem(uid,code):
             "credits":get_credits(uid)}
 
 
+def verify_profile_auth(init, token):
+    scoped=miniapp.verify_bonus_launch(token,BOT_TOKEN,scope="profile") if token else None
+    if init:
+        uid=miniapp.verify_init_data(init,BOT_TOKEN,None)
+        return uid if uid is not None and (not token or scoped==uid) else None
+    return scoped
+
+
+def profile_state(uid):
+    if is_banned(uid): return None
+    with db_lock:
+        if not _db.execute("SELECT 1 FROM users WHERE id=?",(uid,)).fetchone(): return None
+        rows=_db.execute("SELECT key,value FROM settings WHERE key IN (?,?)",(profiles.key(uid,"name"),profiles.key(uid,"organization"))).fetchall()
+    values=dict(rows)
+    return {field:values.get(profiles.key(uid,field),"") for field in profiles.FIELDS}
+
+
+def profile_save(uid,body):
+    if profile_state(uid) is None: return None
+    values={field:profiles.clean(field,body.get(field)) for field in profiles.FIELDS}
+    with db_lock:
+        with _db:
+            _db.executemany("INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                            [(profiles.key(uid,field),value) for field,value in values.items()])
+    return values
+
+
 def start_api_server():
     return miniapp.start_api_server(API_PORT, MINIAPP_URL, verify_init_data,
                                     dash_data, users_query, detail_query, safe_err,
-                                    verify_bonus_auth, bonus_state, bonus_redeem, security_event)
+                                    verify_bonus_auth, bonus_state, bonus_redeem, security_event, verify_profile_auth, profile_state, profile_save)
 
 
 # «Yoqmadi» bosilganda: ayblamasdan, qanday bo'lishini xohlagani so'raladi; javobda esa aniq yordam beriladi
@@ -1262,12 +1289,14 @@ _photo_slots = threading.BoundedSemaphore(1)
 def _fetch_relevant_image(query, candidates, headers=None, entity="", attribution=None):
     for url in image_quality.best_candidates(query, candidates, entity)[:2]:
         try:
-            with _photo_slots:
-                with requests.get(url, headers=headers or {}, timeout=(3, 8), stream=True) as img:
+            if not _photo_slots.acquire(timeout=2):return None
+            try:
+                with requests.get(url, headers=headers or {}, timeout=(2, 5), stream=True) as img:
                     raw = b"".join(resources.bounded_chunks(img, 8 * MB))
                 if len(raw) > 1000:
                     data = resources.compact_photo(raw, max_side=1100)
                     return (data, attribution[url]) if attribution and url in attribution else data
+            finally:_photo_slots.release()
         except Exception as e:
             print("Rasm yuklashda xato:", safe_err(e, 100))
     return None
@@ -1341,7 +1370,6 @@ def image_from_commons(query: str, entity=""):
 def download_single_image(task, deadline=None, claimed=None, claim_lock=None):
     idx, entity, query, filename = task
     if query.startswith(("commons-file:","research-photo:")):
-        if os.environ.get("ALLOW_COMMONS","1") != "1": return idx,None
         try:
             spec=json.loads(query[len("research-photo:"):]) if query.startswith("research-photo:") else {"names":[query.removeprefix("commons-file:")],"query":""}
             if not isinstance(spec,dict) or not isinstance(spec.get("names"),list):return idx,None
@@ -1355,8 +1383,11 @@ def download_single_image(task, deadline=None, claimed=None, claim_lock=None):
                     if digest in claimed:return False
                     claimed.add(digest)
                 return True
-            result=research.find_photo(names,fallback,deadline or time.monotonic()+12,accept=claim,entity=spec.get("entity",""))
-            if not result:return idx,None
+            result=research.find_photo(names,fallback,deadline or time.monotonic()+8,accept=claim,entity=spec.get("entity","")) if os.environ.get("ALLOW_COMMONS","1")=="1" else None
+            if not result:
+                if fallback and not fallback.startswith(("commons-file:","research-photo:")) and time.monotonic() < (deadline or time.monotonic()+4):
+                    return download_single_image((idx,"",fallback,filename),deadline,claimed,claim_lock)
+                return idx,None
             data,credit=result
             with open(filename,"wb") as f:f.write(data)
             with open(filename+".json","w",encoding="utf-8") as f:json.dump(credit,f,ensure_ascii=False)
@@ -1525,6 +1556,7 @@ def settings_url(uid, bonus_only=False):
     fragment={} if bonus_only else {"ref":invite_link(uid)}
     if API_URL and API_PORT and not bonus_only:
         fragment["launch"]=miniapp.bonus_launch_token(uid,BOT_TOKEN)
+        fragment["profile"]=miniapp.bonus_launch_token(uid,BOT_TOKEN,scope="profile")
     return url+"&"+urllib.parse.urlencode(extra)+"#"+urllib.parse.urlencode(fragment)
 
 
@@ -2667,7 +2699,6 @@ def draft_summary_text(d: dict, uid: int) -> str:
     cur = get_template(uid)
     tpl = TEMPLATE_BY_ID[cur]["name"] if cur in TEMPLATE_BY_ID else L(uid,"tasodifiy")
     author = h_esc(d.get("author") or "—")
-    extra = h_esc(d.get("extra") or "—")
     organization = h_esc(d.get("organization") or "—")
     return (
         "📝 <b>Taqdimot tayyor qilishga oz qoldi</b>\n\n"
@@ -2675,7 +2706,6 @@ def draft_summary_text(d: dict, uid: int) -> str:
         f"📄 Slaydlar: {d['count']} ta\n"
         f"👤 Ism familiya: {author}\n"
         f"🏫 Tashkilot: {organization}\n"
-        f"ℹ️ Qo'shimcha ma'lumot: {extra}\n"
         f"🎨 Shablon: {h_esc(tpl)}\n"
         f"🌐 Til: {h_esc(language_label(d.get('lang') or 'auto'))}\n\n"
         "Ma'lumotlarni kiritishingiz yoki ▶️ <b>Davom etish</b> tugmasini bosib, darhol boshlashingiz mumkin."
@@ -2687,7 +2717,6 @@ def draft_keyboard(d: dict, uid=None):
     kb = telebot.types.InlineKeyboardMarkup()
     kb.row(B(L(uid, "👤 Ism familiya" + (" ✅" if d.get("author") else "")), callback_data="draft:author"))
     kb.row(B("🏫 " + profiles.labels(get_ui_lang(uid))[2] + (" ✅" if d.get("organization") else ""), callback_data="draft:organization"))
-    kb.row(B(L(uid, "📝 Qo'shimcha ma'lumotlar" + (" ✅" if d.get("extra") else "")), callback_data="draft:extra"))
     kb.row(B(L(uid, "🎨 Shablon"), callback_data="draft:tpl"), B(L(uid, "🌐 Til"), callback_data="draft:lang"))
     has_info = bool(d.get("author") or d.get("extra") or d.get("organization"))
     kb.row(B(L(uid, "🚀 Boshlash" if has_info else "▶️ Davom etish"), callback_data="draft:go"),
@@ -3905,7 +3934,7 @@ if bot:
             _pdf_slots.release()
             ack(call)
 
-    def show_profile(uid, chat_id):
+    def show_profile(uid, chat_id, mid=None):
         cancel_wait(uid)
         values = profiles.defaults(uid, get_setting)
         t = profiles.labels(get_ui_lang(uid))
@@ -3914,7 +3943,14 @@ if bot:
         kb.row(B("✏️ " + t[1], callback_data="profile:name"))
         kb.row(B("✏️ " + t[2], callback_data="profile:organization"))
         kb.row(B(t[4], callback_data="profile:close"))
-        bot.send_message(chat_id, f"{t[0]}\n\n{t[1]}: {values['name'] or '—'}\n{t[2]}: {values['organization'] or '—'}\n\n{t[3]}", reply_markup=kb)
+        body=f"{t[0]}\n\n{t[1]}: {values['name'] or '—'}\n{t[2]}: {values['organization'] or '—'}\n\n{t[3]}"
+        if mid:
+            try:
+                bot.edit_message_text(body,chat_id,mid,reply_markup=kb)
+                return
+            except Exception as e:
+                if "not modified" in str(e).lower():return
+        bot.send_message(chat_id,body,reply_markup=kb)
 
     @bot.message_handler(commands=["profile"])
     def cmd_profile(message):
@@ -3931,7 +3967,7 @@ if bot:
         if field == "close":
             current = get_draft(uid)
             if current and current.get("step") in ("profile_name", "profile_organization"):
-                cancel_wait(uid)
+                show_profile(uid,uid,call.message.message_id)
             ack(call)
             try:
                 bot.edit_message_reply_markup(uid, call.message.message_id, reply_markup=None)
@@ -3943,10 +3979,13 @@ if bot:
         edit_pending.pop(uid, None)
         d = get_draft(uid) or {}
         d["step"] = "profile_" + field
+        d["profile_mid"] = call.message.message_id
         set_draft(uid, d)
         t = profiles.labels(get_ui_lang(uid))
         ack(call)
-        bot.send_message(uid, t[1 if field == "name" else 2] + ":\n" + t[5])
+        kb=telebot.types.InlineKeyboardMarkup()
+        kb.row(telebot.types.InlineKeyboardButton(t[4],callback_data="profile:close"))
+        bot.edit_message_text(t[1 if field == "name" else 2] + ":\n" + t[5],uid,call.message.message_id,reply_markup=kb)
 
     def show_settings(uid, chat_id):
         B = telebot.types.InlineKeyboardButton
@@ -4403,7 +4442,11 @@ if bot:
         d["ts"] = time.time()
         d["chat_id"] = chat_id
         d["panel_msg_id"] = call.message.message_id
-        if action in ("author", "extra", "organization"):
+        if action == "extra":
+            ack(call)
+            refresh_panel(uid)
+            return
+        if action in ("author", "organization"):
             d["step"] = action
             delete_quietly(chat_id, d.get("prompt_msg_id"))
             if action == "organization":
@@ -5489,11 +5532,19 @@ if bot:
             try:
                 value = profiles.clean(field, text)
             except ValueError:
-                return bot.reply_to(message, t[7])
+                delete_quietly(chat_id,message.message_id)
+                mid=d.get("profile_mid")
+                if mid:
+                    kb=telebot.types.InlineKeyboardMarkup()
+                    kb.row(telebot.types.InlineKeyboardButton(t[4],callback_data="profile:close"))
+                    try:bot.edit_message_text(t[7]+"\n"+t[5],chat_id,mid,reply_markup=kb)
+                    except Exception:pass
+                return
             set_setting(profiles.key(uid, field), value)
+            mid=d.get("profile_mid")
+            delete_quietly(chat_id,message.message_id)
             cancel_wait(uid)
-            bot.send_message(chat_id, t[6])
-            show_profile(uid, chat_id)
+            show_profile(uid, chat_id, mid)
             return
         if step == "organization":
             try:
@@ -5501,6 +5552,7 @@ if bot:
             except ValueError:
                 return bot.reply_to(message, profiles.labels(get_ui_lang(uid))[7])
             d["step"] = None
+            delete_quietly(chat_id,message.message_id)
             refresh_panel(uid)
             return
         if step in ("author", "extra"):
@@ -6158,7 +6210,7 @@ def run_bot():
     print("Mini App (shablonlar):", MINIAPP_URL or "o'chiq (MINIAPP_URL kiritilmagan, oddiy galereya ishlaydi)")
     if not (PEXELS_API_KEY or PIXABAY_API_KEY):
         print("Eslatma: stock API kalitlari topilmadi; Wikimedia zaxirasi ishlatiladi")
-    print(f"AI rasmlar: {'FLUX yoqilgan (4/taqdimot, 30/kun)' if image_generator.configured() else 'o‘chiq (Cloudflare kalitlari kerak)'}; USE_IMAGES={USE_IMAGES}, MAX_IMAGES={MAX_IMAGES}")
+    print(f"AI rasmlar: {'FLUX yoqilgan (8 urinish/taqdimot, 30/kun)' if image_generator.configured() else 'o‘chiq (Cloudflare kalitlari kerak)'}; USE_IMAGES={USE_IMAGES}, MAX_IMAGES={MAX_IMAGES}")
     cleanup_leftovers()
     threading.Thread(target=cleanup_loop, daemon=True).start()
     if BACKUP_ENABLED and ADMIN_IDS:

@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert pptx_renderer.studio_photo_fits(t,slides[1],2)
         engine.build(slides,str(out),template=t["id"])
         prs=Presentation(out)
-        assert sum(sh.shape_type==MSO_SHAPE_TYPE.PICTURE for sl in prs.slides for sh in sl.shapes)==1
+        assert sum(sh.shape_type==MSO_SHAPE_TYPE.PICTURE for sl in prs.slides for sh in sl.shapes)==2
         assert "Test photographer" in prs.slides[1].notes_slide.notes_text_frame.text
         # Nordic's content slides should not contain the cover's circular decorations.
         assert not any(sh.shape_type==MSO_SHAPE_TYPE.AUTO_SHAPE and sh.auto_shape_type==MSO_SHAPE.OVAL for sh in prs.slides[2].shapes)
@@ -73,7 +73,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert meta["template_id"]==t["id"]
         assert progress[0][0]=="photos" and progress[-1][0]=="render"
         prs=Presentation(out)
-        assert len(prs.slides)==10 and sum(sh.shape_type==MSO_SHAPE_TYPE.PICTURE for sl in prs.slides for sh in sl.shapes)==4
+        assert len(prs.slides)==10 and sum(sh.shape_type==MSO_SHAPE_TYPE.PICTURE for sl in prs.slides for sh in sl.shapes)==5
         assert not list(Path(tmp).glob("img_*"))
     finally: os.chdir(old)
-print("PASS: four spaced embedded images across 10 slides, strict named-entity matching, progress and template metadata, native PDF")
+print("PASS: cover photo and four spaced embedded images across 10 slides, strict named-entity matching, progress and template metadata, native PDF")

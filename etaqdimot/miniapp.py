@@ -41,28 +41,28 @@ def verify_init_data(init: str, bot_token, admin_ids):
 
 
 
-def bonus_launch_token(uid, bot_token, now=None):
+def bonus_launch_token(uid, bot_token, now=None, scope="bonus"):
     """A scoped, expiring capability for keyboard Mini Apps without Telegram initData."""
     if not bot_token or int(uid)<=0: return ""
     expiry=int(time.time() if now is None else now)+86400
     value=f"{int(uid)}.{expiry}"
-    mac=hmac.new(bot_token.encode(),("settings-bonus-v1:"+value).encode(),hashlib.sha256).hexdigest()
+    mac=hmac.new(bot_token.encode(),(f"settings-{scope}-v1:"+value).encode(),hashlib.sha256).hexdigest()
     return value+"."+mac
 
 
-def verify_bonus_launch(token, bot_token, now=None):
+def verify_bonus_launch(token, bot_token, now=None, scope="bonus"):
     try:
         if not bot_token or not isinstance(token,str) or len(token)>128: return None
         uid,expiry,signature=token.split(".")
         current=int(time.time() if now is None else now)
         if not 0<int(uid) or not current<=int(expiry)<=current+86400: return None
-        expected=hmac.new(bot_token.encode(),("settings-bonus-v1:"+uid+"."+expiry).encode(),hashlib.sha256).hexdigest()
+        expected=hmac.new(bot_token.encode(),(f"settings-{scope}-v1:"+uid+"."+expiry).encode(),hashlib.sha256).hexdigest()
         return int(uid) if hmac.compare_digest(expected,signature) else None
     except (ValueError,TypeError): return None
 
 
 def start_api_server(port, miniapp_url, verify_init_data, dash_data, users_query, detail_query, safe_err,
-                     bonus_auth=None, bonus_state=None, bonus_redeem=None, security_event=None):
+                     bonus_auth=None, bonus_state=None, bonus_redeem=None, security_event=None, profile_auth=None, profile_state=None, profile_save=None):
     import http.server
     origin = ""
     if miniapp_url:
@@ -137,6 +137,11 @@ def start_api_server(port, miniapp_url, verify_init_data, dash_data, users_query
             u = urllib.parse.urlparse(self.path)
             if u.path == "/api/ping":
                 return self._send(200, {"ok": True})
+            if u.path == "/api/profile" and profile_auth:
+                uid=profile_auth(self.headers.get("X-Init-Data",""),self.headers.get("X-Bonus-Token",""))
+                if not self._authorized(uid): return
+                state=profile_state(uid)
+                return self._send(200,state) if state is not None else self._send(403,{"error":"auth"})
             if u.path == "/api/bonus" and bonus_auth:
                 uid = bonus_auth(self.headers.get("X-Init-Data",""),self.headers.get("X-Bonus-Token",""))
                 if not self._authorized(uid): return
@@ -170,17 +175,23 @@ def start_api_server(port, miniapp_url, verify_init_data, dash_data, users_query
 
         def do_POST(self):
             if not self._request_valid(): return
-            if urllib.parse.urlparse(self.path).path != "/api/bonus/redeem" or not bonus_auth:
+            route=urllib.parse.urlparse(self.path).path
+            profile=route=="/api/profile" and profile_auth
+            if not profile and (route != "/api/bonus/redeem" or not bonus_auth):
                 return self._send(404, {"error":"not_found"})
-            uid=bonus_auth(self.headers.get("X-Init-Data",""),self.headers.get("X-Bonus-Token",""))
+            uid=(profile_auth if profile else bonus_auth)(self.headers.get("X-Init-Data",""),self.headers.get("X-Bonus-Token",""))
             if not self._authorized(uid): return
             try:
                 if self.headers.get("Transfer-Encoding") or self.headers.get_content_type()!="application/json":
                     event("api_invalid");return self._send(400,{"error":"invalid"})
                 length=int(self.headers.get("Content-Length","0"))
-                if not 0<length<=512: return self._send(400,{"error":"invalid"})
+                if not 0<length<=(2048 if profile else 512): return self._send(400,{"error":"invalid"})
                 self.connection.settimeout(5)
                 body=json.loads(self.rfile.read(length))
+                if profile:
+                    if not isinstance(body,dict) or set(body)!={"name","organization"}: return self._send(400,{"error":"invalid"})
+                    result=profile_save(uid,body)
+                    return self._send(200,result) if result is not None else self._send(403,{"error":"auth"})
                 code=body.get("code") if isinstance(body,dict) else None
                 if not isinstance(code,str) or not 1<=len(code.strip())<=64:
                     return self._send(400,{"error":"invalid"})

@@ -61,17 +61,18 @@ with tempfile.TemporaryDirectory() as tmp:
     path=Path(tmp)/"out.pptx"
     r=pptx_renderer.Renderer(catalog,{t["id"]:t for t in catalog},catalog,
         build_file=None,download_image=lambda *args:(args[0][0],None),remove=lambda p:Path(p).unlink(missing_ok=True),
-        use_images=True,max_images=4,generate_image=lambda *a:(_ for _ in ()).throw(AssertionError("AI image")))
+        use_images=True,max_images=4,generate_image=lambda *a:None)
     r.build(data,str(path),catalog[0]["id"],lang="en")
     prs=Presentation(path)
     assert len(prs.slides)==3
     assert "PermanentLink/42" in prs.slides[1].notes_slide.notes_text_frame.text
     assert "creativecommons.org" in prs.slides[1].notes_slide.notes_text_frame.text
-print("PASS: evidence depth, exact source revision, licensing, cache, rejection, TEST-only isolation and editable PPTX provenance")
+print("PASS: evidence depth, exact source revision, licensing, cache, rejection, explicit opt-in and editable PPTX provenance")
 
 # Reject a tangential company article for a one-word educational topic.
 assert not research.relevant("Logistika","Logistika menejmenti instituti")
 assert research.query_variants("Logistika sohasi bilimlari","uz")[-1]=="Logistika"
+assert research.query_variants("Ruxshunoslik kirish","uz")==["Psixologiya"]
 assert not research.language_ok("This is a completely unrelated paragraph from an English article and it should not be accepted.", "uz")
 assert research.language_ok("Fotosintez jarayonida oʻsimliklar suv va karbonat angidrid yordamida organik moddalar hosil qiladi.", "uz")
 assert research._photo_match("Ulugh Beg Observatory","Museum Ulugh Beg Observatory Samarkand.jpg")

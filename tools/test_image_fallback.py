@@ -22,7 +22,7 @@ class Response:
     def raise_for_status(self):pass
     def iter_content(self,n):yield payload
 calls=[]
-parallel_gate=threading.Barrier(2,timeout=3)
+parallel_gate=threading.Barrier(3,timeout=3)
 def post(url,**kw):
     calls.append((url,kw))
     assert url.endswith(image_generator.MODEL)
@@ -58,12 +58,12 @@ with TemporaryDirectory() as d:
         r.build(slides,"out.pptx",template=catalog[0]["id"],lang="en")
         deck=Presentation("out.pptx")
         assert len(deck.slides)==14
-        assert count[0]==4 and len(calls)==4
+        assert count[0]==6 and len(calls)==6
         picture_indices = [i for i, sl in enumerate(deck.slides) if any(sh.shape_type==MSO_SHAPE_TYPE.PICTURE for sh in sl.shapes)]
-        assert picture_indices[0]==1 and picture_indices[-1]==11
-        assert all(b-a>=2 for a,b in zip(picture_indices,picture_indices[1:]))
-        assert sum(any(sh.shape_type==MSO_SHAPE_TYPE.PICTURE for sh in sl.shapes) for sl in deck.slides)==5
-        assert sum(any(sh.has_text_frame and "AI illustration" in sh.text for sh in sl.shapes) for sl in deck.slides)==4
+        assert picture_indices[0]==0 and picture_indices[-1]==11
+        assert all(b-a>=2 for a,b in zip(picture_indices[1:],picture_indices[2:]))
+        assert sum(any(sh.shape_type==MSO_SHAPE_TYPE.PICTURE for sh in sl.shapes) for sl in deck.slides)==7
+        assert sum(any(sh.has_text_frame and "AI illustration" in sh.text for sh in sl.shapes) for sl in deck.slides)==6
         assert not list(Path(".").glob("img_*"))
     finally:os.chdir(cwd)
 # Predictable alternating pages, never front-loaded under a cap, named visuals preferred.
@@ -81,4 +81,33 @@ node=next(x for x in ast.parse((Path(__file__).resolve().parents[1]/"app.py").re
 ns=dict(time=time,json=json,db_lock=threading.Lock(),_db=db)
 exec(compile(ast.Module(body=[node],type_ignores=[]),"app.py","exec"),ns)
 assert sum(ns["reserve_generated_image"]() for _ in range(40))==30
-print("PASS: exact identity aliases, stock-first image fallback, four generated-image limit, captions, cleanup and persistent daily cap")
+print("PASS: exact identity aliases, stock-first image fallback, cover and bounded generated-image fallback, captions, cleanup and persistent daily cap")
+
+# Simulate a real 15-page research deck with only one web image. Every missing
+# eligible image is covered by a visibly labeled, distinct AI illustration.
+with TemporaryDirectory() as folder:
+    cwd=os.getcwd();os.chdir(folder)
+    try:
+        data=[{"source":"Research Engine","title":"Environmental science","points":["Introduction to environmental science."]}]
+        data += [{"title":f"Environmental process {i}","points":["Process: Plants and water interact with their environment."],"research_query":f"environmental process {i}","source_ref":{"origin":"wikipedia","url":"https://en.wikipedia.org/wiki/Environmental_science","title":"Environmental science"}} for i in range(1,15)]
+        def web(task,*a):
+            i,_,_,filename=task
+            if i!=1:return i,None
+            Image.new("RGB",(240,180),(30,160,50)).save(filename,"JPEG")
+            return i,filename
+        def gen(item,topic,query,entity,filename,deadline):
+            assert not query.startswith("research-photo:")
+            i=int(Path(filename).name.split("_")[1])
+            Image.new("RGB",(180,240),(20+i*12,50,100)).save(filename,"JPEG")
+            Path(filename+".json").write_text(json.dumps({"generated":True,"title":query,"artist":"FLUX","license":"AI illustration","source":"Cloudflare","license_url":""}))
+            return filename
+        r=pptx_renderer.Renderer(catalog,{x["id"]:x for x in catalog},catalog,build_file=None,download_image=web,remove=os.remove,use_images=True,max_images=8,generate_image=gen)
+        r.build(data,"research.pptx",template=next(t["id"] for t in catalog if t["name"]=="Medical"),lang="en")
+        deck=Presentation("research.pptx")
+        assert len(deck.slides)==15
+        assert any(sh.shape_type==MSO_SHAPE_TYPE.PICTURE for sh in deck.slides[0].shapes)
+        assert sum(sh.shape_type==MSO_SHAPE_TYPE.PICTURE for sl in deck.slides for sh in sl.shapes)==8
+        assert "Environmental science" in " ".join(sh.text for sh in deck.slides[0].shapes if sh.has_text_frame)
+        assert not list(Path(".").glob("img_*"))
+    finally:os.chdir(cwd)
+print("PASS: 15 research slides, title image plus 7 spaced content images with web-first AI fallback")

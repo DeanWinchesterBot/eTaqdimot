@@ -50,17 +50,17 @@ let ui=makeSettings();assert.equal(ui.get("title").textContent,"⚙️ Settings"
 ui.get("formats").children[0].onclick();assert.equal(ui.sent.length,0);
 ui.get("formats").children[2].onclick();assert.deepEqual(ui.sent,[{format:"both"}]);
 ui=makeSettings();ui.get("ui").children[1].onclick();assert.deepEqual(ui.sent,[{ui:"ru"}]);
-ui=makeSettings();ui.get("profile").children[0].onclick();assert.deepEqual(ui.sent,[{setting:"profile"}]);
+ui=makeSettings();ui.get("profile").children[0].onclick();assert.deepEqual(ui.sent,[]);
 console.log("PASS: silent settings opening, three UI languages, three output formats, only selection sends");
 // Bonus panels use authenticated API; opening either panel and redeeming do not send chat messages.
 (async()=>{
  const nodes={},sent=[],requests=[],links=[],copied=[];
- const get=id=>nodes[id]||(nodes[id]={children:[],hidden:["invitePanel","promoPanel","metrics","recover"].includes(id),value:"",append(...x){this.children.push(...x)}});
+ const get=id=>nodes[id]||(nodes[id]={children:[],hidden:["invitePanel","promoPanel","profilePanel","metrics","recover"].includes(id),value:"",append(...x){this.children.push(...x)}});
  const state={credits:2,invited:4,bonus:1,link:"https://t.me/testbot?start=ref_18",unlimited:false};
- const ctx={URL,URLSearchParams,location:{search:"?ui=en&api=https%3A%2F%2Fetaqdimot.fadehost.app",hash:"#launch=sample",origin:"https://deanwinchesterbot.github.io"},
+ const ctx={URL,URLSearchParams,location:{search:"?ui=en&api=https%3A%2F%2Fetaqdimot.fadehost.app",hash:"#launch=sample&profile=profiletoken",origin:"https://deanwinchesterbot.github.io"},
  document:{getElementById:get,createElement:()=>({children:[],append(...x){this.children.push(...x)}})},
  navigator:{clipboard:{writeText:async x=>copied.push(x)}},
- fetch:async (url,opts)=>{requests.push([url,opts]);return {ok:true,status:200,json:async()=>url.endsWith("/redeem")?{ok:true,credits:5,message:"Accepted"}:state}},
+ fetch:async (url,opts)=>{requests.push([url,opts]);return {ok:true,status:200,json:async()=>url.endsWith("/profile")?(opts.body?JSON.parse(opts.body):{name:"Test User",organization:"Test University"}):url.endsWith("/redeem")?{ok:true,credits:5,message:"Accepted"}:state}},
  window:{Telegram:{WebApp:{ready(){},expand(){},sendData(x){sent.push(JSON.parse(x))},openTelegramLink(x){links.push(x)}}}}};
  vm.runInNewContext(settings,ctx);
  get("bonuses").children[0].onclick();
@@ -71,6 +71,12 @@ console.log("PASS: silent settings opening, three UI languages, three output for
  await get("promoForm").onsubmit({preventDefault(){}});
  assert.equal(get("promoStatus").textContent,"Accepted");assert.equal(get("promoBalance").textContent,"Balance: 5");
  assert.equal(requests.find(([url])=>url.endsWith("/redeem"))[1].headers["X-Bonus-Token"],"sample");
+ await get("profile").children[0].onclick();
+ assert.equal(get("profileName").value,"Test User");
+ get("profileOrg").value="New University";
+ await get("profileForm").onsubmit({preventDefault(){}});
+ assert.equal(get("profileStatus").textContent,"Saved");
+ assert.equal(requests.find(([url])=>url.endsWith("/profile"))[1].headers["X-Bonus-Token"],"profiletoken");
  assert.equal(sent.length,0);
  console.log("PASS: in-settings referral copy/share and promo redemption without chat messages");
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -27,22 +27,24 @@ class Generator:
                   "No text or logos. Avoid invented documentary evidence, identifiable portraits of real people, "
                   "or purportedly accurate historical artifacts or maps. For historical topics use a plausible staged reconstruction or contextual scene, not a fake archival photo. No cartoon, anime, vector art, painting, plastic 3D render or exaggerated illustration.")
         try:
-            remaining = max(1, min(22, deadline-time.monotonic()-2))
+            remaining = max(1, min(16, deadline-time.monotonic()-2))
             url = f"https://api.cloudflare.com/client/v4/accounts/{self.account}/ai/run/{MODEL}"
             with self.requests.post(url, headers={"Authorization":f"Bearer {self.token}"},
                                     json={"prompt": prompt, "steps":4}, stream=True,
-                                    timeout=(5,remaining), allow_redirects=False) as r:
+                                    timeout=(3,remaining), allow_redirects=False) as r:
                 if r.status_code != 200:
                     print(f"AI rasm: Cloudflare HTTP {r.status_code}")
                     return None
                 raw = b"".join(resources.bounded_chunks(r, 6*1024*1024))
-            obj = json.loads(raw)
-            if obj.get("success") is False:
-                return None
-            encoded = (obj.get("result") or {}).get("image")
-            if not isinstance(encoded,str):
-                return None
-            data = resources.compact_photo(base64.b64decode(encoded,validate=True),max_side=850)
+            if raw.startswith((b"\xff\xd8",b"\x89PNG\r\n\x1a\n",b"RIFF")):
+                image_bytes=raw
+            else:
+                obj = json.loads(raw)
+                if obj.get("success") is False:return None
+                encoded = (obj.get("result") or {}).get("image")
+                if not isinstance(encoded,str):return None
+                image_bytes=base64.b64decode(encoded,validate=True)
+            data = resources.compact_photo(image_bytes,max_side=850)
             with open(path,"wb") as f:
                 f.write(data)
             with open(path+".json","w",encoding="utf-8") as f:

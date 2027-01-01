@@ -212,6 +212,7 @@ def add_image(slide, t, path, x, y, w, h):
 
 def slide_base(prs, t):
     slide = prs.slides.add_slide(prs.slide_layouts[6])
+    slide._element.set("showMasterSp","0")
     slide.background.fill.solid()
     slide.background.fill.fore_color.rgb = rgb(t["bg"])
     return slide
@@ -375,68 +376,31 @@ def _render_studio(prs, t, plan, image=None, fallback=None):
     return slide
 
 
-def build_title_slide(prs, t, item, author: str = "", extra: str = ""):
-    if t.get("studio"):
-        sub = split_point(item["points"][0])[1] if item.get("points") else ""
-        author = (author or "").strip()[:80]
-        name = f"{author_label()}: {author}" if author else ""
-        extra = re.sub(r"\s+", " ", extra or "").strip()[:150] if EXTRA_ON_TITLE else ""
-        return _render_studio(prs, t, design_studio.cover_plan(t, item["title"], sub, name, extra))
-    style = t.get("title", "dark")
-    slide = slide_base(prs, t)
-    title = item["title"]
-    sub = split_point(item["points"][0])[1] if item["points"] else ""
-    author = (author or "").strip()[:80]
-    extra = (re.sub(r"\s+", " ", extra or "").strip()[:150]) if EXTRA_ON_TITLE else ""
-    has_info = bool(author or extra)
-    info_sub = lighter(t["dark"], 0.78)
-    if style == "split":
-        add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 0, 9.4, 7.5, t["dark"])
-        add_shape(slide, MSO_SHAPE.RECTANGLE, 9.4, 0, 3.933, 7.5, t["accent"])
-        add_shape(slide, MSO_SHAPE.OVAL, 10.2, 1.0, 4.2, 4.2, lighter(t["accent"], 0.14))
-        add_shape(slide, MSO_SHAPE.OVAL, 11.5, 4.9, 2.6, 2.6, lighter(t["accent"], 0.28))
-        x, w, info_y = 0.9, 7.9, 5.3
-        title_color, sub_color, tag_color = (255, 255, 255), lighter(t["accent"], 0.6), lighter(t["dark"], 0.6)
-    elif style == "light":
-        add_shape(slide, MSO_SHAPE.OVAL, 10.2, -1.4, 4.6, 4.6, lighter(t["accent"], 0.8))
-        add_shape(slide, MSO_SHAPE.OVAL, 11.7, 1.6, 2.2, 2.2, lighter(t["accent"], 0.6))
-        add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 6.0, 13.333, 1.5, t["dark"])
-        add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 5.88, 13.333, 0.12, t["accent"])
-        x, w, info_y = 1.0, 9.5, 6.1
-        title_color, sub_color, tag_color = t["head"], t["accent"], lighter(t["dark"], 0.7)
-    else:  # dark
-        slide.background.fill.fore_color.rgb = rgb(t["dark"])
-        add_shape(slide, MSO_SHAPE.RECTANGLE, 0, 0, 0.45, 7.5, t["accent"])
-        add_shape(slide, MSO_SHAPE.OVAL, 9.6, -1.6, 6.2, 6.2, lighter(t["dark"], 0.08))
-        add_shape(slide, MSO_SHAPE.OVAL, 11.0, 4.6, 3.6, 3.6, lighter(t["dark"], 0.14))
-        x, w, info_y = 1.2, 9.6, 5.3
-        title_color, sub_color, tag_color = (255, 255, 255), lighter(t["accent"], 0.6), lighter(t["dark"], 0.6)
-
-    tpt = fit_single(title, w, 2.4, 50, 28)
-    paras = [(title, tpt, True, title_color, 18)]
-    if sub:
-        spt = fit_single(sub, w, 1.2, 24, 14, bold=False)
-        paras.append((sub, spt, False, sub_color, 0))
-    if style == "light":
-        add_text(slide, x, 1.7, w + 0.2, 3.8, paras)
-    else:
-        add_text(slide, x, 1.9, w + 0.2, 3.2 if has_info else 3.6, paras)
-
-    if has_info:
-        info = []
-        if author:
-            line = f"{author_label()}: {author}"
-            info.append((line, fit_single(line, w, 0.5, 22, 12), True, (255, 255, 255), 3))
-        if extra:
-            info.append((extra, fit_single(extra, w, 0.8, 16, 10, bold=False), False, info_sub, 0))
-        add_text(slide, x, info_y, w, 1.3 if style == "light" else 1.4, info, anchor=MSO_ANCHOR.TOP)
-        if style == "light":
-            add_text(slide, 10.0, 6.95, 3.0, 0.4, [("eTaqdimot", 12, False, tag_color, 0)], align=PP_ALIGN.RIGHT)
-        else:
-            add_text(slide, x, 6.95, 6, 0.4, [("eTaqdimot", 12, False, tag_color, 0)])
-    else:
-        add_text(slide, x, 6.5, 6, 0.5, [("eTaqdimot", 14, False, tag_color, 0)])
-
+def build_title_slide(prs, t, item, author: str = "", extra: str = "", image=None):
+    # Keep the entire photo visible, with editable title/identity in a separate column.
+    subtitle = split_point(item["points"][0])[1] if item.get("points") else ""
+    name = f"{author_label()}: {author.strip()[:80]}" if author else ""
+    organization = re.sub(r"\s+", " ", extra or "").strip()[:150] if EXTRA_ON_TITLE else ""
+    def cover_plan(with_photo):
+        style=t.get("cover","editorial")
+        left=with_photo and style in ("campus","notebook","vintage","metro","mosaic","roadmap")
+        x,w=(5.55,7.0) if left else (.75,7.0 if with_photo else 11.6)
+        paper=t["bg"];tone=t["dark"];align="center" if not with_photo and style in ("academia","luxury") else "left"
+        z=design_studio.background(t)
+        if style in ("executive","pitch"):
+            z.append(design_studio.rect(x-.25,.42,w+.35,6.65,tone))
+            tone=design_studio.ink(tone)
+        z.extend([design_studio.rect(x,.55,w,.065,t["accent"]),
+                  design_studio.text(x,.90,w,2.35,item["title"],tone,45,True,align),
+                  design_studio.text(x,3.35,w,1.10,subtitle,tone,21,False,align)])
+        if name:z.append(design_studio.text(x,5.00,w,.65,name,tone,18,True,align))
+        if organization:z.append(design_studio.text(x,5.72,w,.88,organization,tone,15,False,align))
+        z.append(design_studio.rect(x,6.98,w,.055,t["accent"]))
+        if with_photo:z.append(["image",.65 if left else 8.12,.65,4.55,6.28])
+        return z
+    # Large decorative cover symbols cannot cover text or leak across slides.
+    # All built-in designs retain their own color palette and typeface.
+    return _render_studio(prs,t,cover_plan(bool(image)),image,fallback=cover_plan(False))
 
 def content_image_fits(item):
     """Keep photos only when the explanatory text still fits at a readable size."""
@@ -455,7 +419,7 @@ def content_grid_fits(item):
 
 
 def studio_photo_plan(t, item, number):
-    for scale in (1.0,.82,.68,.55):
+    for scale in (1.0,.82,.68,.55,.46):
         plan = design_studio.content_plan(t,item["title"],item.get("points") or [""],number,item.get("highlight") or "",image=True,photo_scale=scale)
         if min((_studio_point_fit(op) for op in plan if op[0]=="point"),default=0)>=13:
             return plan
@@ -697,8 +661,21 @@ class Renderer:
         if progress: progress("photos")
         if self.use_images and self.max_images and not (research_only and slides_data[0].get("research_no_images")):
             candidates = []
+            topic=(render_meta or {}).get("topic",slides_data[0]["title"])
+            title_item=slides_data[0]
+            if research_only:
+                # Computed lessons use their verified diagrams, not fabricated documentary evidence.
+                local_items=[x for x in slides_data[1:] if x.get("research_diagram") or x.get("research_flow")]
+                local=local_items[0] if len(local_items)>1 else None
+                computed=all(x.get("source_ref",{}).get("origin") in ("computed","original") for x in slides_data[1:])
+                if local and computed:
+                    title_item=dict(title_item)
+                    title_item.update({k:local[k] for k in ("research_diagram","research_flow") if k in local})
+                elif not computed:
+                    title_item=dict(title_item,research_query=topic[:100])
             for idx, item in enumerate(slides_data):
-                if not 0 < idx <= last or (idx==last and not research_only):
+                if idx==0:item=title_item
+                if idx==last and not research_only:
                     continue
                 if research_only:
                     diagram=item.get("research_diagram",[])
@@ -710,22 +687,27 @@ class Renderer:
                         query,entity=("research-diagram" if diagram else "research-flow"),"local"
                     else:
                         entity_id=item.get("research_entity_id","")
-                        if not name and not alternatives and not fallback and not entity_id: continue
+                        if not name and not alternatives and not fallback and not entity_id:
+                            if idx==0 and computed:continue
+                            if not self.generate_image:continue
+                            fallback=(topic+" "+item["title"])[:100]
                         query,entity="research-photo:"+json.dumps({"names":[x for x in [name,*alternatives] if x],"query":fallback,"entity":entity_id},ensure_ascii=False),name
                 else:
-                    query, entity = image_quality.request_for(item, (render_meta or {}).get("topic", slides_data[0]["title"]), idx)
-                fits = studio_photo_fits(t, item, idx+1) if t.get("studio") else content_image_fits(item)
+                    query, entity = image_quality.request_for(item, topic, max(1,idx))
+                    if idx==0 and not query:query=topic[:120]
+                fits = idx==0 or (studio_photo_fits(t, item, idx+1) if t.get("studio") else content_image_fits(item))
                 if (research_only or image_quality.usable_query(query, entity) or self.generate_image is not None) and fits:
                     candidates.append((idx, entity, query, f"img_{idx}_{stamp}.jpg"))
-            tasks = image_quality.spaced_tasks(candidates, last+1 if research_only else last, self.max_images)
+            cover=[task for task in candidates if task[0]==0]
+            tasks=cover+image_quality.spaced_tasks(candidates,last+1 if research_only else last,max(0,self.max_images-len(cover)))
             for idx, _, _, _ in tasks:
-                if layouts[idx] == "grid" and not t.get("studio"):
+                if idx and layouts[idx] == "grid" and not t.get("studio"):
                     layouts[idx] = "list"
         try:
             print(f"Rasm qidiruv: {len(tasks)} ta mos slayd / {max(0,last if research_only else last-1)} ta; USE_IMAGES={self.use_images}, Pixabay={bool(self.pixabay_key)}, Pexels={bool(self.pexels_key)}")
             if tasks:
                 seen_images = set()
-                photo_deadline = time.monotonic() + (28 if self.generate_image and not research_only else 40)
+                photo_deadline = time.monotonic() + (18 if self.generate_image else 30)
                 claimed, claim_lock = set(), threading.Lock()
                 # Search the beginning, end and largest gaps first, so a short
                 # network deadline cannot concentrate successful photos up front.
@@ -743,14 +725,17 @@ class Renderer:
                     if research_only and task[2]=="research-flow":
                         from .research_study import render_flow
                         idx,_,_,filename=task
-                        return (idx,filename if render_flow([localize_text(x,lang) for x in slides_data[idx].get("research_flow",[])],filename) else None)
+                        return (idx,filename if render_flow([localize_text(x,lang) for x in (title_item if idx==0 else slides_data[idx]).get("research_flow",[])],filename) else None)
                     if research_only and task[2]=="research-diagram":
                         from .research_math import render_triangle
                         idx,_,_,filename=task
-                        return (idx,filename if render_triangle(slides_data[idx].get("research_diagram"),filename) else None)
-                    deadline=min(photo_deadline,time.monotonic()+(15 if task[1] else 10)) if research_only else photo_deadline
-                    return self.download_image(task, deadline, claimed, claim_lock)
-                with ThreadPoolExecutor(max_workers=1 if research_only else 2) as ex:
+                        return (idx,filename if render_triangle((title_item if idx==0 else slides_data[idx]).get("research_diagram"),filename) else None)
+                    deadline=min(photo_deadline,time.monotonic()+8)
+                    if time.monotonic()>=deadline:return task[0],None
+                    try:return self.download_image(task, deadline, claimed, claim_lock)
+                    except Exception as e:
+                        print("Rasm qidiruv xatosi:",self.error(e,100));return task[0],None
+                with ThreadPoolExecutor(max_workers=3) as ex:
                     for done, (idx, path) in enumerate(ex.map(load_photo, search_order),1):
                         if path:
                             with open(path, "rb") as f:
@@ -759,20 +744,25 @@ class Renderer:
                                 seen_images.add(digest)
                                 image_paths[idx] = path
                         if progress: progress("photos",f"{done}/{len(tasks)} · 🖼 {len(image_paths)}")
-                if self.generate_image and not research_only:
+                if self.generate_image:
                     # Separate budget so slow stock searches never starve the generator.
-                    deadline = time.monotonic() + 32
+                    deadline = time.monotonic() + 28
                     attempted = set()
                     # Two remote jobs at a time, still no local model and at most four attempts.
                     def generate(task):
                         idx, entity, query, filename = task
-                        return idx, self.generate_image(slides_data[idx], (render_meta or {}).get("topic", slides_data[0]["title"]),
-                                                        query, entity, filename, deadline)
-                    with ThreadPoolExecutor(max_workers=2) as ex:
-                        while len(attempted) < 4 and time.monotonic() < deadline-8:
+                        if query in ("research-diagram","research-flow"):return idx,None
+                        if query.startswith("research-photo:"):
+                            spec=json.loads(query[len("research-photo:"):])
+                            query=spec.get("query") or slides_data[idx]["title"]
+                        try:return idx,self.generate_image(slides_data[idx],topic,query,entity,filename,deadline)
+                        except Exception as e:
+                            print("AI rasm xatosi:",self.error(e,100));return idx,None
+                    with ThreadPoolExecutor(max_workers=3) as ex:
+                        while len(attempted) < 8 and time.monotonic() < deadline-8:
                             batch = []
-                            while len(batch)<2 and len(attempted)<4:
-                                task = image_quality.next_unfilled_task(tasks, image_paths, attempted)
+                            while len(batch)<3 and len(attempted)<8:
+                                task = next((t for t in tasks if t[0]==0 and 0 not in image_paths and 0 not in attempted),None) or image_quality.next_unfilled_task(tasks, image_paths, attempted)
                                 if task is None: break
                                 attempted.add(task[0])
                                 batch.append(task)
@@ -786,7 +776,7 @@ class Renderer:
             if progress: progress("render")
             for idx, item in enumerate(slides_data):
                 if idx == 0:
-                    build_title_slide(prs, t, item, author=author, extra=extra)
+                    build_title_slide(prs, t, item, author=author, extra=extra, image=image_paths.get(0))
                 else:
                     build_content_slide(prs, t, item, idx + 1, layouts[idx], image_paths.get(idx))
             append_research_notes(prs,slides_data)

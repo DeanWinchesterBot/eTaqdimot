@@ -132,6 +132,8 @@ def facet_match(heading,facet):
 
 def query_variants(topic, language):
     topic=uz_latin(topic) if language=="uz" else topic
+    if language=="uz" and re.fullmatch(r"(?:rux|ruh)shunoslik(?:ka)?\s+(?:kirish|asoslari)",topic,re.I):
+        topic="Psixologiya"
     first=ALIASES.get(norm(topic),{}).get(language,topic)
     result=[first]
     # Only strip generic request suffixes; never remove an actual subject word.
