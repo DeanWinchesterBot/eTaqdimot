@@ -26,6 +26,9 @@ class ProviderResponseError(RuntimeError):
         self.code = code
 
 
+class EmptyProviderContent(ProviderResponseError):
+    """A valid response envelope with no usable assistant answer."""
+
 def _alias_key(text):
     text = unicodedata.normalize("NFKD", text.casefold())
     return " ".join(re.findall(r"[a-z0-9]+", "".join(c for c in text if not unicodedata.combining(c))))
@@ -277,7 +280,7 @@ Faqat JSON massivni qaytar.
         else:
             print(f"Zaxira AI ({name}) xatosi: {self.safe_err(e)}")
 
-    def _chat_text(self,name,base,key,model,prompt,tokens,left):
+    def _chat_text(self,name,base,key,model,prompt,tokens,left,disable_reasoning=False):
         if self.clock.time() < self._provider_off_until.get(name,0):
             raise ProviderResponseError("API vaqtincha kutish rejimida")
         if self.budget and name in ("openrouter","cloudflare"):
@@ -291,6 +294,7 @@ Faqat JSON massivni qaytar.
             payload["reasoning_effort"]="low"
         if name == "openrouter":
             payload["stream"] = False
+            if disable_reasoning:payload["reasoning"]={"enabled":False}
             if self.env.get("ALLOW_PAID_AI","0")!="1":
                 payload["provider"]={"max_price":{"prompt":0,"completion":0}}
         if name == "cloudflare":
@@ -317,7 +321,10 @@ Faqat JSON massivni qaytar.
         except (KeyError, IndexError, TypeError) as e:
             raise ProviderResponseError("API javobida choices/message yo'q") from e
         if not isinstance(result, str) or not result.strip():
-            raise ProviderResponseError("API matni bo'sh")
+            reason=body["choices"][0].get("finish_reason")
+            # Do not log response content, provider secrets or untrusted messages.
+            reason=reason if reason in ("stop","length","content_filter","tool_calls","error") else "unknown"
+            raise EmptyProviderContent(f"API matni bo‘sh (finish_reason={reason})")
         return result
 
     def fallback_slides(self, prompt: str, count: int, deadline=None, detailed=False, remember=None):
@@ -333,10 +340,12 @@ Faqat JSON massivni qaytar.
                 try:
                     content = self._chat_text(name,base,key,model,prompt,12000 if count>=16 else 8000,call_budget)
                 except ProviderResponseError as e:
-                    if name != "openrouter" or e.code is not None or len(providers) != 1 or self._time_left(deadline) < 25:
+                    empty=isinstance(e,EmptyProviderContent)
+                    spare=self._time_left(deadline)-20*remaining
+                    if name != "openrouter" or e.code is not None or (not empty and len(providers)!=1) or spare<25:
                         raise
                     print("AI openrouter: yaroqsiz javob; bitta qisqa qayta urinish")
-                    content = self._chat_text(name,base,key,model,prompt,12000 if count>=16 else 8000,min(30,self._time_left(deadline)))
+                    content = self._chat_text(name,base,key,model,prompt,12000 if count>=16 else 8000,min(25,spare),disable_reasoning=empty)
                 try:
                     slides = clean_slides(parse_json_array(content), count)
                 except (ValueError, TypeError) as e:

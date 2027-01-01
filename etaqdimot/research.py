@@ -2,6 +2,7 @@
 Only licensed Wikimedia content is eligible; insufficient evidence is a normal failure.
 """
 import json
+import hashlib
 import copy
 import re
 import time
@@ -12,6 +13,7 @@ from urllib.parse import urlencode, quote, unquote, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError
 from lxml import html
+from . import research_catalog
 from . import wiki, content, images as image_quality
 from .text import require_language
 
@@ -259,6 +261,20 @@ def relevant(query,title):
 
 def sections(raw, intro, facet=None):
     root=html.fromstring(raw)
+    # REST HTML uses sections; the alternative pinned Action API returns legacy
+    # heading/paragraph markup. Normalize only article prose, not navigation.
+    if not root.xpath("//section"):
+        article=root.xpath('//*[contains(concat(" ",normalize-space(@class)," ")," mw-parser-output ")]')
+        if not article:return []
+        tree=html.Element("div"); stack=[(1,html.Element("section"))];tree.append(stack[0][1])
+        for child in article[0]:
+            heading=child if child.tag in ("h2","h3","h4","h5") else next(iter(child.xpath("./h2|./h3|./h4|./h5")),None) if child.tag=="div" else None
+            if heading is not None:
+                level=int(heading.tag[1])
+                while len(stack)>1 and stack[-1][0]>=level:stack.pop()
+                sec=html.Element("section");sec.append(copy.deepcopy(heading));stack[-1][1].append(sec);stack.append((level,sec))
+            elif child.tag=="p":stack[-1][1].append(copy.deepcopy(child))
+        root=tree
     # Remove navigation, citations, references and rendered templates outside prose.
     for el in root.xpath('//sup[contains(@class,"reference") or contains(@typeof,"mw:Extension/ref")] | //style | //script | //table | //nav | //ol[contains(@class,"references")]'):
         el.drop_tree()
@@ -290,9 +306,46 @@ def sections(raw, intro, facet=None):
             result.append((heading[:90],rows[:160],images[:3]))
     return result
 
+class DeckCache:
+    """Bounded persistent cache for evidence-verified public-source decks.
+
+    The key contains only a digest; identity and profile fields are never included.
+    Local lessons are cheap and do not occupy disk cache space.
+    """
+    def __init__(self, db, lock, clock=time):
+        self.db,self.lock,self.clock=db,lock,clock
+        with lock,db:
+            db.execute("CREATE TABLE IF NOT EXISTS research_decks_v35 (key TEXT PRIMARY KEY, expires REAL, body TEXT)")
+            db.execute("DELETE FROM research_decks_v35 WHERE expires<=?",(clock.time(),))
+    @staticmethod
+    def key(key):
+        return hashlib.sha256(json.dumps(key,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+    def get(self,key,count,lang):
+        with self.lock:
+            row=self.db.execute("SELECT body FROM research_decks_v35 WHERE key=? AND expires>?",(self.key(key),self.clock.time())).fetchone()
+        if not row:return None
+        try:
+            result=json.loads(row[0])
+            if not isinstance(result,list) or result[0].get("source")!="Research Engine":return None
+            content.require_detailed(result,count)
+            require_language(result,lang)
+            if not all(item.get("source_ref",{}).get("license","").startswith("https://creativecommons.org/licenses/by-sa/") for item in result[1:]):return None
+            return result
+        except (ValueError,TypeError,IndexError,AttributeError):return None
+    def put(self,key,deck):
+        if not all(item.get("source_ref",{}).get("license","").startswith("https://creativecommons.org/licenses/by-sa/") for item in deck[1:]):return
+        body=json.dumps(deck,ensure_ascii=False,separators=(",",":"))
+        if len(body.encode("utf-8"))>128*1024:return
+        now=self.clock.time()
+        with self.lock,self.db:
+            self.db.execute("DELETE FROM research_decks_v35 WHERE expires<=?",(now,))
+            self.db.execute("INSERT OR REPLACE INTO research_decks_v35 VALUES(?,?,?)",(self.key(key),now+7*86400,body))
+            self.db.execute("DELETE FROM research_decks_v35 WHERE key NOT IN (SELECT key FROM research_decks_v35 ORDER BY expires DESC LIMIT 16)")
+
 class Engine:
-    def __init__(self, fetcher=fetch):
+    def __init__(self, fetcher=fetch, deck_cache=None):
         self.fetch=fetcher
+        self.deck_cache=deck_cache
         self.cache=OrderedDict()
         self.cache_sizes={}
         self.page_cache=OrderedDict()
@@ -336,8 +389,22 @@ class Engine:
                 return self.cache[key]
         # Fetch a pinned revision rather than attributing a potentially different version.
         path=f"https://{host}/w/rest.php/v1/revision/{int(rev)}/html"
-        raw=self.fetch(path,None,deadline,MAX_HTML)
-        blocks=sections(raw,WORDS[language][0],facet)
+        raw=b""
+        try:
+            raw=self.fetch(path,None,deadline,MAX_HTML)
+            blocks=sections(raw,WORDS[language][0],facet)
+        except Exception:
+            blocks=[]
+        if not blocks and not wiki.gate.blocked() and time.monotonic()<deadline-2:
+            # Same licensed, pinned revision; only alternate representation,
+            # never an attempt to bypass a provider's 429.
+            answer=json.loads(self.fetch(f"https://{host}/w/api.php",
+                {"action":"parse","oldid":int(rev),"prop":"text|revid","format":"json","formatversion":2,"disablelimitreport":1},
+                deadline,MAX_HTML))
+            parsed=answer.get("parse",{})
+            if parsed.get("revid")!=int(rev) or not isinstance(parsed.get("text"),str):raise InsufficientResearch("Unverified article revision")
+            raw=parsed["text"].encode("utf-8")
+            blocks=sections(raw,WORDS[language][0],facet)
         # The article lead image is attached to the exact title, not guessed from a query.
         lead=(page.get("pageimage") or page.get("pageprops",{}).get("page_image_free","")).replace("_"," ")
         if blocks and blocks[0][0]==WORDS[language][0] and lead and len(lead)<=180 and re.search(r"\.(?:jpe?g|png|svg)$",lead,re.I):
@@ -366,8 +433,17 @@ class Engine:
             if cached and now-cached[0]<3600:
                 self.decks.move_to_end(key)
                 return copy.deepcopy(cached[1])
+        if self.deck_cache:
+            try:cached=self.deck_cache.get(key,count,lang)
+            except Exception:cached=None
+            if cached:
+                print("Research: verified disk cache hit")
+                return cached
         deck=self._generate(topic,count,lang,seconds,focus)
         if no_images:deck[0]["research_no_images"]=True
+        if self.deck_cache:
+            try:self.deck_cache.put(key,deck)
+            except Exception:pass  # a valid deck should still be delivered
         with self.lock:
             self.decks[key]=(now,copy.deepcopy(deck),len(json.dumps(deck,ensure_ascii=False).encode("utf-8")))
             self.decks.move_to_end(key)
@@ -390,6 +466,14 @@ class Engine:
             return deck
         # Reviewed original explanatory packs only for exact, known topics.
         study_key=norm(queries[-1])
+        local_key=research_catalog.lookup(study_key) if language=="uz" else None
+        if local_key and count<=len(research_catalog.PACKS[local_key])+1:
+            from .research_study import build
+            deck=build(uz_latin(topic),len(research_catalog.PACKS[local_key])+1 if focus else count,local_key)
+            if focus:deck=select_pack(deck,count,focus)
+            if deck:
+                require_language(deck,language)
+                return deck
         if language=="uz" and study_key in ("fotosintez","logistika","logistika sohasi bilimlari","python") and count<=(10 if study_key=="python" else 8):
             from .research_study import build
             deck=build(uz_latin(topic),(10 if study_key=="python" else 8) if focus else count,study_key if study_key in ("fotosintez","python") else "logistika")

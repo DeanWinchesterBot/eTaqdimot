@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2027-01-01-recovery-v34"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2027-01-01-independent-v35"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -1263,7 +1263,7 @@ def generate_slide_data(topic: str, count: int, extra_info: str = "", deadline=N
     return _generate_slide_data(topic, count, extra_info, deadline, lang)
 
 
-research_engine = research.Engine()
+research_engine = research.Engine(deck_cache=research.DeckCache(_db,db_lock))
 
 
 def _generate_slide_data(topic: str, count: int, extra_info: str = "", deadline=None, lang: str = "uz"):
@@ -6234,6 +6234,7 @@ def run_bot():
                                           "va izohiga /restore deb yozing.")
                 except Exception:
                     pass
+    print("Research Engine:", "yoqilgan" if os.environ.get("RESEARCH_ENGINE","0")=="1" else "o‘chiq", "| AI fallback:", os.environ.get("RESEARCH_AI_FALLBACK","0"), "| lokal mavzular va tekshirilgan disk keshi")
     print(f"AI tartibi: AI_PRIMARY={AI_PRIMARY} (gemini | cloudflare | groq | mistral | openrouter | mix), model: {GEMINI_MODEL}")
     print("AI zaxira:", ", ".join(name for name,*_ in ai_service.fallback_providers()) or "sozlanmagan", "| Google Search:", "opt-in" if os.environ.get("GOOGLE_SEARCH","0")=="1" else "o‘chiq (free rejim)")
     print("API himoyasi: OpenRouter 50/kun, Cloudflare matn 3500 taxminiy Neuron/kun, stock 24 soat kesh")

@@ -85,15 +85,23 @@ def build(topic,count,key):
     if key=="python":
         from .research_python import ROWS
         rows=ROWS
-    else:
+    elif key in ("fotosintez","logistika"):
         rows=PHOTOSYNTHESIS if key=="fotosintez" else LOGISTICS
+    else:
+        from .research_catalog import PACKS
+        rows=PACKS.get(key,[])
     if not 3<=count<=len(rows)+1:return None
-    selected=[rows[0],*rows[1:-1][:count-3],rows[-1]]
+    # Sample the whole subject evenly; keep the introduction and conclusion.
+    middle=rows[1:-1]
+    slots=count-3
+    selected=[rows[0],*[middle[min(len(middle)-1,((2*i+1)*len(middle))//(2*slots))] for i in range(slots)],rows[-1]] if slots else [rows[0],rows[-1]]
+    if key in ("python","logistika","fotosintez"):selected=[rows[0],*rows[1:-1][:count-3],rows[-1]]
     out=[{"title":topic,"points":["Asosiy tushunchalar va amaliy izohlar"],"source":"Research Engine"}]
     for title,points,highlight,diagram,url in selected:
         out.append({"title":title,"points":points,"highlight":highlight,
                     "source_ref":{"origin":"original","title":"Original o‘quv izohi","url":url},
-                    "research_flow":diagram,"research_image":"","research_query":""})
+                    "research_flow":diagram,"research_image":"","research_query":("Alisher Navoi "+title)[:100] if key=="navoi_works" and title not in ("Xulosa: asarlarning ahamiyati",) else ""})
+    if key=="navoi_works":out[0]["research_query"]="Alisher Navoi portrait manuscript"
     content.require_detailed(out,count)
     return out
 

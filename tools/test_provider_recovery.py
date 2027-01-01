@@ -201,3 +201,17 @@ assert store.get("pexels","b",lambda:Response({"photos":[{"alt":"Japan","src":{"
 assert db.execute("SELECT COUNT(*) FROM stock_search_cache_v33").fetchone()[0]<=256
 assert "Japan" not in db.execute("SELECT key FROM stock_search_cache_v33 LIMIT 1").fetchone()[0]
 print("PASS: retired model migration, free-only routing, paid search off, Retry-After, persistent concurrent budgets, 24-hour stock cache and cooldown")
+
+# A valid but empty answer in mix mode gets one bounded retry, without using reasoning as slide content.
+retry=[]
+def blank_then_answer(url,**kw):
+    assert "openrouter.ai" in url
+    retry.append(kw["json"])
+    if len(retry)==1:return Response({"choices":[{"finish_reason":"length","message":{"content":"","reasoning":"private analysis"}}]})
+    assert kw["json"].get("reasoning")=={"enabled":False}
+    out=[title]+[dict(row,points=detailed(i)) for i,row in enumerate(deck[1:],2)]
+    return Response({"choices":[{"message":{"content":json.dumps(out)}}]})
+svc=ai.Service(None,None,N(post=blank_then_answer),str,"mock","mix",300,clock=clock,env={
+    "OPENROUTER_API_KEY":"test","CLOUDFLARE_ACCOUNT_ID":"a"*32,"CLOUDFLARE_API_TOKEN":"test","USE_WIKI":"0"})
+assert len(svc.generate_slide_data("Japan",10,lang="en"))==10 and len(retry)==2
+print("PASS: OpenRouter empty answer retry in mixed-provider mode; no reasoning text used")

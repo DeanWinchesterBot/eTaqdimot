@@ -123,6 +123,18 @@ with tempfile.TemporaryDirectory() as tmp:
     assert app.start_slide_generation(103,103,"Example",8,lang="uz")
     assert app.get_credits(103)==before and "3 ta slayd" in statuses[-1][2] and len(sent)==4
     assert not app.active_users and app.jobs_waiting==app.jobs_running==0
+    # The two reported production failures must complete with every AI API disabled.
+    app.generate_slide_data=actual_generation
+    app.register_user(105,"keyless")
+    before=app.get_credits(105)
+    with patch.object(app.ai_service,"generate_slide_data",side_effect=AssertionError("No AI allowed")), patch.object(app.research_engine,"fetch",side_effect=AssertionError("No source API allowed")) as fetch:
+        assert app.start_slide_generation(105,105,"Inson resurslarini boshqarishda texnologiyanin oʻrni",13,lang="uz")
+        assert statuses[-1][2].startswith("✅") and len(app.Presentation(BytesIO(sent[-1][1])).slides)==13
+        assert app.start_slide_generation(17,17,"Alisher navoiy asarlari",10,lang="uz")
+        assert statuses[-1][2].startswith("✅") and len(app.Presentation(BytesIO(sent[-1][1])).slides)==10
+        assert not fetch.called
+    assert app.get_credits(105)==before-1 and len(sent)==6
+    assert not app.active_users and app.jobs_waiting == app.jobs_running == 0
     app.bot.stop_bot()
     app._db.close()
 print('PASS: real app startup, handler registration and SQLite without network')
