@@ -82,7 +82,11 @@ LOGISTICS=[
 ]
 
 def build(topic,count,key):
-    rows=PHOTOSYNTHESIS if key=="fotosintez" else LOGISTICS
+    if key=="python":
+        from .research_python import ROWS
+        rows=ROWS
+    else:
+        rows=PHOTOSYNTHESIS if key=="fotosintez" else LOGISTICS
     if not 3<=count<=len(rows)+1:return None
     selected=[rows[0],*rows[1:-1][:count-3],rows[-1]]
     out=[{"title":topic,"points":["Asosiy tushunchalar va amaliy izohlar"],"source":"Research Engine"}]

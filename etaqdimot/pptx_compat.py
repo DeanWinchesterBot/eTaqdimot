@@ -1,5 +1,6 @@
 """Normalize generated OOXML presentation metadata for strict/mobile readers."""
 import zipfile
+import posixpath
 from lxml import etree
 from pptx.oxml.xmlchemy import OxmlElement
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT, CONTENT_TYPE as CT
@@ -65,6 +66,34 @@ def normalize(prs):
     part._blob=etree.tostring(meta,encoding="UTF-8",xml_declaration=True,standalone=True)
 
 
+def validate_archive(z,expected):
+    """Check the actual slide relationship graph, not just the archive CRC."""
+    names=z.namelist()
+    members=set(names)
+    if len(names)!=len(members):raise ValueError("Duplicate PPTX parts")
+    if not {"[Content_Types].xml","_rels/.rels","ppt/presentation.xml","ppt/_rels/presentation.xml.rels"}<=members:
+        raise ValueError("Incomplete PPTX")
+    def xml(name):
+        if z.getinfo(name).file_size>8*1024*1024:raise ValueError("Oversized slide XML")
+        return etree.fromstring(z.read(name),parser=etree.XMLParser(resolve_entities=False,no_network=True))
+    root=xml("ppt/presentation.xml")
+    rels={r.get("Id"):r for r in xml("ppt/_rels/presentation.xml.rels")}
+    slides=root.find(qn("p:sldIdLst"))
+    if slides is None or len(slides)!=expected:raise ValueError("Slide count mismatch")
+    seen=set()
+    for slide in slides:
+        rel=rels.get(slide.get(qn("r:id")))
+        if rel is None or rel.get("Type")!=RT.SLIDE or rel.get("TargetMode")=="External":raise ValueError("Missing slide relationship")
+        target=rel.get("Target","")
+        name=posixpath.normpath(target.lstrip("/") if target.startswith("/") else posixpath.join("ppt",target))
+        if name in seen or name not in members or not name.startswith("ppt/slides/"):raise ValueError("Invalid slide target")
+        seen.add(name)
+        page=xml(name)
+        tree=page.find(qn("p:cSld"))
+        shapes=tree.find(qn("p:spTree")) if tree is not None else None
+        if page.tag!=qn("p:sld") or page.get("show") in ("0","false") or shapes is None or not any(x.tag in {qn("p:sp"),qn("p:pic"),qn("p:graphicFrame"),qn("p:grpSp"),qn("p:cxnSp")} for x in shapes):
+            raise ValueError("Hidden or empty slide")
+
 def save(prs,path):
     if not len(prs.slides): raise ValueError("Empty presentation")
     normalize(prs)
@@ -72,3 +101,4 @@ def save(prs,path):
     with zipfile.ZipFile(path) as z:
         if z.testzip() is not None:
             raise ValueError("Invalid PPTX archive")
+        validate_archive(z,len(prs.slides))

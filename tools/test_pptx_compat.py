@@ -32,3 +32,11 @@ with tempfile.TemporaryDirectory() as tmp:
     pptx_compat.save(loaded,p)
     assert len(Presentation(p).slides)==3
 print("PASS: mobile compatibility metadata, slide and note count, editable text, archive integrity")
+with tempfile.TemporaryDirectory() as tmp:
+    p=Path(tmp)/"empty.pptx"
+    prs=Presentation()
+    prs.slides.add_slide(prs.slide_layouts[6])
+    try:pptx_compat.save(prs,p)
+    except ValueError: pass
+    else:raise AssertionError("Empty slide passed validation")
+print("PASS: reject empty generated slide before delivery")

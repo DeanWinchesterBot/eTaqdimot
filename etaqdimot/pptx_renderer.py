@@ -20,7 +20,7 @@ from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE, PP_PLACEHOLDER
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 from . import design_studio, images as image_quality, resources, security, pptx_compat, research
-from .text import _AUTHOR_LABEL
+from .text import localize_text, _AUTHOR_LABEL
 
 _SECRET_ENVS = ("BOT_TOKEN", "GEMINI_API_KEY", "PEXELS_API_KEY", "PIXABAY_API_KEY",
                 "GROQ_API_KEY", "MISTRAL_API_KEY", "OPENROUTER_API_KEY", "BACKUP_PASSWORD")
@@ -193,7 +193,7 @@ def add_image(slide, t, path, x, y, w, h):
         pic.line.color.rgb = rgb(t["border"])
         pic.line.width = Pt(1)
         if credit:
-            attribution = ("AI illustration · FLUX" if credit.get("generated") else f"{credit['artist']} · {credit['license']}\n{credit['source'].replace('https://','')}")
+            attribution = ("AI illustration · FLUX" if credit.get("generated") else f"{str(credit.get('title','')).removeprefix('File:')[:65]}\n{credit['artist']} · {credit['license']}")
             add_text(slide,x,y+photo_h,w,.65,[(attribution,9,False,t.get("text",t["dark"]),0)])
             notes = slide.notes_slide.notes_text_frame
             if notes is not None:
@@ -661,6 +661,7 @@ class Renderer:
 
     def _build_unlocked(self, slides_data: list, output_file: str, template: int = 0, author: str = "", extra: str = "", lang: str = "uz", progress=None, render_meta=None, fixed=False) -> str:
         _ctx.lang = lang
+        if slides_data[0].get("source")=="Research Engine":extra=research.cover_metadata(extra)
         prs = Presentation()
         prs.slide_width = 12192000  # exact 16:9 at 7.5 inches tall
         prs.slide_height = Inches(7.5)
@@ -692,10 +693,10 @@ class Renderer:
         image_paths, tasks = {}, []
         stamp = uuid.uuid4().hex   # bir vaqtda ishlayotgan so'rovlar rasm fayllarini aralashtirib yubormasligi uchun
         if progress: progress("photos")
-        if self.use_images and self.max_images:
+        if self.use_images and self.max_images and not (research_only and slides_data[0].get("research_no_images")):
             candidates = []
             for idx, item in enumerate(slides_data):
-                if not 0 < idx < last:
+                if not 0 < idx <= last or (idx==last and not research_only):
                     continue
                 if research_only:
                     diagram=item.get("research_diagram",[])
@@ -706,19 +707,20 @@ class Renderer:
                     if diagram or flow:
                         query,entity=("research-diagram" if diagram else "research-flow"),"local"
                     else:
-                        if not name and not alternatives and not fallback: continue
-                        query,entity="research-photo:"+json.dumps({"names":[x for x in [name,*alternatives] if x],"query":fallback},ensure_ascii=False),name
+                        entity_id=item.get("research_entity_id","")
+                        if not name and not alternatives and not fallback and not entity_id: continue
+                        query,entity="research-photo:"+json.dumps({"names":[x for x in [name,*alternatives] if x],"query":fallback,"entity":entity_id},ensure_ascii=False),name
                 else:
                     query, entity = image_quality.request_for(item, (render_meta or {}).get("topic", slides_data[0]["title"]), idx)
                 fits = studio_photo_fits(t, item, idx+1) if t.get("studio") else content_image_fits(item)
                 if (research_only or image_quality.usable_query(query, entity) or self.generate_image is not None) and fits:
                     candidates.append((idx, entity, query, f"img_{idx}_{stamp}.jpg"))
-            tasks = image_quality.spaced_tasks(candidates, last, self.max_images)
+            tasks = image_quality.spaced_tasks(candidates, last+1 if research_only else last, self.max_images)
             for idx, _, _, _ in tasks:
                 if layouts[idx] == "grid" and not t.get("studio"):
                     layouts[idx] = "list"
         try:
-            print(f"Rasm qidiruv: {len(tasks)} ta mos slayd / {max(0,last-1)} ta; USE_IMAGES={self.use_images}, Pixabay={bool(self.pixabay_key)}, Pexels={bool(self.pexels_key)}")
+            print(f"Rasm qidiruv: {len(tasks)} ta mos slayd / {max(0,last if research_only else last-1)} ta; USE_IMAGES={self.use_images}, Pixabay={bool(self.pixabay_key)}, Pexels={bool(self.pexels_key)}")
             if tasks:
                 seen_images = set()
                 photo_deadline = time.monotonic() + (28 if self.generate_image and not research_only else 40)
@@ -739,7 +741,7 @@ class Renderer:
                     if research_only and task[2]=="research-flow":
                         from .research_study import render_flow
                         idx,_,_,filename=task
-                        return (idx,filename if render_flow(slides_data[idx].get("research_flow"),filename) else None)
+                        return (idx,filename if render_flow([localize_text(x,lang) for x in slides_data[idx].get("research_flow",[])],filename) else None)
                     if research_only and task[2]=="research-diagram":
                         from .research_math import render_triangle
                         idx,_,_,filename=task

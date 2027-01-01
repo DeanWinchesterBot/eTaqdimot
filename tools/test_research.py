@@ -130,7 +130,7 @@ copy=engine.generate("Solar panels",3,"en")
 copy[1]["points"][0]="mutated"
 assert engine.generate("Solar panels",3,"en")==data
 assert research.query_variants("Мирзо Улуғбек","uz")[0]=="Mirzo Ulugʻbek"
-assert research.query_variants("Python dasturlash","uz")[-1]=="Python (dasturlash tili)"
+assert research.query_variants("Python dasturlash","uz")[-1]=="Python"
 f=research.sections(fixture,"Introduction",("Installation",))
 assert len(f)==1 and f[0][0]=="Installation"
 assert not list(research.sentences("This expression has a missing bracket (and must not be shown."))
@@ -148,3 +148,47 @@ for subject in ("Fotosintez","Logistika sohasi bilimlari"):
         prs=Presentation(out)
         assert len(prs.slides)==8 and any(s.shape_type==13 for sl in prs.slides for s in sl.shapes)
 print("PASS: exact Cyrillic queries, selected source facets, bounded cached decks, local study packs and diagrams")
+
+# V28: focus must be visible in the selected content, not simply echoed.
+from etaqdimot.research_python import EXAMPLES
+from contextlib import redirect_stdout
+for code,expected in EXAMPLES:
+    output=io.StringIO()
+    with redirect_stdout(output): exec(code,{})
+    assert output.getvalue()==expected
+for n in range(3,11):
+    d=research.Engine(never_fetch).generate("Python dasturlash",n,"uz")
+    assert len(d)==n and not content.content_issues(d)
+e=research.Engine(never_fetch)
+d=e.generate("Python dasturlash",5,"uz",extra_info="e'tibor: funksiyalar; misollar bilan; rasmsiz")
+assert any("Funksiyalar"==s["title"] for s in d) and d[0]["research_no_images"]
+assert not e.generate("Python dasturlash",5,"uz")[0].get("research_no_images")
+try:e.generate("Python dasturlash",5,"uz",extra_info="e'tibor: Mars sayyorasi")
+except research.InsufficientResearch:pass
+else:raise AssertionError("Unrelated instruction silently ignored")
+with tempfile.TemporaryDirectory() as tmp:
+    out=Path(tmp)/"no_images.pptx"
+    r=pptx_renderer.Renderer(catalog,{t["id"]:t for t in catalog},catalog,build_file=None,download_image=never_fetch,
+        remove=lambda p:Path(p).unlink(missing_ok=True),use_images=True,max_images=8)
+    r.build(d,str(out),catalog[0]["id"])
+    assert not any(s.shape_type==13 for sl in Presentation(out).slides for s in sl.shapes)
+# Explicit source identity, never search a random person.
+def wikidata_fixture(url,params,deadline,limit):
+    assert url.startswith("https://www.wikidata.org/") and params["entity"]=="Q2427335"
+    return json.dumps({"claims":{"P18":[{"rank":"normal","mainsnak":{"datavalue":{"value":"Exact Portrait.jpg"}}},{"rank":"deprecated","mainsnak":{"datavalue":{"value":"Wrong.jpg"}}}]}}).encode()
+assert research.entity_photo_names("Q2427335",time.monotonic()+5,wikidata_fixture)==["Exact Portrait.jpg"]
+assert research.entity_photo_names("https://127.0.0.1",time.monotonic()+5,never_fetch)==[]
+# Last content slide may have actual matched documentary photo.
+d=e.generate("Python dasturlash",3,"uz")
+d[-1]["research_flow"]=["Masala","Kod","Natija"]
+with tempfile.TemporaryDirectory() as tmp:
+    out=Path(tmp)/"last.pptx"
+    d[1]["research_flow"]=[]
+    r.build(d,str(out),catalog[0]["id"])
+    assert any(s.shape_type==13 for s in Presentation(out).slides[-1].shapes)
+print("PASS: executable Python examples, explicit focus, no-image flag, exact entity photos, final-slide visual")
+assert research.cover_metadata("titul: TATU, 305-guruh; e'tibor: funksiyalar; rasmsiz")=="TATU, 305-guruh"
+assert research.options("TATU, 305-guruh, o'qituvchi: Karimov A.")==((),False)
+assert research.options("titul: Mening universitetim; rasmsiz")==((),True)
+assert research.options("titul: Test; focus: precipitation")== (("precipitation",),False)
+print("PASS: cover metadata is separated from generation and cache")

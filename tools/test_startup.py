@@ -95,13 +95,21 @@ with tempfile.TemporaryDirectory() as tmp:
         assert app.start_slide_generation(17,17,"Pifagor teoremasi",6,lang="uz")
     assert len(sent)==2 and len(app.Presentation(BytesIO(sent[-1][1])).slides)==6
     assert statuses[-1][2].startswith("✅")
+    with patch.object(app.ai_service,"generate_slide_data",side_effect=AssertionError("AI must not be called")):
+        assert app.start_slide_generation(17,17,"Python dasturlash",6,extra="titul: TATU; e'tibor: funksiyalar; rasmsiz",lang="uz")
+    assert len(sent)==3
+    deck=app.Presentation(BytesIO(sent[-1][1]))
+    assert len(deck.slides)==6
+    cover=" ".join(s.text for s in deck.slides[0].shapes if s.has_text_frame)
+    assert "TATU" in cover and "rasmsiz" not in cover
+    assert any("Funksiyalar" in s.text for sl in list(deck.slides)[1:] for s in sl.shapes if s.has_text_frame)
     app.set_mode("live")
     app.register_user(103,"third")
     def insufficient(*a,**kw): raise research.InsufficientResearch("test",3)
     app.generate_slide_data=insufficient
     before=app.get_credits(103)
     assert app.start_slide_generation(103,103,"Example",8,lang="uz")
-    assert app.get_credits(103)==before and "3 ta slayd" in statuses[-1][2] and len(sent)==2
+    assert app.get_credits(103)==before and "3 ta slayd" in statuses[-1][2] and len(sent)==3
     assert not app.active_users and app.jobs_waiting==app.jobs_running==0
     app.bot.stop_bot()
     app._db.close()

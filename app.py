@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2027-01-01-research-test-v27"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2027-01-01-research-test-v28"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -1240,9 +1240,10 @@ def _generate_slide_data(topic: str, count: int, extra_info: str = "", deadline=
     # Default and LIVE behavior remain exactly as before.
     if os.environ.get("RESEARCH_ENGINE","0") == "1" and is_closed():
         try:
-            if extra_info.strip():
-                raise research.InsufficientResearch("Research TEST does not support custom instructions yet")
             seconds = min(40, deadline-time.time()) if deadline else 40
+            if extra_info.strip():
+                research.options(extra_info)
+                return research_engine.generate(topic,count,lang,seconds,extra_info=extra_info)
             return research_engine.generate(topic,count,lang,seconds)
         except research.InsufficientResearch:
             # Paid/provider fallback is never implicit in keyless TEST mode.
@@ -1351,7 +1352,7 @@ def download_single_image(task, deadline=None, claimed=None, claim_lock=None):
                     if digest in claimed:return False
                     claimed.add(digest)
                 return True
-            result=research.find_photo(names,fallback,deadline or time.monotonic()+12,accept=claim)
+            result=research.find_photo(names,fallback,deadline or time.monotonic()+12,accept=claim,entity=spec.get("entity",""))
             if not result:return idx,None
             data,credit=result
             with open(filename,"wb") as f:f.write(data)
@@ -3322,6 +3323,8 @@ def process_slide_job(chat_id: int, uid: int, topic: str, count: int, wait_msg, 
             if isinstance(e,research.InsufficientResearch) and e.available_count>=3:
                 # The count was verified by the same quality gate; no silent downgrade.
                 finish_status(chat_id, wait_msg, f"❌ So'ralgan miqdor uchun yetarli manba topilmadi. {e.available_count} ta slayd bilan qayta urinib ko'ring. Balansingizdan kredit olinmadi.", uid)
+            elif isinstance(e,research.InsufficientResearch) and extra.strip():
+                finish_status(chat_id,wait_msg,"❌ Qo'shimcha talablar bo'yicha yetarli manba topilmadi yoki ko'rsatma qo'llab-quvvatlanmaydi. Kredit olinmadi. Masalan: titul: TATU; e'tibor: tarix; misollar bilan; rasmsiz.",uid)
             else:
                 finish_status(chat_id, wait_msg,
                     "❌ Qayta yasab bo'lmadi. Birozdan keyin yana urinib ko'ring." if rebuild_source else
@@ -4343,6 +4346,10 @@ if bot:
             else:
                 text = ("📝 Qo'shimcha ma'lumot yozing (masalan: TATU, 305-guruh, o'qituvchi: Karimov A.).\n"
                         "U titul slaydda ham ko'rinadi va slayd mazmuniga ko'rsatma bo'ladi.")
+                if os.environ.get("RESEARCH_ENGINE","0")=="1" and is_closed():
+                    text = ("📝 Research Engine sinovi. Masalan:\n"
+                            "titul: TATU, 305-guruh; e'tibor: tarix; misollar bilan; rasmsiz\n"
+                            "Faqat kerakli bandlarni yozing. Titul ma'lumoti internetga yuborilmaydi.")
             kb = telebot.types.InlineKeyboardMarkup()
             kb.add(telebot.types.InlineKeyboardButton(L(uid, "↩️ Orqaga"), callback_data="draft:back"))
             d["prompt_msg_id"] = None

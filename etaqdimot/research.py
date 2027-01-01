@@ -27,7 +27,7 @@ SKIP = re.compile(r"^(?:manbalar|adabiyotlar|havolalar|yana qarang|izohlar|qaran
 STOP = set("va bilan haqida mavzusi asoslari the of and in a an for on about и в о об по".split())
 # Decimal points, abbreviations and initials are protected before sentence splitting.
 ABBR = re.compile(r"\b(?:[A-ZА-ЯЁ]|[IVX]+|Mr|Dr|Prof|St|etc|mas|yaʼni|mil|avv|г|им|т|д|рис)\.",re.I)
-HOSTS = {f"{lang}.{project}.org" for lang in set(LANG.values()) for project in ("wikipedia","wikibooks","wikiversity")} | {"commons.wikimedia.org","upload.wikimedia.org","thumb.wikimedia.org","api.openverse.org"}
+HOSTS = {f"{lang}.{project}.org" for lang in set(LANG.values()) for project in ("wikipedia","wikibooks","wikiversity")} | {"commons.wikimedia.org","upload.wikimedia.org","thumb.wikimedia.org","api.openverse.org","www.wikidata.org"}
 MAX_HTML = 1_500_000
 MAX_JSON = 200_000
 UA = "eTaqdimotBot/2.0 (https://t.me/eTaqdimot_bot; source-attributed education)"
@@ -141,6 +141,76 @@ def query_variants(topic, language):
         programming=re.fullmatch(r"(Python|Java|JavaScript|PHP|Ruby|Pascal|Kotlin|Swift|Rust|Go|C\+\+|C#)\s+dasturlash(?:\s+tili)?",first,re.I)
         if programming:
             result.append(programming.group(1)+" (dasturlash tili)")
+            if programming.group(1).casefold()=="python":
+                result.append("Python")
+    return result
+
+def cover_metadata(extra):
+    """Keep personal cover text local; generation directives never appear on slides."""
+    if not isinstance(extra,str):return ""
+    fields=[]
+    for part in re.split(r"[;\n]+",extra):
+        part=part.strip()
+        m=re.match(r"^(?:titul|cover|титул)\s*[:：]\s*(.+)$",part,re.I)
+        if m:fields.append(m.group(1).strip())
+        elif re.search(r"(?:\b\d+[ -]*guruh\b|\b(?:guruh|o.qituvchi|universitet|institut|fakultet|группа|преподаватель|университет|group|teacher|university)\s*[:：])",part,re.I) and not re.match(r"^(?:focus|e.tibor|asosiy e.tibor|diqqat|акцент)\s*:",part,re.I):
+            fields.append(part)
+    return "; ".join(fields)[:150]
+
+def options(extra):
+    """Small, deterministic instruction vocabulary; no pretending to interpret arbitrary prompts."""
+    if not isinstance(extra,str) or len(extra)>400:
+        raise InsufficientResearch("Additional instructions too long")
+    focus=[]; no_images=False
+    for raw in re.split(r"[;\n]+",extra):
+        raw=raw.strip()
+        if not raw:continue
+        if cover_metadata(raw):continue
+        n=norm(raw)
+        if n in ("rasmsiz","rasm qo shma","without images","no images","без картинок","без изображений"):
+            no_images=True;continue
+        if n in ("misollar bilan","amaliy misollar","with examples","examples","с примерами"):
+            focus.append("__examples__");continue
+        m=re.match(r"^(?:focus|e.tibor|asosiy e.tibor|diqqat|акцент)\s*[:：]\s*(.+)$",raw,re.I)
+        if m:
+            parts=re.split(r"\s+(?:va|and|и)\s+|,",m.group(1),flags=re.I)
+            for value in parts:
+                value=value.strip()
+                if not 1<=len(terms(value))<=6:raise InsufficientResearch("Invalid focus")
+                focus.append(value)
+            continue
+        raise InsufficientResearch("Unsupported additional instruction: use e'tibor: ...; misollar bilan; rasmsiz")
+    if len(focus)>3:raise InsufficientResearch("Too many focus requests")
+    return tuple(dict.fromkeys(focus)),no_images
+
+def focus_score(focus, heading, points):
+    text=heading+" "+" ".join(points)
+    if focus=="__examples__":
+        return int(bool(re.search(r"\b(?:masalan|misol|shartli misol|for example|example|например|пример)\b",text,re.I)))
+    # Require every requested keyword; light prefix match handles Uzbek suffixes.
+    q=terms(focus); t=terms(text); h=terms(heading)
+    def has(word,words):return word in words or len(word)>=5 and any(x[:5]==word[:5] for x in words)
+    return (1+sum(has(w,h) for w in q)) if q and all(has(w,t) for w in q) else 0
+
+def focus_indexes(candidates, focuses, slots):
+    forced=set()
+    for f in focuses:
+        scored=[(focus_score(f,h,p),i) for i,(h,p) in enumerate(candidates)]
+        score,idx=max(scored,default=(0,0))
+        if not score:raise InsufficientResearch("Requested focus not found in relevant sources")
+        forced.add(idx)
+    if len(forced)>slots:raise InsufficientResearch("Too few slides for requested focus")
+    return forced
+
+def select_pack(deck,count,focus):
+    if not focus:return deck[:count]
+    rows=[(x["title"],x["points"]) for x in deck[1:]]
+    picked=focus_indexes(rows,focus,count-1)
+    for i in [0,len(rows)-1,*range(len(rows))]:
+        if len(picked)>=count-1:break
+        picked.add(i)
+    result=[deck[0],*[deck[i+1] for i in sorted(picked)]]
+    content.require_detailed(result,count)
     return result
 
 def linked_titles(raw, topic):
@@ -214,7 +284,7 @@ def sections(raw, intro, facet=None):
                     caption=clean(" ".join(f.xpath("./figcaption//text()")))
                     if name and len(name)<=180 and re.search(r"\.(?:jpe?g|png|svg)$",name,re.I):
                         images.append((name,caption[:250]))
-            result.append((heading[:90],rows[:70],images[:3]))
+            result.append((heading[:90],rows[:160],images[:3]))
     return result
 
 class Engine:
@@ -271,7 +341,7 @@ class Engine:
             blocks[0][2].insert(0,(lead,title))
         source={"title":title,"url":f"https://{host}/wiki/Special:PermanentLink/{int(rev)}",
                 "authors":f"https://{host}/w/index.php?title={quote(title.replace(' ','_'))}&action=history",
-                "license":license_url,"project":host,"english_title":next((x.get("title","") for x in page.get("langlinks",[]) if x.get("lang")=="en"),""),"related":linked_titles(raw,title) if not facet else []}
+                "license":license_url,"project":host,"english_title":next((x.get("title","") for x in page.get("langlinks",[]) if x.get("lang")=="en"),""),"related":linked_titles(raw,title) if not facet else [],"entity_id":page.get("pageprops",{}).get("wikibase_item","") if not facet else ""}
         article=(source,blocks)
         with self.lock:
             self.cache[key]=article
@@ -281,25 +351,27 @@ class Engine:
                 old,_=self.cache.popitem(last=False)
                 self.cache_sizes.pop(old,None)
         return article
-    def generate(self, topic, count, lang, seconds=30):
+    def generate(self, topic, count, lang, seconds=30, extra_info=""):
         if not isinstance(topic,str) or type(count)!=int or not isinstance(lang,str) or not 0<seconds<=3600:
             raise InsufficientResearch("Unsupported request")
         # Exact spelling/count/language: do not return another user's differently worded deck.
-        key=(topic.strip(),count,lang)
+        focus,no_images=options(extra_info)
+        key=(topic.strip(),count,lang,focus,no_images)
         now=time.monotonic()
         with self.lock:
             cached=self.decks.get(key)
             if cached and now-cached[0]<3600:
                 self.decks.move_to_end(key)
                 return copy.deepcopy(cached[1])
-        deck=self._generate(topic,count,lang,seconds)
+        deck=self._generate(topic,count,lang,seconds,focus)
+        if no_images:deck[0]["research_no_images"]=True
         with self.lock:
             self.decks[key]=(now,copy.deepcopy(deck),len(json.dumps(deck,ensure_ascii=False).encode("utf-8")))
             self.decks.move_to_end(key)
             while len(self.decks)>12 or sum(v[2] for v in self.decks.values())>1024*1024:self.decks.popitem(last=False)
         return deck
 
-    def _generate(self, topic, count, lang, seconds=30):
+    def _generate(self, topic, count, lang, seconds=30, focus=()):
         language=LANG.get(lang)
         if not language or not 3<=count<=25 or not topic.strip() or "|" in topic or len(topic)>200: raise InsufficientResearch("Unsupported language or count")
         if seconds<3:raise InsufficientResearch("Research deadline")
@@ -309,14 +381,16 @@ class Engine:
         # This is educational material, not a claim that it was scraped from a page.
         if language=="uz" and norm(queries[-1])=="pifagor teoremasi" and count<=10:
             from .research_math import pythagoras
-            deck=pythagoras(topic,count)
+            deck=pythagoras(uz_latin(topic),10 if focus else count)
+            if focus:deck=select_pack(deck,count,focus)
             require_language(deck,language)
             return deck
         # Reviewed original explanatory packs only for exact, known topics.
         study_key=norm(queries[-1])
-        if language=="uz" and study_key in ("fotosintez","logistika","logistika sohasi bilimlari") and count<=8:
+        if language=="uz" and study_key in ("fotosintez","logistika","logistika sohasi bilimlari","python") and count<=(10 if study_key=="python" else 8):
             from .research_study import build
-            deck=build(uz_latin(topic),count,"fotosintez" if study_key=="fotosintez" else "logistika")
+            deck=build(uz_latin(topic),(10 if study_key=="python" else 8) if focus else count,study_key if study_key in ("fotosintez","python") else "logistika")
+            if focus:deck=select_pack(deck,count,focus)
             if deck:
                 require_language(deck,language)
                 return deck
@@ -341,11 +415,22 @@ class Engine:
         def ready():
             nonlocal capacity
             if not articles:return None
-            try:return assemble(topic,count,language,articles)
+            try:return assemble(topic,count,language,articles,focus)
             except InsufficientResearch as e:
                 capacity=max(capacity,e.available_count)
                 return None
             except ValueError:return None
+        expanded=set()
+        def expand_primary(limit):
+            if not articles:return None
+            primary=articles[0][0]
+            for title in primary.get("related",[])[:limit]:
+                if title in expanded or time.monotonic()>deadline-3:continue
+                expanded.add(title)
+                collect(primary["project"],title,related=True)
+                deck=ready()
+                if deck:return deck
+            return None
         for project in projects:
             host=f"{language}.{project}.org"
             for query in queries:
@@ -359,6 +444,9 @@ class Engine:
                     collect(host,facet[0],facet=facet[1])
                     deck=ready()
                     if deck:return deck
+                # Try directly linked context while time remains, before slower secondary projects.
+                deck=expand_primary(2)
+                if deck:return deck
                 # Exact cross-language links, not machine translations or foreign text.
                 if not articles and time.monotonic()<deadline-5:
                     for foreign in ("en","ru","uz"):
@@ -375,16 +463,12 @@ class Engine:
             if wiki.gate.blocked() or time.monotonic()>deadline-2:break
         # Related source expansion only from links in a directly relevant article.
         # Keep at least half of content in primary sources; no unrelated filler.
-        if articles:
-            primary=articles[0][0]
-            for title in primary.get("related",[])[:4]:
-                collect(primary["project"],title,related=True)
-                deck=ready()
-                if deck:return deck
+        deck=expand_primary(4)
+        if deck:return deck
         # Only advertise a smaller count after it independently passes the exact validator.
         if capacity>=3:
             for n in range(min(count-1,capacity),2,-1):
-                try:assemble(topic,n,language,articles)
+                try:assemble(topic,n,language,articles,focus)
                 except (InsufficientResearch,ValueError):continue
                 raise InsufficientResearch("Not enough relevant, same-language licensed evidence",n)
         raise InsufficientResearch("Not enough relevant, same-language licensed evidence")
@@ -403,7 +487,7 @@ def language_ok(text,language):
         if english>=4 and uzbek<2:return False
     return True
 
-def assemble(topic,count,language,articles):
+def assemble(topic,count,language,articles,focus=()):
     # Pick entire source sentences, preserving their order and factual wording.
     candidates=[]; seen=[]
     root_words={w[:5] for w in terms(topic)}
@@ -423,7 +507,8 @@ def assemble(topic,count,language,articles):
                     caption_words={w[:5] for w in terms(caption)}
                     overlap=caption_words & words
                     if (heading==WORDS[language][0] and norm(caption)==norm(source["title"])) or (
-                        len(overlap)>=2 and bool(overlap-root_words)):
+                        len(overlap)>=2 and bool(overlap-root_words)) or (
+                        len(root_words)>=2 and root_words<=caption_words and len(caption_words-root_words)>=1):
                         matched.append((name,len(overlap)))
                 matched.sort(key=lambda x:-x[1])
                 candidates.append((source,heading,points,[n for n,_ in matched]))
@@ -451,6 +536,12 @@ def assemble(topic,count,language,articles):
         if i==0 and candidates[0][1]==WORDS[language][0]:idx=0
         indexes.append(idx)
         selected_images.update(candidates[idx][3][:1])
+    if focus:
+        forced=focus_indexes([(c[1],c[2]) for c in candidates],focus,slots)
+        for idx in indexes:
+            if len(forced)>=slots:break
+            forced.add(idx)
+        indexes=sorted(forced)
     cards=[{"title":articles[0][0]["title"][:120] if articles[0][0].get("linked_title") or language in ("ru","en") and not relevant(topic,articles[0][0]["title"]) else topic[:120],"points":[WORDS[language][2]],"highlight":"","source":"Research Engine"}]
     heading_counts={}
     used_images=set()
@@ -472,7 +563,8 @@ def assemble(topic,count,language,articles):
                       "source_ref":{k:v for k,v in source.items() if k not in ("related","english_title")},"image_query":"","image_entity":"",
                       "research_image":image,
                       "research_images":[n for n in images if n!=image][:2],
-                      "research_query":photo_query(source,heading,language,points,first=idx==indexes[0])})
+                      "research_query":photo_query(source,heading,language,points,first=idx==indexes[0]),
+                      "research_entity_id":source.get("entity_id","") if heading==WORDS[language][0] and idx==indexes[0] else ""})
     content.require_detailed(cards,count)
     require_language(cards,language)
     return cards
@@ -597,7 +689,18 @@ def cached_photo(name,deadline,fetcher=fetch):
                 photo_cache.popitem(last=False)
     return result
 
-def find_photo(names,query,deadline,fetcher=fetch,accept=None):
+def entity_photo_names(entity,deadline,fetcher=fetch):
+    if not isinstance(entity,str) or not re.fullmatch(r"Q[1-9][0-9]{0,14}",entity):return []
+    try:
+        data=json.loads(fetcher("https://www.wikidata.org/w/api.php",{"action":"wbgetclaims","format":"json","entity":entity,"property":"P18"},deadline,MAX_JSON))
+        names=[]
+        for item in data.get("claims",{}).get("P18",[])[:5]:
+            name=item.get("mainsnak",{}).get("datavalue",{}).get("value","")
+            if item.get("rank")!="deprecated" and isinstance(name,str) and 0<len(name)<=180 and re.search(r"\.(?:jpe?g|png|svg)$",name,re.I):names.append(name)
+        return list(dict.fromkeys(names))[:2]
+    except Exception:return []
+
+def find_photo(names,query,deadline,fetcher=fetch,accept=None,entity=""):
     """Article files first, then tightly matched search; bounded attempts."""
     tried=set()
     def attempt(candidates):
@@ -610,7 +713,11 @@ def find_photo(names,query,deadline,fetcher=fetch,accept=None):
             if item and (accept is None or accept(item[0])):return item
         return None
     result=attempt(names[:3])
-    if result or not query or time.monotonic()>deadline-3 or wiki.gate.blocked():return result
+    if result or time.monotonic()>deadline-3 or wiki.gate.blocked():return result
+    if entity:
+        result=attempt(entity_photo_names(entity,deadline,fetcher))
+        if result:return result
+    if not query:return None
     result=attempt(commons_names(query,deadline,fetcher))
     if result or len(tried)>=4 or time.monotonic()>deadline-3 or wiki.gate.blocked():return result
     return attempt(openverse_names(query,deadline,fetcher))
