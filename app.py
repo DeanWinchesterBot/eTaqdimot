@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2027-01-01-profile-test-v29"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2027-01-01-live-v30"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -1240,9 +1240,8 @@ research_engine = research.Engine()
 def _generate_slide_data(topic: str, count: int, extra_info: str = "", deadline=None, lang: str = "uz"):
     # Private identity is title-only; never send it to an external provider.
     _, extra_info = profiles.split(extra_info)
-    # Experimental mode is restricted to the existing admin-only TEST setting.
-    # Default and LIVE behavior remain exactly as before.
-    if os.environ.get("RESEARCH_ENGINE","0") == "1" and is_closed():
+    # Explicit opt-in in both TEST and LIVE. Keep existing AI default and fail closed on insufficient evidence.
+    if os.environ.get("RESEARCH_ENGINE","0") == "1":
         try:
             seconds = min(40, deadline-time.time()) if deadline else 40
             if extra_info.strip():
@@ -1250,10 +1249,10 @@ def _generate_slide_data(topic: str, count: int, extra_info: str = "", deadline=
                 return research_engine.generate(topic,count,lang,seconds,extra_info=extra_info)
             return research_engine.generate(topic,count,lang,seconds)
         except research.InsufficientResearch:
-            # Paid/provider fallback is never implicit in keyless TEST mode.
+            # Paid/provider fallback is never implicit in keyless mode.
             if os.environ.get("RESEARCH_AI_FALLBACK","0")!="1":raise
             if deadline and deadline-time.time()<10:raise
-            print("Research TEST: insufficient evidence; explicit AI fallback enabled")
+            print("Research: insufficient evidence; explicit AI fallback enabled")
     return ai_service.generate_slide_data(topic, count, extra_info, deadline, lang)
 
 
@@ -3330,7 +3329,7 @@ def process_slide_job(chat_id: int, uid: int, topic: str, count: int, wait_msg, 
             if isinstance(e,research.InsufficientResearch) and e.available_count>=3:
                 # The count was verified by the same quality gate; no silent downgrade.
                 finish_status(chat_id, wait_msg, f"❌ So'ralgan miqdor uchun yetarli manba topilmadi. {e.available_count} ta slayd bilan qayta urinib ko'ring. Balansingizdan kredit olinmadi.", uid)
-            elif isinstance(e,research.InsufficientResearch) and extra.strip():
+            elif isinstance(e,research.InsufficientResearch) and profiles.split(extra)[1].strip():
                 finish_status(chat_id,wait_msg,"❌ Qo'shimcha talablar bo'yicha yetarli manba topilmadi yoki ko'rsatma qo'llab-quvvatlanmaydi. Kredit olinmadi. Masalan: titul: TATU; e'tibor: tarix; misollar bilan; rasmsiz.",uid)
             else:
                 finish_status(chat_id, wait_msg,
@@ -4415,8 +4414,8 @@ if bot:
             else:
                 text = ("📝 Qo'shimcha ma'lumot yozing (masalan: TATU, 305-guruh, o'qituvchi: Karimov A.).\n"
                         "U titul slaydda ham ko'rinadi va slayd mazmuniga ko'rsatma bo'ladi.")
-                if os.environ.get("RESEARCH_ENGINE","0")=="1" and is_closed():
-                    text = ("📝 Research Engine sinovi. Masalan:\n"
+                if os.environ.get("RESEARCH_ENGINE","0")=="1":
+                    text = ("📝 Research Engine. Masalan:\n"
                             "titul: TATU, 305-guruh; e'tibor: tarix; misollar bilan; rasmsiz\n"
                             "Faqat kerakli bandlarni yozing. Titul ma'lumoti internetga yuborilmaydi.")
             kb = telebot.types.InlineKeyboardMarkup()

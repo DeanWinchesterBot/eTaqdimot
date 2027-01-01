@@ -38,14 +38,14 @@ rights="https://example.com/copyright"
 try:research.Engine(fetch).generate("Solar panels",3,"en",3)
 except research.InsufficientResearch:pass
 else:raise AssertionError("unlicensed data used")
-# No live-mode behavior change.
+# Both modes support explicit research opt-in; disabled by default.
 tree=ast.parse((Path(__file__).resolve().parents[1]/"app.py").read_text())
 fn=next(x for x in tree.body if isinstance(x,ast.FunctionDef) and x.name=="_generate_slide_data")
 ns={"os":N(environ={"RESEARCH_ENGINE":"1"}),"is_closed":lambda:False,
     "ai_service":N(generate_slide_data=lambda *args:"original"),"research_engine":N(generate=lambda *args:"research"),
     "time":N(time=lambda:0),"research":research,"profiles":profiles}
 exec(compile(ast.Module(body=[fn],type_ignores=[]),"<test>","exec"),ns)
-assert ns["_generate_slide_data"]("Solar panels",3)=="original"
+assert ns["_generate_slide_data"]("Solar panels",3)=="research"
 ns["is_closed"]=lambda:True
 assert ns["_generate_slide_data"]("Solar panels",3)=="research"
 try:ns["_generate_slide_data"]("Solar panels",3,"Custom instructions")

@@ -8,7 +8,7 @@ with tempfile.TemporaryDirectory() as tmp:
     os.environ.update(DB_PATH=str(Path(tmp)/'test.db'),
         BOT_TOKEN='123456789:offline_testing_token_not_real', GEMINI_API_KEY='',
         GROQ_API_KEY='',MISTRAL_API_KEY='',OPENROUTER_API_KEY='',ADMIN_IDS='17',
-        MINIAPP_URL='',API_URL='',USE_IMAGES='0',RESEARCH='0',USE_WIKI='0')
+        MINIAPP_URL='',API_URL='',NEWS_CHANNEL='',USE_IMAGES='0',RESEARCH='0',USE_WIKI='0')
     import start
     import app
     assert len(app.language_menu.DEFAULTS)==13 and len(app.TEMPLATES)>=15
@@ -104,12 +104,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "TATU" in cover and "rasmsiz" not in cover
     assert any("Funksiyalar" in s.text for sl in list(deck.slides)[1:] for s in sl.shapes if s.has_text_frame)
     app.set_mode("live")
+    app.register_user(104,"live_profile")
+    app.set_setting(app.profiles.key(104,"name"),"Test Author")
+    app.set_setting(app.profiles.key(104,"organization"),"Test University")
+    identity=app.profiles.defaults(104,app.get_setting)
+    before=app.get_credits(104)
+    with patch.object(app.ai_service,"generate_slide_data",side_effect=AssertionError("AI must not be called in opt-in LIVE")):
+        assert app.start_slide_generation(104,104,"Pifagor teoremasi",6,author=identity["name"],extra=app.profiles.pack(identity["organization"],""),lang="uz")
+    assert len(sent)==4 and app.get_credits(104)==before-1
+    live_deck=app.Presentation(BytesIO(sent[-1][1]))
+    assert len(live_deck.slides)==6
+    cover=" ".join(s.text for s in live_deck.slides[0].shapes if s.has_text_frame)
+    assert "Test Author" in cover and "Test University" in cover and app.profiles.MARKER not in cover
     app.register_user(103,"third")
     def insufficient(*a,**kw): raise research.InsufficientResearch("test",3)
     app.generate_slide_data=insufficient
     before=app.get_credits(103)
     assert app.start_slide_generation(103,103,"Example",8,lang="uz")
-    assert app.get_credits(103)==before and "3 ta slayd" in statuses[-1][2] and len(sent)==3
+    assert app.get_credits(103)==before and "3 ta slayd" in statuses[-1][2] and len(sent)==4
     assert not app.active_users and app.jobs_waiting==app.jobs_running==0
     app.bot.stop_bot()
     app._db.close()
