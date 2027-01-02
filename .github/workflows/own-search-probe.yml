@@ -33,6 +33,9 @@ jobs:
       - name: Real Zenodo source (no keys)
         continue-on-error: true
         run: python tools/search_probe.py "Urban trees and air pollution" --lang en --source zenodo --count 3
+      - name: Real DataCite Uzbek academic metadata
+        continue-on-error: true
+        run: python tools/search_probe.py "Inson resurslarini boshqarishda texnologiya" --lang uz --source datacite --count 3
       - name: Real independent crawler followed by offline research
         continue-on-error: true
         run: |

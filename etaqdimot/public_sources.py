@@ -502,6 +502,60 @@ class Zenodo:
                     yield ({"title":title,"url":"https://zenodo.org/records/"+ident,"authors":"; ".join(names),"license":"https://creativecommons.org/publicdomain/zero/1.0/","project":"zenodo.org","abstract_metadata":True,"related":[],"retrieved":time.strftime("%Y-%m-%d",time.gmtime())},[(heading,rows[:40],[])])
                 except (ValueError,KeyError,TypeError):continue
 
+class DataCite:
+    """Findable DOI metadata; public API, CC0 metadata, not the linked file.
+    https://support.datacite.org/docs/harvesting-datacite-doi-metadata
+    """
+    def __init__(self,fetcher):self.fetch=fetcher
+    def discover(self,topic,language,deadline):
+        from .research import topic_terms,sentences,covers,uz_latin,language_ok
+        wanted=topic_terms(topic,language)
+        terms=sorted((w for w in wanted if re.fullmatch(r"[^\W_]{3,40}",w)),key=lambda w:(-len(w),w))[:7]
+        if not terms or time.monotonic()>deadline-2:return
+        queries=[" AND ".join(w+"*" for w in terms)]
+        if len(terms)>2:queries.append(" AND ".join(w+"*" for w in terms[:2]))
+        seen=set()
+        for q in queries:
+            if time.monotonic()>deadline-2:break
+            try:
+                data=json.loads(self.fetch("https://api.datacite.org/dois",{"query":q,"page[size]":8},deadline,800_000))
+                items=data.get("data",[])
+            except Exception:break
+            for item in items[:8]:
+                try:
+                    meta=item["attributes"];doi=meta.get("doi",item.get("id",""))
+                    if not isinstance(doi,str) or not re.fullmatch(r"10\.[0-9]{4,9}/[A-Za-z0-9._~()/:+-]{1,180}",doi) or doi.casefold() in seen:continue
+                    seen.add(doi.casefold())
+                    if meta.get("types",{}).get("resourceTypeGeneral") not in ("Text","JournalArticle","Dissertation","Book","BookChapter","ConferencePaper","Report","Preprint"):continue
+                    titles=[v.get("title","") for v in meta.get("titles",[]) if isinstance(v,dict)]
+                    descriptions=[v.get("description","") for v in meta.get("descriptions",[]) if isinstance(v,dict) and v.get("descriptionType")=="Abstract"]
+                    lang=meta.get("language")
+                    if isinstance(lang,str) and lang and lang.casefold() not in {"uz":("uz","uzb","uz-latn","uzbek"),"ru":("ru","rus","russian"),"en":("en","eng","en-us","en-gb","english")}[language]:continue
+                    names=[v.get("name","") for v in meta.get("creators",[])[:20] if isinstance(v,dict)]
+                    names=[v[:100] for v in names if isinstance(v,str) and v.strip() and "@" not in v]
+                    if not names:continue
+                    for title in titles[:3]:
+                        if not isinstance(title,str) or not 3<=len(title)<=300:continue
+                        for abstract in descriptions[:3]:
+                            if not isinstance(abstract,str) or not 150<=len(abstract)<=25000 or "@" in abstract:continue
+                            if re.search(r"\b(?:all rights reserved|copyright reserved|not for reuse)\b",abstract,re.I):continue
+                            def plain(v):
+                                node=html.fromstring("<div>"+v+"</div>")
+                                for bad in node.xpath(".//script|.//style|.//blockquote|.//q|.//iframe|.//cite"):bad.drop_tree()
+                                return _text(node)
+                            t,a=plain(title),plain(abstract)
+                            if language=="uz":
+                                if any(c in a.casefold() for c in "ўқғҳ"):a,t=uz_latin(a),uz_latin(t)
+                                if sum(bool(re.search(r"\b"+w+r"\b",a.casefold())) for w in ("va","uchun","bilan","orqali","ham","maqola","tadqiqot","mazkur"))<2:continue
+                            if language=="en" and sum(bool(re.search(r"\b"+w+r"\b",a.casefold())) for w in ("the","and","with","this","from","were","are","study","which","for"))<3:continue
+                            if not language_ok(a,language) or not language_ok(t,language) or not covers(wanted,t+" "+a,language):continue
+                            rows=list(sentences(a))
+                            if len(rows)<3:continue
+                            heading={"uz":"Maqola annotatsiyasi","ru":"Аннотация статьи","en":"Research abstract"}[language]
+                            yield ({"title":t,"url":"https://doi.org/"+doi,"authors":"; ".join(names),"license":"https://creativecommons.org/publicdomain/zero/1.0/","project":"api.datacite.org","abstract_metadata":True,"related":[],"retrieved":time.strftime("%Y-%m-%d",time.gmtime())},[(heading,rows[:40],[])])
+                            break
+                except (ValueError,KeyError,TypeError):continue
+
 class PublicSources:
     def __init__(self,fetcher,index=None):
         self.science=EuropePMC(fetcher)
@@ -509,8 +563,10 @@ class PublicSources:
         self.world=SiteCrawler(fetcher,index,"ourworldindata.org")
         self.journals=DOAJ(fetcher)
         self.zenodo=Zenodo(fetcher)
+        self.datacite=DataCite(fetcher)
     def discover(self,topic,language,deadline):
         if language in ("uz","ru"):
+            yield from self.datacite.discover(topic,language,min(deadline,time.monotonic()+6))
             yield from self.zenodo.discover(topic,language,min(deadline,time.monotonic()+6))
             yield from self.journals.discover(topic,language,min(deadline,time.monotonic()+6))
             if language=="ru":yield from self.crawler.discover(topic,language,deadline)
@@ -518,6 +574,7 @@ class PublicSources:
             # Prefer scientific metadata for long-tail topics, then full licensed sources.
             technical=bool(re.search(r"\b(?:javascript|html|css|browser|web api|http|web development|dom)\b",topic,re.I))
             if technical:yield from self.crawler.discover(topic,language,min(deadline,time.monotonic()+8))
+            yield from self.datacite.discover(topic,language,min(deadline,time.monotonic()+5))
             yield from self.zenodo.discover(topic,language,min(deadline,time.monotonic()+5))
             yield from self.journals.discover(topic,language,min(deadline,time.monotonic()+5))
             if not technical:yield from self.world.discover(topic,language,min(deadline,time.monotonic()+6))

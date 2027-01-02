@@ -78,3 +78,13 @@ found=list(public_sources.Zenodo(zenodo_fetch).discover(topic,"uz",time.monotoni
 assert len(found)==2 and all(search_index.valid_source(x[0]) for x in found)
 assert all(x[0]["authors"]=="Fixture Author" and x[0]["abstract_metadata"] for x in found)
 print("PASS Zenodo metadata license, topic/language match, private field omission")
+
+def dc(ident,title,abstract,lang="uz"):
+    return {"id":ident,"attributes":{"doi":ident,"types":{"resourceTypeGeneral":"JournalArticle"},"titles":[{"title":title}],"descriptions":[{"descriptionType":"Abstract","description":abstract}],"language":lang,"creators":[{"name":"Fixture Author","nameIdentifiers":[{"nameIdentifier":"private@example.org"}]}]}}
+def dc_fetch(url,params,deadline,limit):
+    assert url=="https://api.datacite.org/dois"
+    return json.dumps({"data":[dc("10.1234/fixture.1",topic,a),dc("10.1234/fixture.2",topic,b),dc("10.1234/fixture.3",topic,a,"en")]}).encode()
+articles=list(public_sources.DataCite(dc_fetch).discover(topic,"uz",time.monotonic()+8))
+assert len(articles)==2 and all(search_index.valid_source(x[0]) for x in articles)
+assert all(x[0]["authors"]=="Fixture Author" for x in articles)
+print("PASS DataCite abstract licensing, DOI provenance, language and privacy")

@@ -38,6 +38,8 @@ def valid_source(source):
             return bool(re.fullmatch(r"/article/[a-f0-9]{32}",u.path)) and not u.query and not u.fragment and source.get("abstract_metadata") is True and source.get("license")=="https://creativecommons.org/publicdomain/zero/1.0/"
         if u.hostname=="zenodo.org":
             return bool(re.fullmatch(r"/records/[1-9][0-9]{0,15}",u.path)) and not u.query and not u.fragment and source.get("abstract_metadata") is True and source.get("license")=="https://creativecommons.org/publicdomain/zero/1.0/"
+        if u.hostname=="doi.org":
+            return bool(re.fullmatch(r"/10\.[0-9]{4,9}/[A-Za-z0-9._~()/:+-]{1,180}",u.path)) and not u.query and not u.fragment and source.get("project")=="api.datacite.org" and source.get("abstract_metadata") is True and source.get("license")=="https://creativecommons.org/publicdomain/zero/1.0/"
         if u.hostname=="europepmc.org":
             return bool(re.fullmatch(r"/articles/PMC[0-9]+",u.path)) and not u.query and not u.fragment
         return False
