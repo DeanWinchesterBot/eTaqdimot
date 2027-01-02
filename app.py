@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2027-01-02-own-search-v40"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2027-01-02-engine-bridge-v41"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -1264,7 +1264,7 @@ def generate_slide_data(topic: str, count: int, extra_info: str = "", deadline=N
 
 
 # Separate, bounded public-source index. It never enters user database backups.
-from etaqdimot import search_index, public_sources, web_index, corpus_crawler
+from etaqdimot import search_index, public_sources, web_index, corpus_crawler, engine_bridge
 _corpus_crawl_lock = threading.Lock()
 _corpus_next_crawl = 0.0
 try:
@@ -1275,6 +1275,9 @@ except (OSError,sqlite3.Error) as e:
 research_engine = research.Engine(deck_cache=research.DeckCache(_db,db_lock),index=_search_index,
     public_sources=public_sources.PublicSources(research.fetch,index=_search_index) if os.environ.get("RESEARCH_OPEN_SOURCES","1")=="1" else None)
 
+_private_search = engine_bridge.open_private(DB_PATH)
+if os.environ.get("RESEARCH_PHOTO_CACHE","1")=="1" and DB_PATH!=":memory:":
+    research.configure_photo_store(os.path.join(os.path.dirname(os.path.abspath(DB_PATH)),"etaqdimot_verified_photos.sqlite3"))
 
 def _generate_slide_data(topic: str, count: int, extra_info: str = "", deadline=None, lang: str = "uz"):
     # Private identity is title-only; never send it to an external provider.
@@ -1285,8 +1288,8 @@ def _generate_slide_data(topic: str, count: int, extra_info: str = "", deadline=
             seconds = min(40, deadline-time.time()) if deadline else 40
             if extra_info.strip():
                 research.options(extra_info)
-                return research_engine.generate(topic,count,lang,seconds,extra_info=extra_info)
-            return research_engine.generate(topic,count,lang,seconds)
+                return engine_bridge.generate(_private_search,research_engine,topic,count,lang,seconds,extra_info)
+            return engine_bridge.generate(_private_search,research_engine,topic,count,lang,seconds)
         except research.InsufficientResearch as e:
             print(f"Research: {type(e).__name__}; verified capacity={e.available_count}; AI fallback={os.environ.get('RESEARCH_AI_FALLBACK','0')}")
             # Paid/provider fallback is never implicit in keyless mode.

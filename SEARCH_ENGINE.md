@@ -34,3 +34,8 @@ Original implementation of public search-engine concepts: crawl, index, passage-
 - DataCite's independent, unauthenticated DOI metadata API is also used for CC0 publication abstracts, not files. https://support.datacite.org/docs/harvesting-datacite-doi-metadata
 
 - Long-tail Uzbek queries with at least four significant terms now try scholarly metadata early, before broad encyclopaedia retrieval. Remaining time stays available to ordinary discovery.
+
+## V41: private-engine bridge and bot-side improvements
+- A separately installable private engine can be selected with RESEARCH_PRIVATE_ENGINE=1, after the private package is installed in the bot runtime. The local V41 engine remains the default and does not need a private GitHub token or additional host. The private project contains the standalone search and passage-evidence API; the public bot does not include its new ranking implementation.
+- Previously verified Commons originals (not user files, prompts, provider output or unverified photos) can be reused across restarts for seven days. Separate SQLite database at etaqdimot_verified_photos.sqlite3, max 96 entries/24 MiB image payload/32 MiB SQLite pages, whichever binds first; temporary journals additional. RESEARCH_PHOTO_CACHE=0 disables the store. No promise of new images when providers fail.
+- Scoped works queries can reuse explicitly linked, exact-title work pages in the local corpus, even when source connectivity is unavailable. Stronger wrong-language exclusion and Zenodo-first scholarly discovery for Uzbek/Russian. No changes to billing, credits, live/test mode, or provider budgets.

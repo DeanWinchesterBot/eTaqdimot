@@ -127,3 +127,6 @@ print("PASS: complete short deck recovery, bounded retries, missing-page rejecti
 # Research engine regression is entirely offline and must run in the existing CI job.
 import subprocess
 subprocess.run([sys.executable, str(Path(__file__).with_name("test_research.py"))], check=True)
+
+# V41 regression: independent bridge and persistent photo validation.
+subprocess.run([sys.executable, str(Path(__file__).with_name("test_engine_v41.py"))], check=True)

@@ -439,7 +439,7 @@ class DeckCache:
             db.execute("DELETE FROM research_decks_v35 WHERE expires<=?",(clock.time(),))
     @staticmethod
     def key(key):
-        return hashlib.sha256(json.dumps(("search-v39",key),ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+        return hashlib.sha256(json.dumps(("search-v41",key),ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
     def get(self,key,count,lang):
         with self.lock:
             row=self.db.execute("SELECT body FROM research_decks_v35 WHERE key=? AND expires>?",(self.key(key),self.clock.time())).fetchone()
@@ -693,6 +693,24 @@ class Engine:
             if deck:
                 print(f"Own Search: local index hit ({len(records)} sources)")
                 return deck
+        # Reuse indexed work pages referenced by the primary subject, without
+        # introducing unrelated biographical passages or unverified title guesses.
+        if scope and works_facet(scope[1]) and self.index and articles:
+            verified_links=[]
+            for source,blocks in articles[:4]:
+                for title,label in source.get("work_links",[])[:8]:
+                    if any(covers(topic_terms(label,language),heading+" "+" ".join(rows),language) for heading,rows,_ in blocks):
+                        if title not in verified_links:verified_links.append(title)
+            urls={src["url"] for src,_ in articles}
+            for title in verified_links[:6]:
+                try:linked_records=self.index.search(title,language,limit=3)
+                except Exception:continue
+                for rec in linked_records:
+                    source,blocks=rec["source"],rec["blocks"]
+                    if rec.get("facet") or source["url"] in urls or norm(source["title"])!=norm(title):continue
+                    urls.add(source["url"]);articles.append(({**source,"verified_work":True},blocks))
+            deck=ready()
+            if deck:return deck
         expanded=set()
         def expand_primary(limit):
             if not articles:return None
@@ -842,7 +860,12 @@ def language_ok(text,language):
     if language=="uz":
         english=sum(w in {"the","and","of","with","that","from","is","are","was","were","for","in","to","by","as","has","have","an","this","it","not","be","a","should","will"} for w in words)
         uzbek=sum(w in {"va","ham","uchun","bilan","bu","esa","orqali","yoki","boʻlgan","edi","bir","shuningdek"} or w.endswith(("ning","lar","lari","dan","dagi","gan","ishi")) for w in words)
-        if english>=4 and uzbek<2:return False
+        foreign=sum(w in {"və","ilə","üçün","haqqında","dövrü","mədəniyyət","inkişaf","müasir","qədim","əsas","olaraq","tərəfindən","təşkil","həyat","olunur","edilir"} for w in words)
+        if (english>=4 and uzbek<2) or foreign>=2 or text.casefold().count("ə")>=3:return False
+    elif language=="en":
+        uz=sum(w in {"va","uchun","bilan","orqali","mazkur","hamda","shuningdek"} for w in words)
+        en=sum(w in {"the","and","of","with","that","from","is","are","was","were","for","in","to","by","as","has","have","an","this","it"} for w in words)
+        if uz>=3 and en<2:return False
     return True
 
 def license_label(url):
@@ -1067,8 +1090,19 @@ def openverse_names(query,deadline,fetcher=fetch):
 
 photo_cache=OrderedDict()
 photo_lock=threading.Lock()
+photo_store=None
+def configure_photo_store(path):
+    global photo_store
+    try:
+        from .photo_store import PhotoStore
+        photo_store=PhotoStore(path)
+        return True
+    except (OSError,ValueError,RuntimeError):
+        return False
+    except Exception:
+        return False
 def cached_photo(name,deadline,fetcher=fetch):
-    key=norm(name)
+    key=unicodedata.normalize("NFC",name.replace("_"," ")).strip()
     # Only production downloads are cached; test fixtures never leak into real cache.
     if fetcher is fetch:
         with photo_lock:
@@ -1076,8 +1110,12 @@ def cached_photo(name,deadline,fetcher=fetch):
             if entry and time.monotonic()-entry[0]<1800:
                 photo_cache.move_to_end(key)
                 return entry[1]
+    if fetcher is fetch and photo_store:
+        saved=photo_store.get(key)
+        if saved:return saved
     result=commons_photo(name,deadline,fetcher)
     if result and fetcher is fetch:
+        if photo_store:photo_store.put(key,result)
         with photo_lock:
             photo_cache[key]=(time.monotonic(),result)
             photo_cache.move_to_end(key)

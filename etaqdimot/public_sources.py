@@ -566,8 +566,8 @@ class PublicSources:
         self.datacite=DataCite(fetcher)
     def discover(self,topic,language,deadline):
         if language in ("uz","ru"):
-            yield from self.datacite.discover(topic,language,min(deadline,time.monotonic()+6))
             yield from self.zenodo.discover(topic,language,min(deadline,time.monotonic()+6))
+            yield from self.datacite.discover(topic,language,min(deadline,time.monotonic()+6))
             yield from self.journals.discover(topic,language,min(deadline,time.monotonic()+6))
             if language=="ru":yield from self.crawler.discover(topic,language,deadline)
         elif language=="en":

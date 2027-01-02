@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace as N
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from etaqdimot import research,content,pptx_renderer,design_studio,profiles
+from etaqdimot import research,content,pptx_renderer,design_studio,profiles,engine_bridge
 from pptx import Presentation
 from urllib.parse import urlsplit
 
@@ -43,7 +43,7 @@ tree=ast.parse((Path(__file__).resolve().parents[1]/"app.py").read_text())
 fn=next(x for x in tree.body if isinstance(x,ast.FunctionDef) and x.name=="_generate_slide_data")
 ns={"os":N(environ={"RESEARCH_ENGINE":"1"}),"is_closed":lambda:False,
     "ai_service":N(generate_slide_data=lambda *args:"original"),"research_engine":N(generate=lambda *args:"research"),
-    "time":N(time=lambda:0),"research":research,"profiles":profiles}
+    "time":N(time=lambda:0),"research":research,"profiles":profiles,"engine_bridge":engine_bridge,"_private_search":None}
 exec(compile(ast.Module(body=[fn],type_ignores=[]),"<test>","exec"),ns)
 assert ns["_generate_slide_data"]("Solar panels",3)=="research"
 ns["is_closed"]=lambda:True
