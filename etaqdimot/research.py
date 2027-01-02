@@ -29,7 +29,7 @@ SKIP = re.compile(r"^(?:manbalar|adabiyotlar|havolalar|yana qarang|izohlar|qaran
 STOP = set("va bilan haqida mavzusi asoslari the of and in a an for on about и в о об по".split())
 # Decimal points, abbreviations and initials are protected before sentence splitting.
 ABBR = re.compile(r"\b(?:[A-ZА-ЯЁ]|[IVX]+|Mr|Dr|Prof|St|etc|mas|yaʼni|mil|avv|г|им|т|д|рис)\.",re.I)
-HOSTS = {f"{lang}.{project}.org" for lang in set(LANG.values()) for project in ("wikipedia","wikibooks","wikiversity")} | {"commons.wikimedia.org","upload.wikimedia.org","thumb.wikimedia.org","api.openverse.org","www.wikidata.org","www.ebi.ac.uk","developer.mozilla.org"}
+HOSTS = {f"{lang}.{project}.org" for lang in set(LANG.values()) for project in ("wikipedia","wikibooks","wikiversity")} | {"commons.wikimedia.org","upload.wikimedia.org","thumb.wikimedia.org","api.openverse.org","www.wikidata.org","www.ebi.ac.uk","developer.mozilla.org","ourworldindata.org","doaj.org"}
 MAX_HTML = 1_500_000
 MAX_JSON = 200_000
 UA = "eTaqdimotBot/2.0 (https://t.me/eTaqdimot_bot; source-attributed education)"
@@ -43,6 +43,8 @@ class InsufficientResearch(RuntimeError):
 openverse_gate = wiki.Gate()
 scientific_gate = wiki.Gate()
 crawler_gate = wiki.Gate()
+world_gate = wiki.Gate()
+journals_gate = wiki.Gate()
 
 
 def norm(s):
@@ -85,7 +87,7 @@ def fetch(url, params, deadline, limit):
     u=urlsplit(url)
     if u.scheme!="https" or u.hostname not in HOSTS or u.username or u.password or u.port not in (None,443):
         raise InsufficientResearch("Unsupported source")
-    gate=openverse_gate if u.hostname=="api.openverse.org" else scientific_gate if u.hostname=="www.ebi.ac.uk" else crawler_gate if u.hostname=="developer.mozilla.org" else wiki.gate
+    gate=openverse_gate if u.hostname=="api.openverse.org" else scientific_gate if u.hostname=="www.ebi.ac.uk" else crawler_gate if u.hostname=="developer.mozilla.org" else world_gate if u.hostname=="ourworldindata.org" else journals_gate if u.hostname=="doaj.org" else wiki.gate
     remaining=deadline-time.monotonic()
     if remaining<1 or not gate.lock.acquire(timeout=min(2,remaining)):
         raise InsufficientResearch("Research busy")
@@ -95,6 +97,8 @@ def fetch(url, params, deadline, limit):
         req=Request(url,headers={"User-Agent":UA,"Accept":"application/json, text/html, application/xml"})
         try:
             with build_opener(SafeRedirect()).open(req,timeout=max(1,min(6,deadline-time.monotonic()))) as r:
+                if u.hostname in ("developer.mozilla.org","ourworldindata.org") and any(v in r.headers.get("X-Robots-Tag","").casefold() for v in ("noindex","noarchive","nosnippet")):
+                    raise InsufficientResearch("Indexing prohibited by source")
                 data=bytearray()
                 while True:
                     if time.monotonic()>=deadline: raise InsufficientResearch("Research deadline")
@@ -430,7 +434,7 @@ class DeckCache:
             db.execute("DELETE FROM research_decks_v35 WHERE expires<=?",(clock.time(),))
     @staticmethod
     def key(key):
-        return hashlib.sha256(json.dumps(("search-v38",key),ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+        return hashlib.sha256(json.dumps(("search-v39",key),ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
     def get(self,key,count,lang):
         with self.lock:
             row=self.db.execute("SELECT body FROM research_decks_v35 WHERE key=? AND expires>?",(self.key(key),self.clock.time())).fetchone()
@@ -495,6 +499,26 @@ class Engine:
             self.page_cache.move_to_end(cache_key)
             while len(self.page_cache)>24:self.page_cache.popitem(last=False)
         return pages
+    def _entity_titles(self,query,language,deadline):
+        if not self.index or not 2<=len(query)<=100 or wiki.gate.blocked() or time.monotonic()>deadline-4:return []
+        url="https://www.wikidata.org/w/api.php"
+        try:
+            result=json.loads(self.fetch(url,{"action":"wbsearchentities","format":"json","language":language,"uselang":language,"search":query,"limit":5,"type":"item"},deadline,MAX_JSON))
+            requested=topic_terms(query,language);ids=[]
+            for item in result.get("search",[])[:5]:
+                match=item.get("match",{})
+                if not isinstance(match,dict) or match.get("language")!=language:continue
+                text=match.get("text","")
+                ident=item.get("id","")
+                if not isinstance(text,str) or not isinstance(ident,str) or not re.fullmatch(r"Q[1-9][0-9]{0,14}",ident):continue
+                if norm(query)!=norm(text) and topic_terms(text,language)!=requested:continue
+                ids.append(ident)
+            # Ambiguous aliases require discovery by ordinary text, not a guess.
+            if len(set(ids))!=1:return []
+            result=json.loads(self.fetch(url,{"action":"wbgetentities","format":"json","ids":ids[0],"props":"sitelinks","sitefilter":language+"wiki"},deadline,MAX_JSON))
+            title=result.get("entities",{}).get(ids[0],{}).get("sitelinks",{}).get(language+"wiki",{}).get("title","")
+            return [title] if isinstance(title,str) and 2<=len(title)<=180 and not any(x in title for x in "|:#") else []
+        except Exception:return []
     def _article(self,host,page,license_url,deadline,language,facet=None):
         title=page["title"]
         rev=page["lastrevid"]
@@ -602,8 +626,8 @@ class Engine:
                 return deck
         articles=[]; seen=set()
         scope=topic_facet(queries[-1],language)
-        public_enabled=bool(self.public_sources and language in ("en","ru") and not scope)
-        wiki_deadline=deadline-12 if public_enabled and seconds>=24 else deadline
+        public_enabled=bool(self.public_sources and language in ("en","ru","uz"))
+        wiki_deadline=deadline-14 if public_enabled and seconds>=28 else deadline
         public_tried=False
         projects=("wikipedia","wikibooks","wikiversity") if language!="uz" or self.index else ("wikipedia","wikibooks")
         def collect(host,query,search=False,related=False,facet=None,linked=False,anchor=(),required=(),work=False,fulltext=False):
@@ -695,7 +719,15 @@ class Engine:
                     try:self.index.record(article,language)
                     except Exception:pass
                 source,blocks=article
-                articles.append(({**source,"required_terms":tuple(sorted(topic_terms(queries[-1],language)))},blocks))
+                if scope:
+                    if not covers(topic_terms(scope[0],language),source["title"],language):continue
+                    if not facet_match(source["title"],scope[1]):
+                        blocks=[b for b in blocks if facet_match(b[0],scope[1])]
+                    source={**source,"topic_scope":scope[1]}
+                else:
+                    source={**source,"required_terms":tuple(sorted(topic_terms(queries[-1],language)))}
+                if not blocks:continue
+                articles.append((source,blocks))
                 deck=ready()
                 if deck:
                     print("Own Search: independent public-source crawler")
@@ -727,6 +759,12 @@ class Engine:
                         deck=ready()
                         if deck:return deck
             if project=="wikipedia":
+                # Exact same-language entity aliases, never cross-language text or a guessed name.
+                if self.index and not articles and time.monotonic()<wiki_deadline-6:
+                    for title in self._entity_titles(scope[0] if scope else queries[-1],language,wiki_deadline):
+                        collect(host,title,linked=True)
+                        deck=ready()
+                        if deck:return deck
                 facet=topic_facet(queries[-1],language)
                 if facet:
                     collect(host,facet[0],facet=facet[1])
@@ -935,7 +973,7 @@ def source_notes(item):
     if ref.get("origin")=="computed":
         return ("Original educational explanation and mathematical derivation. Related reading (not a quoted source): "+str(ref.get("url","")))
     # All field values are metadata from the pinned, permitted source.
-    return (f"Source excerpt (selected and rearranged; {license_label(str(ref.get('license','')))})\n"
+    return (("Research abstract metadata (not full article; CC0 metadata)\n" if ref.get("abstract_metadata") else f"Source excerpt (selected and rearranged; {license_label(str(ref.get('license','')))})\n")
             + str(ref.get("title",""))+"\n"+str(ref.get("url",""))+"\n"
             +"Contributors: "+str(ref.get("authors",""))+"\nLicense: "+str(ref.get("license",""))+("\nRetrieved: "+str(ref["retrieved"]) if ref.get("retrieved") else ""))
 
@@ -1056,7 +1094,7 @@ def linked_photo_names(title,language,deadline,fetcher=fetch):
     except Exception:pass
     return []
 
-def find_photo(names,query,deadline,fetcher=fetch,accept=None,entity="",lookups=(),language="uz"):
+def find_photo(names,query,deadline,fetcher=fetch,accept=None,entity="",lookups=(),language="uz",index=None):
     """Article files first, then tightly matched search; bounded attempts."""
     tried=set()
     def attempt(candidates):
@@ -1069,7 +1107,12 @@ def find_photo(names,query,deadline,fetcher=fetch,accept=None,entity="",lookups=
             if item and (accept is None or accept(item[0])):return item
         return None
     result=attempt(names[:3])
-    if result or time.monotonic()>deadline-3 or wiki.gate.blocked():return result
+    if result:return result
+    if index and query and time.monotonic()<deadline-2:
+        try:result=attempt(index.image_names(query,language))
+        except Exception:result=None
+        if result:return result
+    if time.monotonic()>deadline-3 or wiki.gate.blocked():return None
     if entity:
         result=attempt(entity_photo_names(entity,deadline,fetcher))
         if result:return result

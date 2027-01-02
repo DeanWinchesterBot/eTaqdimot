@@ -1,0 +1,26 @@
+name: Own Search public-network probe
+on:
+  push:
+    branches: [research-v25-test]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Real MDN discovery (no keys)
+        continue-on-error: true
+        run: python tools/search_probe.py "JavaScript closures" --lang en --source mdn --count 3
+      - name: Real Uzbek research (no keys)
+        continue-on-error: true
+        run: python tools/search_probe.py "Inson resurslarini boshqarishda texnologiya" --lang uz --source doaj --count 3
+      - name: Real research from all registered sources (no keys)
+        continue-on-error: true
+        run: python tools/search_probe.py "Urban trees and air pollution" --lang en --count 3

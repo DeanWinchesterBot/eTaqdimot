@@ -143,3 +143,5 @@ print('PASS: real app startup, handler registration and SQLite without network')
 import runpy
 runpy.run_path(str(Path(__file__).resolve().with_name("test_universal_research.py")),run_name="__main__")
 runpy.run_path(str(Path(__file__).resolve().with_name("test_focused_research.py")),run_name="__main__")
+runpy.run_path(str(Path(__file__).resolve().with_name("test_own_search.py")),run_name="__main__")
+runpy.run_path(str(Path(__file__).resolve().with_name("test_search_v39.py")),run_name="__main__")
