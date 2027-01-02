@@ -715,11 +715,12 @@ class Engine:
                 deck=ready()
                 if deck:return deck
             return None
-        def discover_public():
+        def discover_public(source_deadline=None):
             nonlocal public_tried
-            if public_tried or not public_enabled or time.monotonic()>deadline-3:return None
+            source_deadline=min(deadline,source_deadline or deadline)
+            if public_tried or not public_enabled or time.monotonic()>source_deadline-3:return None
             public_tried=True
-            for article in self.public_sources.discover(queries[-1],language,deadline):
+            for article in self.public_sources.discover(queries[-1],language,source_deadline):
                 if self.index:
                     try:self.index.record(article,language)
                     except Exception:pass
@@ -738,6 +739,14 @@ class Engine:
                     print("Own Search: independent public-source crawler")
                     return deck
             return None
+        # Long-tail Uzbek questions are often indexed in scholarly repositories
+        # rather than as an exact encyclopaedia article. Try the independent
+        # metadata search first so the bot does not spend 25 seconds walking
+        # unrelated Wikipedia results. Keep the full remaining time for Wiki.
+        if public_enabled and language=="uz" and not scope and len(topic_terms(queries[-1],language))>=4 and seconds>=16 and not wiki.gate.blocked():
+            deck=discover_public(time.monotonic()+min(14,seconds*.45))
+            if deck:return deck
+            wiki_deadline=deadline
         if wiki.gate.blocked():
             deck=discover_public()
             if deck:return deck

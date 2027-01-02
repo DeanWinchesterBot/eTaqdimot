@@ -18,21 +18,12 @@ jobs:
       - name: Real MDN discovery (no keys)
         continue-on-error: true
         run: python tools/search_probe.py "JavaScript closures" --lang en --source mdn --count 3
-      - name: Real Uzbek research (no keys)
-        continue-on-error: true
-        run: python tools/search_probe.py "Inson resurslarini boshqarishda texnologiya" --lang uz --source doaj --count 3
-      - name: Real English DOAJ discovery (no keys)
-        continue-on-error: true
-        run: python tools/search_probe.py "Urban trees and air pollution" --lang en --source doaj --count 3
       - name: Real research from all registered sources (no keys)
         continue-on-error: true
         run: python tools/search_probe.py "Urban trees and air pollution" --lang en --count 3
       - name: Real Uzbek long-tail research from all sources (no keys)
         continue-on-error: true
         run: python tools/search_probe.py "Inson resurslarini boshqarishda texnologiya" --lang uz --count 3
-      - name: Real Zenodo source (no keys)
-        continue-on-error: true
-        run: python tools/search_probe.py "Urban trees and air pollution" --lang en --source zenodo --count 3
       - name: Real DataCite Uzbek academic metadata
         continue-on-error: true
         run: python tools/search_probe.py "Inson resurslarini boshqarishda texnologiya" --lang uz --source datacite --count 3

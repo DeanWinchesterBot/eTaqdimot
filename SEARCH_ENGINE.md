@@ -32,3 +32,5 @@ Original implementation of public search-engine concepts: crawl, index, passage-
 - For enhanced breadth, increase crawler scale on a dedicated indexing server and add explicitly reusable sources. This is not Google-scale coverage or an exact implementation. It does not index every website, guarantee a result for every topic, or translate a missing same-language source.
 
 - DataCite's independent, unauthenticated DOI metadata API is also used for CC0 publication abstracts, not files. https://support.datacite.org/docs/harvesting-datacite-doi-metadata
+
+- Long-tail Uzbek queries with at least four significant terms now try scholarly metadata early, before broad encyclopaedia retrieval. Remaining time stays available to ordinary discovery.
