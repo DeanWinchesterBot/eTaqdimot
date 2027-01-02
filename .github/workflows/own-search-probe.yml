@@ -21,6 +21,9 @@ jobs:
       - name: Real Uzbek research (no keys)
         continue-on-error: true
         run: python tools/search_probe.py "Inson resurslarini boshqarishda texnologiya" --lang uz --source doaj --count 3
+      - name: Real English DOAJ discovery (no keys)
+        continue-on-error: true
+        run: python tools/search_probe.py "Urban trees and air pollution" --lang en --source doaj --count 3
       - name: Real research from all registered sources (no keys)
         continue-on-error: true
         run: python tools/search_probe.py "Urban trees and air pollution" --lang en --count 3

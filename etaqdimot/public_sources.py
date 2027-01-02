@@ -122,11 +122,22 @@ def mdn_article(raw,url,language):
             href=re.sub(r"/deed(?:\.[a-zA-Z_-]+)?$","/",href)
             if allowed_license(href):licenses.append(href)
             elif "creativecommons.org/licenses/" in href:return None,[]
-        if not licenses:return None,[]
+        # MDN's published documentation license is CC BY-SA 2.5 or later.
+        # The actual footer may link to MDN's terms rather than a CC deed.
+        # Require that page's own Creative Commons notice and reject conflicts.
+        if not licenses:
+            footer=" ".join(_text(n) for n in root.xpath("//footer")).casefold()
+            if "creative commons" not in footer or "noncommercial" in footer or "all rights reserved" in footer:return None,[]
+            licenses=["https://creativecommons.org/licenses/by-sa/2.5/"]
         main=next(iter(root.xpath("//main//article|//main[@id='content']|//main")),None)
         if main is None:return None,[]
         title=next(iter(main.xpath(".//h1")),None)
         title=_text(title)
+        # The document title often includes the subject category (e.g. JavaScript).
+        # Use that literal metadata, never add the user's words to source evidence.
+        page_title=_text(next(iter(root.xpath("//head/title")),None))
+        page_title=re.sub(r"\s*[|–-]\s*MDN(?: Web Docs)?\s*$","",page_title)
+        if title and title.casefold() in page_title.casefold() and len(page_title)<=180:title=page_title
         if not title or len(title)>180:return None,[]
         links=[]
         for a in main.xpath(".//a[@href]")[:600]:
@@ -173,6 +184,10 @@ def resource_url(value,host):
         if not re.fullmatch(r"/sitemap[A-Za-z0-9_./-]*\.xml(?:\.gz)?",path,re.I):return None
         return f"https://{host}"+u.path
     except (TypeError,ValueError):return None
+
+def score_category(topic,category,language):
+    from .search_rank import coverage,ordered_terms
+    return coverage(set(ordered_terms(topic,language)),category.replace("/"," "),language)>0
 
 def sitemap_entries(raw,host):
     """Parse bounded sitemap XML, never open entities or follow arbitrary hosts."""
@@ -350,6 +365,11 @@ class SiteCrawler:
             if not policy:return
             locale="en-US" if language=="en" else "ru"
             seeds=[MDN+f"/{locale}/docs/Web",MDN+f"/{locale}/docs/Learn_web_development"] if self.host=="developer.mozilla.org" else [OWID+"/topics"]
+            if self.host=="developer.mozilla.org":
+                # Broad site navigation categories, not a prewritten topic catalogue.
+                prefix=MDN+f"/{locale}/docs/Web/"
+                categories=["JavaScript","JavaScript/Guide","CSS","HTML","API","HTTP","SVG","Accessibility"]
+                seeds+= [prefix+x for x in categories if score_category(topic,x,language)]
             for url in seeds:self.frontier.setdefault(url,"")
             if self.index:
                 for url,label in self.index.frontier(topic,language,self.host):self.frontier[url]=label
@@ -391,15 +411,24 @@ class DOAJ:
         wanted=topic_terms(topic,language)
         if not wanted or time.monotonic()>deadline-2:return
         # A bounded field search in the documented public metadata API.
-        q=" AND ".join((w+"*" if language in ("uz","ru") and len(w)>=4 else '"'+w+'"') for w in sorted(wanted)[:7])
-        try:
-            raw=self.fetch("https://doaj.org/api/search/articles/"+quote(q,safe=""),{"pageSize":8},deadline,400_000)
-            found=json.loads(raw)
-        except Exception:return
-        for item in found.get("results",[])[:8]:
+        terms=sorted(wanted,key=lambda x:(-len(x),x))[:7]
+        queries=[" AND ".join((w+"*" if language in ("uz","ru") and len(w)>=4 else '"'+w+'"') for w in terms)]
+        if len(terms)>2:queries.append(" AND ".join((w+"*" if language in ("uz","ru") and len(w)>=4 else '"'+w+'"') for w in terms[:2]))
+        items=[]
+        for q in queries:
+            if time.monotonic()>deadline-2:break
+            try:
+                raw=self.fetch("https://doaj.org/api/search/articles/"+quote(q,safe=""),{"pageSize":8},deadline,400_000)
+                found=json.loads(raw)
+                items.extend(found.get("results",[])[:8])
+                if len(items)>=8:break
+            except Exception:break
+        seen=set()
+        for item in items:
             try:
                 ident=item.get("id","");bib=item["bibjson"]
-                if not re.fullmatch(r"[0-9a-f]{32}",ident):continue
+                if not re.fullmatch(r"[0-9a-f]{32}",ident) or ident in seen:continue
+                seen.add(ident)
                 title=bib.get("title","");abstract=bib.get("abstract","")
                 if not isinstance(title,str) or not isinstance(abstract,str) or not 3<=len(title)<=300 or not 150<=len(abstract)<=18000:continue
                 if "<" in title:title=html.fromstring("<div>"+title+"</div>").text_content()

@@ -44,4 +44,5 @@ def url_score(query,url,label,lang):
     # Ignore routing words and rank navigation by query/URL/title.
     value=re.sub(r"[/_.-]+"," ",path)+" "+label
     wanted=set(ordered_terms(query,lang))
-    return 4*coverage(wanted,value,lang)+2*phrase_match(query,label,lang)
+    leaf=re.sub(r"[_-]+"," ",path.rstrip("/").split("/")[-1])
+    return 4*coverage(wanted,value,lang)+2*phrase_match(query,label,lang)+coverage(wanted,leaf,lang)+.5*coverage(wanted,re.sub(r"[/_.-]+"," ",path),lang)

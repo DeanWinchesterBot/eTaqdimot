@@ -1,5 +1,6 @@
 """Opt-in real network diagnostic, independent of Telegram, AI keys and user data."""
-import argparse, tempfile, time, sys
+import argparse, tempfile, time, sys, json
+from urllib.parse import urlsplit
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from etaqdimot import research, search_index, public_sources
@@ -13,9 +14,22 @@ with tempfile.TemporaryDirectory() as tmp:
     idx=search_index.SearchIndex(Path(tmp)/"probe.sqlite3")
     try:
         started=time.monotonic()
-        sources=public_sources.PublicSources(research.fetch,idx)
+        def logged_fetch(url,params,deadline,limit):
+            path=urlsplit(url).path
+            host=urlsplit(url).hostname
+            try:
+                raw=research.fetch(url,params,deadline,limit)
+                details=""
+                if host=="doaj.org":
+                    value=json.loads(raw);details=" total="+str(value.get("total","unknown"))
+                print("FETCH",host,path[:140],len(raw),"bytes"+details,flush=True)
+                return raw
+            except Exception as exc:
+                print("FETCH FAILED",host,path[:140],type(exc).__name__,str(exc)[:180],flush=True)
+                raise
+        sources=public_sources.PublicSources(logged_fetch,idx)
         if a.source=="all":
-            deck=research.Engine(index=idx,public_sources=sources).generate(a.topic,a.count,a.lang,seconds=40)
+            deck=research.Engine(logged_fetch,index=idx,public_sources=sources).generate(a.topic,a.count,a.lang,seconds=40)
         else:
             adapter={"mdn":sources.crawler,"owid":sources.world,"doaj":sources.journals}[a.source]
             articles=[]
