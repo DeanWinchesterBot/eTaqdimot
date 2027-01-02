@@ -8,7 +8,7 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -27,3 +27,21 @@ jobs:
       - name: Real research from all registered sources (no keys)
         continue-on-error: true
         run: python tools/search_probe.py "Urban trees and air pollution" --lang en --count 3
+      - name: Real Uzbek long-tail research from all sources (no keys)
+        continue-on-error: true
+        run: python tools/search_probe.py "Inson resurslarini boshqarishda texnologiya" --lang uz --count 3
+      - name: Real Zenodo source (no keys)
+        continue-on-error: true
+        run: python tools/search_probe.py "Urban trees and air pollution" --lang en --source zenodo --count 3
+      - name: Real independent crawler followed by offline research
+        continue-on-error: true
+        run: |
+          python tools/build_search_corpus.py --db /tmp/web-v40.sqlite3 crawl --languages uz --pages 8 --seconds 65 --seed "Alisher Navoiy" --seed "Abu Ali ibn Sino" --start "A"
+          python tools/build_search_corpus.py --db /tmp/web-v40.sqlite3 search "Abu Ali ibn Sino" --lang uz --count 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: example-search-corpus-no-private-data
+          path: /tmp/web-v40.sqlite3
+          if-no-files-found: ignore
+          retention-days: 3

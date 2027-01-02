@@ -145,3 +145,5 @@ runpy.run_path(str(Path(__file__).resolve().with_name("test_universal_research.p
 runpy.run_path(str(Path(__file__).resolve().with_name("test_focused_research.py")),run_name="__main__")
 runpy.run_path(str(Path(__file__).resolve().with_name("test_own_search.py")),run_name="__main__")
 runpy.run_path(str(Path(__file__).resolve().with_name("test_search_v39.py")),run_name="__main__")
+
+runpy.run_path(str(Path(__file__).resolve().with_name("test_web_index.py")),run_name="__main__")

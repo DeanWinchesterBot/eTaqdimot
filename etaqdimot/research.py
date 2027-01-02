@@ -29,7 +29,7 @@ SKIP = re.compile(r"^(?:manbalar|adabiyotlar|havolalar|yana qarang|izohlar|qaran
 STOP = set("va bilan haqida mavzusi asoslari the of and in a an for on about и в о об по".split())
 # Decimal points, abbreviations and initials are protected before sentence splitting.
 ABBR = re.compile(r"\b(?:[A-ZА-ЯЁ]|[IVX]+|Mr|Dr|Prof|St|etc|mas|yaʼni|mil|avv|г|им|т|д|рис)\.",re.I)
-HOSTS = {f"{lang}.{project}.org" for lang in set(LANG.values()) for project in ("wikipedia","wikibooks","wikiversity")} | {"commons.wikimedia.org","upload.wikimedia.org","thumb.wikimedia.org","api.openverse.org","www.wikidata.org","www.ebi.ac.uk","developer.mozilla.org","ourworldindata.org","doaj.org"}
+HOSTS = {f"{lang}.{project}.org" for lang in set(LANG.values()) for project in ("wikipedia","wikibooks","wikiversity")} | {"commons.wikimedia.org","upload.wikimedia.org","thumb.wikimedia.org","api.openverse.org","www.wikidata.org","www.ebi.ac.uk","developer.mozilla.org","ourworldindata.org","doaj.org","zenodo.org"}
 MAX_HTML = 1_500_000
 MAX_JSON = 200_000
 UA = "eTaqdimotBot/2.0 (https://t.me/eTaqdimot_bot; source-attributed education)"
@@ -45,6 +45,7 @@ scientific_gate = wiki.Gate()
 crawler_gate = wiki.Gate()
 world_gate = wiki.Gate()
 journals_gate = wiki.Gate()
+zenodo_gate = wiki.Gate()
 
 
 def norm(s):
@@ -87,7 +88,7 @@ def fetch(url, params, deadline, limit):
     u=urlsplit(url)
     if u.scheme!="https" or u.hostname not in HOSTS or u.username or u.password or u.port not in (None,443):
         raise InsufficientResearch("Unsupported source")
-    gate=openverse_gate if u.hostname=="api.openverse.org" else scientific_gate if u.hostname=="www.ebi.ac.uk" else crawler_gate if u.hostname=="developer.mozilla.org" else world_gate if u.hostname=="ourworldindata.org" else journals_gate if u.hostname=="doaj.org" else wiki.gate
+    gate=openverse_gate if u.hostname=="api.openverse.org" else scientific_gate if u.hostname=="www.ebi.ac.uk" else crawler_gate if u.hostname=="developer.mozilla.org" else world_gate if u.hostname=="ourworldindata.org" else journals_gate if u.hostname=="doaj.org" else zenodo_gate if u.hostname=="zenodo.org" else wiki.gate
     remaining=deadline-time.monotonic()
     if remaining<1 or not gate.lock.acquire(timeout=min(2,remaining)):
         raise InsufficientResearch("Research busy")
@@ -108,6 +109,9 @@ def fetch(url, params, deadline, limit):
                     if len(data)>limit: raise InsufficientResearch("Source too large")
                 return bytes(data)
         except HTTPError as e:
+            if e.code==403 and u.hostname in ("doaj.org","zenodo.org"):
+                gate.until=gate.clock.monotonic()+3600
+                print(f"Research {u.hostname}: HTTP 403; 3600 soniya tanaffus")
             if e.code==429:
                 try: wait=int(e.headers.get("Retry-After","600"))
                 except (ValueError,TypeError): wait=600

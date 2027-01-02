@@ -450,20 +450,75 @@ class DOAJ:
                 yield ({"title":title,"url":"https://doaj.org/article/"+ident,"authors":"; ".join(authors),"license":"https://creativecommons.org/publicdomain/zero/1.0/","project":"doaj.org","related":[],"abstract_metadata":True,"retrieved":time.strftime("%Y-%m-%d",time.gmtime())},[(heading,rows[:40],[])])
             except (TypeError,KeyError,ValueError):continue
 
+class Zenodo:
+    """Public scholarly metadata search, CC0 descriptions only; no file downloads.
+    Zenodo terms: https://about.zenodo.org/policies/ (email addresses excluded).
+    """
+    def __init__(self,fetcher):self.fetch=fetcher
+    def discover(self,topic,language,deadline):
+        from .research import topic_terms,sentences,covers,uz_latin,language_ok
+        wanted=topic_terms(topic,language)
+        # Only sanitized bounded lexical terms; never forward arbitrary search syntax.
+        terms=sorted((w for w in wanted if re.fullmatch(r"[^\W_]{3,40}",w)),key=lambda w:(-len(w),w))[:7]
+        if not terms or time.monotonic()>deadline-2:return
+        queries=[" AND ".join('('+w+'*'+')' for w in terms)]
+        if len(terms)>2:queries.append(" AND ".join('('+w+'*'+')' for w in terms[:2]))
+        seen=set()
+        for q in queries:
+            if time.monotonic()>deadline-2:break
+            try:
+                data=json.loads(self.fetch("https://zenodo.org/api/records",{"q":q,"size":8},deadline,700_000))
+                hits=data.get("hits",{}).get("hits",[])
+            except Exception:break
+            for item in hits[:8]:
+                try:
+                    ident=str(item.get("id",""));meta=item.get("metadata",{})
+                    if not re.fullmatch(r"[1-9][0-9]{0,15}",ident) or ident in seen:continue
+                    seen.add(ident)
+                    resource=meta.get("resource_type",{})
+                    if not isinstance(resource,dict) or resource.get("type")!="publication":continue
+                    title=meta.get("title","");abstract=meta.get("description","")
+                    if not isinstance(title,str) or not isinstance(abstract,str) or not 3<=len(title)<=300 or not 150<=len(abstract)<=25000:continue
+                    # Strip markup, scripts and quoted fragments. Treat text as data only.
+                    def plain(v):
+                        node=html.fromstring("<div>"+v+"</div>")
+                        for bad in node.xpath(".//script|.//style|.//blockquote|.//q|.//iframe|.//cite"):bad.drop_tree()
+                        return _text(node)
+                    title,abstract=plain(title),plain(abstract)
+                    if "@" in abstract or re.search(r"\b(?:all rights reserved|copyright reserved|not for reuse)\b",abstract,re.I):continue
+                    lang=meta.get("language")
+                    if isinstance(lang,dict):lang=lang.get("id")
+                    if lang and isinstance(lang,str) and lang.casefold() not in {"uz":("uz","uzb","uzbek"),"ru":("ru","rus","russian"),"en":("en","eng","english")}[language]:continue
+                    if language=="uz":
+                        if any(c in abstract.casefold() for c in "ўқғҳ"):abstract,title=uz_latin(abstract),uz_latin(title)
+                        if sum(bool(re.search(r"\b"+w+r"\b",abstract.casefold())) for w in ("va","uchun","bilan","orqali","ham","maqola","tadqiqot","mazkur"))<2:continue
+                    if language=="en" and sum(bool(re.search(r"\b"+w+r"\b",abstract.casefold())) for w in ("the","and","with","this","from","were","are","study","which","for"))<3:continue
+                    if not language_ok(abstract,language) or not language_ok(title,language) or not covers(wanted,title+" "+abstract,language):continue
+                    names=[a.get("name","") for a in meta.get("creators",[])[:20] if isinstance(a,dict)]
+                    names=[a[:100] for a in names if isinstance(a,str) and a.strip() and "@" not in a]
+                    rows=list(sentences(abstract))
+                    if not names or len(rows)<3:continue
+                    heading={"uz":"Maqola annotatsiyasi","ru":"Аннотация статьи","en":"Research abstract"}[language]
+                    yield ({"title":title,"url":"https://zenodo.org/records/"+ident,"authors":"; ".join(names),"license":"https://creativecommons.org/publicdomain/zero/1.0/","project":"zenodo.org","abstract_metadata":True,"related":[],"retrieved":time.strftime("%Y-%m-%d",time.gmtime())},[(heading,rows[:40],[])])
+                except (ValueError,KeyError,TypeError):continue
+
 class PublicSources:
     def __init__(self,fetcher,index=None):
         self.science=EuropePMC(fetcher)
         self.crawler=SiteCrawler(fetcher,index)
         self.world=SiteCrawler(fetcher,index,"ourworldindata.org")
         self.journals=DOAJ(fetcher)
+        self.zenodo=Zenodo(fetcher)
     def discover(self,topic,language,deadline):
         if language in ("uz","ru"):
-            yield from self.journals.discover(topic,language,min(deadline,time.monotonic()+7))
+            yield from self.zenodo.discover(topic,language,min(deadline,time.monotonic()+6))
+            yield from self.journals.discover(topic,language,min(deadline,time.monotonic()+6))
             if language=="ru":yield from self.crawler.discover(topic,language,deadline)
         elif language=="en":
             # Prefer scientific metadata for long-tail topics, then full licensed sources.
             technical=bool(re.search(r"\b(?:javascript|html|css|browser|web api|http|web development|dom)\b",topic,re.I))
             if technical:yield from self.crawler.discover(topic,language,min(deadline,time.monotonic()+8))
+            yield from self.zenodo.discover(topic,language,min(deadline,time.monotonic()+5))
             yield from self.journals.discover(topic,language,min(deadline,time.monotonic()+5))
             if not technical:yield from self.world.discover(topic,language,min(deadline,time.monotonic()+6))
             yield from self.science.discover(topic,deadline)

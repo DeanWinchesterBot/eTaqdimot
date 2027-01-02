@@ -1,0 +1,41 @@
+name: Build standalone Own Search corpus
+on:
+  workflow_dispatch:
+    inputs:
+      languages:
+        type: choice
+        options: [uz, ru, en, 'uz,ru,en']
+        default: uz
+      pages:
+        description: 'Maximum pages per language (1–120)'
+        type: string
+        default: '40'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Build public corpus with bounded crawl
+        env:
+          CRAWL_LANGUAGES: ${{ inputs.languages }}
+          CRAWL_PAGES: ${{ inputs.pages }}
+        run: |
+          python - <<'PY'
+          import os
+          value=int(os.environ["CRAWL_PAGES"])
+          assert 1<=value<=120
+          PY
+          python tools/build_search_corpus.py --db /tmp/etaqdimot_web_corpus_v40.sqlite3 crawl --languages "$CRAWL_LANGUAGES" --pages "$CRAWL_PAGES" --seconds 160
+          python tools/build_search_corpus.py --db /tmp/etaqdimot_web_corpus_v40.sqlite3 stats
+      - uses: actions/upload-artifact@v4
+        with:
+          name: etaqdimot-own-search-corpus
+          path: /tmp/etaqdimot_web_corpus_v40.sqlite3
+          retention-days: 7

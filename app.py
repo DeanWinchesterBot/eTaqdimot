@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2027-01-02-own-search-v39"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2027-01-02-own-search-v40"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -1264,9 +1264,11 @@ def generate_slide_data(topic: str, count: int, extra_info: str = "", deadline=N
 
 
 # Separate, bounded public-source index. It never enters user database backups.
-from etaqdimot import search_index, public_sources
+from etaqdimot import search_index, public_sources, web_index, corpus_crawler
+_corpus_crawl_lock = threading.Lock()
+_corpus_next_crawl = 0.0
 try:
-    _search_index = search_index.open_index(DB_PATH) if os.environ.get("RESEARCH_LOCAL_INDEX","1")=="1" else None
+    _search_index = web_index.open_combined(DB_PATH) if os.environ.get("RESEARCH_LOCAL_INDEX","1")=="1" else None
 except (OSError,sqlite3.Error) as e:
     print("Own Search: index unavailable; keyless sources remain usable",type(e).__name__)
     _search_index=None
@@ -5059,6 +5061,52 @@ if bot:
                  ("📊 Panel", "dash_data" in globals()), ("🎨 Qo'shimcha shablonlar", len(TEMPLATES) > 15)]
         bot.send_message(message.chat.id, f"🧩 Versiya: {BUILD_ID}\nShablonlar: {len(TEMPLATES)} ta\nTillar: {len(language_menu.DEFAULTS)} ta + shaxsiy tillar\n"
                          + "\n".join(f"{'✅' if ok else '❌'} {n}" for n, ok in feats))
+
+    @bot.message_handler(commands=["searchindex"])
+    def cmd_searchindex(message):
+        if not is_admin_msg(message):
+            return
+        if not isinstance(_search_index,web_index.CombinedIndex):
+            bot.send_message(message.chat.id,"Katta indeks o‘chirilgan yoki mavjud emas.")
+            return
+        data=_search_index.corpus.stats()
+        langs=", ".join(f"{k}: {v}" for k,v in data["languages"].items()) or "—"
+        bot.send_message(message.chat.id,f"🔎 Own Search V40\nHujjatlar: {data['documents']}/{data['max_documents']}\nTillar: {langs}\nIndeks: {data['disk_bytes']/1048576:.2f} MB / 160 MiB\nBog‘lanishlar: {data['incoming_links']}\nCrawler: /crawl uz 10 (faqat navbat bo‘sh bo‘lganda).")
+
+    @bot.message_handler(commands=["crawl"])
+    def cmd_crawl(message):
+        global _corpus_next_crawl
+        if not is_admin_msg(message):
+            return
+        if not isinstance(_search_index,web_index.CombinedIndex):
+            bot.send_message(message.chat.id,"Katta indeks mavjud emas.")
+            return
+        parts=(message.text or "").split()
+        lang=parts[1] if len(parts)>1 else "uz"
+        try:pages=int(parts[2]) if len(parts)>2 else 10
+        except ValueError:pages=0
+        if lang not in ("uz","ru","en") or not 1<=pages<=20 or len(parts)>3:
+            bot.send_message(message.chat.id,"Masalan: /crawl uz 10 — 1–20 sahifa.")
+            return
+        if jobs_running or jobs_waiting or time.monotonic()<_corpus_next_crawl or not _corpus_crawl_lock.acquire(blocking=False):
+            bot.send_message(message.chat.id,"Crawler band, navbat bor yoki 5 daqiqalik tanaffus. Keyinroq urining.")
+            return
+        _corpus_next_crawl=time.monotonic()+300
+        chat_id=message.chat.id
+        def work():
+            try:
+                crawler=corpus_crawler.CorpusCrawler(_search_index.corpus)
+                result=crawler.crawl(lang,max_pages=pages,seconds=60,should_stop=lambda:bool(jobs_running or jobs_waiting))
+                bot.send_message(chat_id,f"🔎 Crawl yakunlandi: {result['stored']}/{result['attempted']} sahifa. Jami: {_search_index.corpus.stats()['documents']}. /searchindex")
+            except Exception as e:
+                print("Corpus crawl:",type(e).__name__)
+                try:bot.send_message(chat_id,"Crawler bu safar yakunlanmadi. /searchindex")
+                except Exception:pass
+            finally:_corpus_crawl_lock.release()
+        try:
+            bot.send_message(chat_id,"🔎 Manbalar indekslanmoqda. User so‘rovi kelganda crawler to‘xtaydi.")
+            threading.Thread(target=work,daemon=True,name="bounded-corpus-crawl").start()
+        except Exception:_corpus_crawl_lock.release()
 
     @bot.message_handler(commands=["blocked", "bloklaganlar"])
     def cmd_blocked(message):
