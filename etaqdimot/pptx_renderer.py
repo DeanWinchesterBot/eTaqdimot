@@ -687,11 +687,11 @@ class Renderer:
                         query,entity=("research-diagram" if diagram else "research-flow"),"local"
                     else:
                         entity_id=item.get("research_entity_id","")
-                        if not name and not alternatives and not fallback and not entity_id:
+                        if not name and not alternatives and not fallback and not entity_id and not item.get("research_lookup"):
                             if idx==0 and computed:continue
                             if not self.generate_image:continue
                             fallback=(topic+" "+item["title"])[:100]
-                        query,entity="research-photo:"+json.dumps({"names":[x for x in [name,*alternatives] if x],"query":fallback,"entity":entity_id},ensure_ascii=False),name
+                        query,entity="research-photo:"+json.dumps({"names":[x for x in [name,*alternatives] if x],"query":fallback,"entity":entity_id,"lookups":item.get("research_lookup",[]),"language":item.get("research_lookup_lang","uz")},ensure_ascii=False),name
                 else:
                     query, entity = image_quality.request_for(item, topic, max(1,idx))
                     if idx==0 and not query:query=topic[:120]
@@ -730,7 +730,7 @@ class Renderer:
                         from .research_math import render_triangle
                         idx,_,_,filename=task
                         return (idx,filename if render_triangle((title_item if idx==0 else slides_data[idx]).get("research_diagram"),filename) else None)
-                    deadline=min(photo_deadline,time.monotonic()+8)
+                    deadline=min(photo_deadline,time.monotonic()+(12 if research_only else 8))
                     if time.monotonic()>=deadline:return task[0],None
                     try:return self.download_image(task, deadline, claimed, claim_lock)
                     except Exception as e:

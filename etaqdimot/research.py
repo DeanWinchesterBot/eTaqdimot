@@ -118,20 +118,25 @@ FACETS={
     "madaniyati":("madaniyat","madaniyati"),
     "hayoti":("hayoti","tarjimayi holi","biografiyasi","yoshlik yillari"),
     "ijodi":("ijodi","ijodiy faoliyati","asarlari"),
-    "asarlari":("asarlari","ijodi","ijodiy faoliyati","adabiy merosi","badiiy asarlari"),
+    "asarlari":("asarlari","asarlar","adabiy merosi","kitoblari","risolalari","badiiy asarlar","ilmiy asarlar"),
 }
 def uz_latin(value):
     table={"а":"a","б":"b","в":"v","г":"g","д":"d","е":"e","ё":"yo","ж":"j","з":"z","и":"i","й":"y","к":"k","л":"l","м":"m","н":"n","о":"o","п":"p","р":"r","с":"s","т":"t","у":"u","ф":"f","х":"x","ц":"ts","ч":"ch","ш":"sh","щ":"sh","ъ":"ʼ","ь":"","э":"e","ю":"yu","я":"ya","ў":"oʻ","қ":"q","ғ":"gʻ","ҳ":"h"}
     return "".join(table.get(c.casefold(),c).capitalize() if c.isupper() and c.casefold() in table else table.get(c.casefold(),c) for c in value)
 
 def topic_facet(topic,language):
-    if language!="uz":return None
-    root,sep,facet=topic.rpartition(" ")
-    return (root,FACETS[facet.casefold()]) if sep and root and facet.casefold() in FACETS else None
+    if language=="uz":
+        root,sep,facet=topic.rpartition(" ")
+        return (root,FACETS[facet.casefold()]) if sep and root and facet.casefold() in FACETS else None
+    # Other supported languages retain the same narrow subject scope.
+    pattern=r"^(?:works|books|writings)\s+of\s+(.+)$" if language=="en" else r"^(?:произведения|труды|сочинения|книги)\s+(.+)$"
+    match=re.match(pattern,topic,re.I)
+    words=("works","books","writings","literary works","publications") if language=="en" else ("произведения","труды","сочинения","книги","научные труды")
+    return (match.group(1),words) if match else None
 
 def facet_match(heading,facet):
     h=norm(heading)
-    return any(h==norm(x) or h.startswith(norm(x)+" ") for x in facet)
+    return any(" "+norm(x)+" " in " "+h+" " for x in facet)
 
 def query_variants(topic, language):
     topic=uz_latin(topic) if language=="uz" else topic
@@ -278,7 +283,7 @@ def select_pack(deck,count,focus):
     return result
 
 def linked_titles(raw, topic):
-    root=html.fromstring(raw)
+    root=html.fromstring(raw,parser=html.HTMLParser(encoding="utf-8"))
     scores=Counter()
     anchors=terms(topic)
     for a in root.xpath('//section//p//a[@rel="mw:WikiLink"]')[:300]:
@@ -319,7 +324,7 @@ def relevant(query,title):
     return bool(q) and q<=t and (q==t if len(q)==1 else len(t-q)<=2)
 
 def sections(raw, intro, facet=None):
-    root=html.fromstring(raw)
+    root=html.fromstring(raw,parser=html.HTMLParser(encoding="utf-8"))
     # REST HTML uses sections; the alternative pinned Action API returns legacy
     # heading/paragraph markup. Normalize only article prose, not navigation.
     if not root.xpath("//section"):
@@ -332,7 +337,9 @@ def sections(raw, intro, facet=None):
                 level=int(heading.tag[1])
                 while len(stack)>1 and stack[-1][0]>=level:stack.pop()
                 sec=html.Element("section");sec.append(copy.deepcopy(heading));stack[-1][1].append(sec);stack.append((level,sec))
-            elif child.tag=="p":stack[-1][1].append(copy.deepcopy(child))
+            elif child.tag in ("p","figure"):stack[-1][1].append(copy.deepcopy(child))
+            elif child.tag=="div":
+                for fig in child.xpath("./figure|./div/figure")[:5]:stack[-1][1].append(copy.deepcopy(fig))
         root=tree
     # Remove navigation, citations, references and rendered templates outside prose.
     for el in root.xpath('//sup[contains(@class,"reference") or contains(@typeof,"mw:Extension/ref")] | //style | //script | //table | //nav | //ol[contains(@class,"references")]'):
@@ -354,7 +361,7 @@ def sections(raw, intro, facet=None):
             images=[]
             for f in sec.xpath("./figure|./div/figure"):
                 for img in f.xpath(".//img"):
-                    resource=img.get("resource","")
+                    resource=img.get("resource","") or next(iter(img.xpath("ancestor::a[1]/@href")),"")
                     # Resource namespaces are localized (Fayl:, Файл:, File:).
                     src=img.get("src","")
                     if "/wikipedia/commons/" not in src or ":" not in resource: continue
@@ -364,6 +371,49 @@ def sections(raw, intro, facet=None):
                         images.append((name,caption[:250]))
             result.append((heading[:90],rows[:160],images[:3]))
     return result
+
+WORK_MARKERS=re.compile(r"\b(?:asar\w*|kitob\w*|risola\w*|qo[ʻʼ’‘']?lyozma\w*|doston\w*|work\w*|book\w*|treatise\w*|manuscript\w*|произведени\w*|труд\w*|книг\w*|трактат\w*|сочинени\w*)\b",re.I)
+
+def works_facet(facet):
+    return bool(facet) and any(x in facet for x in ("asarlari","works","произведения"))
+
+def work_links(raw,facet):
+    if not works_facet(facet):return []
+    root=html.fromstring(raw,parser=html.HTMLParser(encoding="utf-8"))
+    result=[]
+    for p in root.xpath("//p")[:220]:
+        body=clean(p.text_content())
+        if not WORK_MARKERS.search(body):continue
+        for a in p.xpath(".//a")[:30]:
+            href=a.get("href","")
+            if href.startswith("./"):part=href[2:]
+            elif href.startswith("/wiki/"):part=href[6:]
+            else:continue
+            name=unquote(part).replace("_"," ").strip()
+            label=clean(a.text_content())
+            if not 3<=len(name)<=100 or "#" in name or ":" in name or not terms(label):continue
+            italic=bool(a.xpath("ancestor::i|ancestor::em|./i|./em"))
+            quoted=any(q+label+e in body for q,e in (("«","»"),("“","”"),('"','"')))
+            if not (italic or quoted or WORK_MARKERS.search(label)):continue
+            if not any(x[0]==name for x in result):result.append((name,label))
+            if len(result)>=12:return result
+    return result
+
+def linked_works(source,heading,points,language):
+    body=heading+" "+" ".join(points)
+    return [name for name,label in source.get("work_links",[]) if covers(topic_terms(label,language),body,language)]
+
+def photo_work_titles(source,heading,points,language):
+    names=linked_works(source,heading,points,language)
+    if works_facet(source.get("topic_scope")):
+        # Explicitly named works without hyperlinks can still have their own page.
+        # Require the name to appear in a sentence actually discussing a work.
+        for point in points:
+            if not WORK_MARKERS.search(point):continue
+            for match in re.finditer(r'«([^»]{3,90})»|“([^”]{3,90})”|"([^"]{3,90})"',point):
+                title=next((x.strip() for x in match.groups() if x), "")
+                if len(topic_terms(title,language))>=2 and title not in names:names.append(title)
+    return names[:2]
 
 class DeckCache:
     """Bounded persistent cache for evidence-verified public-source decks.
@@ -378,7 +428,7 @@ class DeckCache:
             db.execute("DELETE FROM research_decks_v35 WHERE expires<=?",(clock.time(),))
     @staticmethod
     def key(key):
-        return hashlib.sha256(json.dumps(key,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+        return hashlib.sha256(json.dumps(("focus-v37",key),ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
     def get(self,key,count,lang):
         with self.lock:
             row=self.db.execute("SELECT body FROM research_decks_v35 WHERE key=? AND expires>?",(self.key(key),self.clock.time())).fetchone()
@@ -472,7 +522,7 @@ class Engine:
             blocks[0][2].insert(0,(lead,title))
         source={"title":title,"url":f"https://{host}/wiki/Special:PermanentLink/{int(rev)}",
                 "authors":f"https://{host}/w/index.php?title={quote(title.replace(' ','_'))}&action=history",
-                "license":license_url,"project":host,"english_title":next((x.get("title","") for x in page.get("langlinks",[]) if x.get("lang")=="en"),""),"related":linked_titles(raw,title) if not facet else [],"entity_id":page.get("pageprops",{}).get("wikibase_item","") if not facet else ""}
+                "license":license_url,"project":host,"english_title":next((x.get("title","") for x in page.get("langlinks",[]) if x.get("lang")=="en"),""),"related":linked_titles(raw,title) if not facet else [],"entity_id":page.get("pageprops",{}).get("wikibase_item",""),"lead_image":lead,"work_links":work_links(raw,facet or FACETS["asarlari"]) if raw else []}
         article=(source,blocks)
         with self.lock:
             self.cache[key]=article
@@ -543,21 +593,32 @@ class Engine:
                 require_language(deck,language)
                 return deck
         articles=[]; seen=set()
+        scope=topic_facet(queries[-1],language)
         projects=("wikipedia","wikibooks","wikiversity") if language!="uz" else ("wikipedia","wikibooks")
-        def collect(host,query,search=False,related=False,facet=None,linked=False,anchor=(),required=()):
+        def collect(host,query,search=False,related=False,facet=None,linked=False,anchor=(),required=(),work=False):
             if time.monotonic()>deadline-2 or wiki.gate.blocked():return
             try: pages=self._pages(host,query,deadline,search,anchor=anchor)
             except Exception:return
             for page,license_url in pages[:3]:
-                ident=(host,page["pageid"],facet,required)
+                if scope and not work:
+                    # A redirect from "X works" to X is NOT a standalone works article.
+                    direct_work_title=covers(topic_terms(scope[0],language),page["title"],language) and facet_match(page["title"],scope[1])
+                    facet=None if direct_work_title else scope[1]
+                    if not covers(topic_terms(scope[0],language),page["title"],language):continue
+                if work and norm(page["title"])!=norm(query):continue
+                ident=(host,page["pageid"],facet,required,work)
                 if ident in seen:continue
                 seen.add(ident)
                 try:
                     article=self._article(host,page,license_url,deadline,language,facet)
                     if article[1]:
                         if related: article=({**article[0],"context_source":True},article[1])
+                        if scope and not work: article=({**article[0],"topic_scope":scope[1],"work_links":article[0].get("work_links") or []},article[1])
+                        if work: article=({**article[0],"verified_work":True},article[1])
                         if linked: article=({**article[0],"linked_title":True},article[1])
-                        if required: article=({**article[0],"required_terms":required},article[1])
+                        if required and not scope: article=({**article[0],"required_terms":required},article[1])
+                        if not scope and not work and not related and not linked and not relevant(query,page["title"]) and not required and norm(query)!=norm(page["title"]):
+                            article=({**article[0],"required_terms":tuple(sorted(topic_terms(query,language)))},article[1])
                         articles.append(article)
                 except Exception:continue
         capacity=0
@@ -573,6 +634,16 @@ class Engine:
         def expand_primary(limit):
             if not articles:return None
             primary=articles[0][0]
+            if scope:
+                if not works_facet(scope[1]):return None
+                for title,_ in primary.get("work_links",[])[:limit]:
+                    if title in expanded or time.monotonic()>deadline-3:continue
+                    # Only expand links which actually occur in a selected work section.
+                    if not any(covers(topic_terms(label,language),heading+" "+" ".join(rows),language) for name,label in primary.get("work_links",[]) if name==title for heading,rows,_ in articles[0][1]):continue
+                    expanded.add(title);collect(primary["project"],title,work=True)
+                    deck=ready()
+                    if deck:return deck
+                return None
             if primary.get("required_terms"):return None
             for title in primary.get("related",[])[:limit]:
                 if title in expanded or time.monotonic()>deadline-3:continue
@@ -596,7 +667,7 @@ class Engine:
                     if deck:return deck
                 # For arbitrary long topics, query title anchors first and then
                 # check the complete topic against each individual text group.
-                for query,anchor,required in query_plan(queries[-1],language):
+                for query,anchor,required in ([] if scope else query_plan(queries[-1],language)):
                     if time.monotonic()>deadline-3 or wiki.gate.blocked():break
                     collect(host,query,search=True,anchor=anchor,required=required)
                     deck=ready()
@@ -618,7 +689,10 @@ class Engine:
                                     if deck:return deck
                         except Exception:continue
             if project!="wikipedia":
-                for query,anchor,required in query_plan(queries[-1],language)[:3]:
+                if scope:collect(host,scope[0],facet=scope[1])
+                deck=ready()
+                if deck:return deck
+                for query,anchor,required in ([] if scope else query_plan(queries[-1],language)[:3]):
                     collect(host,query,search=True,anchor=anchor,required=required)
                     deck=ready()
                     if deck:return deck
@@ -665,6 +739,10 @@ def assemble(topic,count,language,articles,focus=()):
             # Adjacent sentences from a single section. No invented headings or filler.
             for points in groups(unique):
                 if not generic_evidence(source,heading,points,language):continue
+                if works_facet(source.get("topic_scope")) and not source.get("verified_work"):
+                    if facet_match(heading,("hayoti","tarjimayi holi","yoshlik yillari","bolaligi","biography","early life","childhood","биография","детство")):continue
+                    named=linked_works(source,heading,points,language)
+                    if not named and not WORK_MARKERS.search(" ".join(points)):continue
                 signatures=[terms(point) for point in points]
                 if any(any(len(signature&old)/max(1,len(signature|old))>.75 for old in seen+signatures[:i]) for i,signature in enumerate(signatures)):continue
                 seen.extend(signatures)
@@ -713,8 +791,10 @@ def assemble(topic,count,language,articles,focus=()):
     cover_title=cover_source["title"][:120] if not cover_source.get("required_terms") and (cover_source.get("linked_title") or language in ("ru","en") and not relevant(topic,cover_source["title"])) else topic[:120]
     cards=[{"title":cover_title,"points":[WORDS[language][2]],"highlight":"","source":"Research Engine"}]
     if not cover_source.get("required_terms"):
+        lead=cover_source.get("lead_image","")
+        if lead and re.search(r"\.(?:jpe?g|png|svg)$",lead,re.I):cards[0]["research_image"]=lead
         cover=next((c for c in primary if c[0]["url"]==cover_source["url"] and c[1]==WORDS[language][0] and c[3]),None)
-        if cover and not any(cover[3][0] in candidates[i][3] for i in indexes):cards[0]["research_image"]=cover[3][0]
+        if cover and not cards[0].get("research_image") and not any(cover[3][0] in candidates[i][3] for i in indexes):cards[0]["research_image"]=cover[3][0]
         cards[0]["research_entity_id"]=cover_source.get("entity_id","")
         cards[0]["research_query"]=(cover_source.get("english_title") or cover_source["title"])[:100]
     else:
@@ -725,7 +805,7 @@ def assemble(topic,count,language,articles,focus=()):
     for idx in indexes:
         source,heading,points,images=candidates[idx]
         heading_counts[heading]=heading_counts.get(heading,0)+1
-        if source.get("context_source") and heading==WORDS[language][0]:
+        if (source.get("context_source") or source.get("verified_work")) and heading==WORDS[language][0]:
             title=source["title"]
         elif selected_headings.count(heading)==1 or heading_counts[heading]==1 and heading==WORDS[language][0]:
             title=heading
@@ -734,12 +814,17 @@ def assemble(topic,count,language,articles,focus=()):
             phrase=" ".join(points[0].split()[:9]).rstrip(" ,;:.–-")
             title=phrase[:95].rsplit(" ",1)[0] + "…" if len(phrase)>95 else phrase+"…"
         image=next((n for n in images if n not in used_images),"")
+        if not image and source.get("verified_work"):
+            lead=source.get("lead_image","")
+            if lead and lead not in used_images:image=lead
         if image:used_images.add(image)
         cards.append({"title":title[:120],"points":points,"highlight":f"{WORDS[language][1]}: {source['title']} · CC BY-SA"[:150],
-                      "source_ref":{k:v for k,v in source.items() if k not in ("related","english_title")},"image_query":"","image_entity":"",
+                      "source_ref":{k:v for k,v in source.items() if k not in ("related","english_title","work_links","lead_image")},"image_query":"","image_entity":"",
                       "research_image":image,
                       "research_images":[n for n in images if n!=image][:2],
                       "research_query":photo_query(source,heading,language,points,first=idx==indexes[0]),
+                      "research_lookup":photo_work_titles(source,heading,points,language),
+                      "research_lookup_lang":language,
                       "research_entity_id":source.get("entity_id","") if heading==WORDS[language][0] and idx==indexes[0] else ""})
     content.require_detailed(cards,count)
     require_language(cards,language)
@@ -747,6 +832,10 @@ def assemble(topic,count,language,articles,focus=()):
 
 def photo_query(source,heading,language,points,first=False):
     title=source["title"]
+    if source.get("verified_work"):return (source.get("english_title") or title)[:100]
+    if works_facet(source.get("topic_scope")):
+        names=photo_work_titles(source,heading,points,language)
+        return names[0][:100] if names else ""
     if heading==WORDS[language][0]:
         if first:return (source.get("english_title") or title)[:100]
         # Subsequent introductory extracts must name a specific concept in the text.
@@ -880,7 +969,19 @@ def entity_photo_names(entity,deadline,fetcher=fetch):
         return list(dict.fromkeys(names))[:2]
     except Exception:return []
 
-def find_photo(names,query,deadline,fetcher=fetch,accept=None,entity=""):
+def linked_photo_names(title,language,deadline,fetcher=fetch):
+    if language not in set(LANG.values()) or not isinstance(title,str) or not 3<=len(title)<=100 or any(x in title for x in ("|",":","#")):return []
+    try:
+        data=json.loads(fetcher(f"https://{language}.wikipedia.org/w/api.php",{"action":"query","format":"json","formatversion":2,"titles":title,"prop":"pageimages|pageprops","piprop":"name","pilicense":"free"},deadline,MAX_JSON))
+        for page in data.get("query",{}).get("pages",[]):
+            if page.get("ns")!=0 or norm(page.get("title",""))!=norm(title) or page.get("missing") or "disambiguation" in page.get("pageprops",{}):continue
+            name=page.get("pageimage","")
+            if name and re.search(r"\.(?:jpe?g|png|svg)$",name,re.I):return [name.replace("_"," ")]
+            return entity_photo_names(page.get("pageprops",{}).get("wikibase_item",""),deadline,fetcher)
+    except Exception:pass
+    return []
+
+def find_photo(names,query,deadline,fetcher=fetch,accept=None,entity="",lookups=(),language="uz"):
     """Article files first, then tightly matched search; bounded attempts."""
     tried=set()
     def attempt(candidates):
@@ -896,6 +997,10 @@ def find_photo(names,query,deadline,fetcher=fetch,accept=None,entity=""):
     if result or time.monotonic()>deadline-3 or wiki.gate.blocked():return result
     if entity:
         result=attempt(entity_photo_names(entity,deadline,fetcher))
+        if result:return result
+    for title in list(lookups)[:2]:
+        if time.monotonic()>deadline-3 or wiki.gate.blocked():break
+        result=attempt(linked_photo_names(title,language,deadline,fetcher))
         if result:return result
     if not query:return None
     result=attempt(commons_names(query,deadline,fetcher))

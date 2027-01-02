@@ -59,7 +59,7 @@ IMAGE_SOURCE = os.environ.get("IMAGE_SOURCE", "pixabay")  # "pixabay" yoki "pexe
 TPL_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "tpl_cache")   # fayl shablonlari nusxalari (yo'qolsa, manbadan qayta olinadi)
 TZ_OFFSET = int(os.environ.get("TZ_OFFSET", "5"))         # kunlik limit va statistika uchun soat farqi (O'zbekiston: UTC+5)
 MINIAPP_URL = (os.environ.get("MINIAPP_URL") or "").strip()   # Telegram Mini App (shablonlar oynasi), masalan https://<login>.github.io/eTaqdimot/
-BUILD_ID = "2027-01-01-universal-v36"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
+BUILD_ID = "2027-01-02-focused-v37"   # deploy qilingan kod versiyasi: botda /versiya bilan ko'rinadi
 NEWS_CHANNEL = announcements.channel_name(os.environ.get("NEWS_CHANNEL", announcements.DEFAULT_CHANNEL))
 MINIAPP_VERSION = BUILD_ID + "-" + os.environ.get("MINIAPP_VERSION", "1")      # sahifa yangilanganda keshni almashtirish uchun
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
@@ -1382,8 +1382,9 @@ def download_single_image(task, deadline=None, claimed=None, claim_lock=None):
                     if digest in claimed:return False
                     claimed.add(digest)
                 return True
-            result=research.find_photo(names,fallback,deadline or time.monotonic()+8,accept=claim,entity=spec.get("entity","")) if os.environ.get("ALLOW_COMMONS","1")=="1" else None
+            result=research.find_photo(names,fallback,deadline or time.monotonic()+8,accept=claim,entity=spec.get("entity",""),lookups=spec.get("lookups",[]) if isinstance(spec.get("lookups"),list) else [],language=spec.get("language","uz")) if os.environ.get("ALLOW_COMMONS","1")=="1" else None
             if not result:
+                print(f"Research rasm {idx}: manba fayllari={len(names)}, asar qidiruvi={len(spec.get('lookups',[])) if isinstance(spec.get('lookups'),list) else 0}, Wikimedia cooldown={research.wiki.gate.blocked()}")
                 if fallback and not fallback.startswith(("commons-file:","research-photo:")) and time.monotonic() < (deadline or time.monotonic()+4):
                     return download_single_image((idx,"",fallback,filename),deadline,claimed,claim_lock)
                 return idx,None
