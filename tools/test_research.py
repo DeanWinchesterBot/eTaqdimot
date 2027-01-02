@@ -207,3 +207,7 @@ ns["research_engine"]=N(generate=lambda *a,**k:seen.append(k.get("extra_info",""
 ns["_generate_slide_data"]("Solar panels",3,profiles.pack("Private College",""))
 assert seen[-1]==""
 print("PASS: profile organization not sent to AI or research")
+
+# Exercise the persistent search index and external-source crawler in CI.
+import runpy
+runpy.run_path(str(Path(__file__).resolve().with_name("test_own_search.py")),run_name="__main__")

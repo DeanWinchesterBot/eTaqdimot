@@ -1,5 +1,5 @@
 """Keyless, source-attributed extractive decks. No LLM, no arbitrary URL input.
-Only licensed Wikimedia content is eligible; insufficient evidence is a normal failure.
+Only explicitly licensed registered sources are eligible; insufficient evidence is a normal failure.
 """
 import json
 import hashlib
@@ -13,7 +13,7 @@ from urllib.parse import urlencode, quote, unquote, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError
 from lxml import html
-from . import research_catalog
+from . import research_catalog, search_index
 from . import wiki, content, images as image_quality
 from .text import require_language
 
@@ -29,7 +29,7 @@ SKIP = re.compile(r"^(?:manbalar|adabiyotlar|havolalar|yana qarang|izohlar|qaran
 STOP = set("va bilan haqida mavzusi asoslari the of and in a an for on about и в о об по".split())
 # Decimal points, abbreviations and initials are protected before sentence splitting.
 ABBR = re.compile(r"\b(?:[A-ZА-ЯЁ]|[IVX]+|Mr|Dr|Prof|St|etc|mas|yaʼni|mil|avv|г|им|т|д|рис)\.",re.I)
-HOSTS = {f"{lang}.{project}.org" for lang in set(LANG.values()) for project in ("wikipedia","wikibooks","wikiversity")} | {"commons.wikimedia.org","upload.wikimedia.org","thumb.wikimedia.org","api.openverse.org","www.wikidata.org"}
+HOSTS = {f"{lang}.{project}.org" for lang in set(LANG.values()) for project in ("wikipedia","wikibooks","wikiversity")} | {"commons.wikimedia.org","upload.wikimedia.org","thumb.wikimedia.org","api.openverse.org","www.wikidata.org","www.ebi.ac.uk","developer.mozilla.org"}
 MAX_HTML = 1_500_000
 MAX_JSON = 200_000
 UA = "eTaqdimotBot/2.0 (https://t.me/eTaqdimot_bot; source-attributed education)"
@@ -41,6 +41,8 @@ class InsufficientResearch(RuntimeError):
 
 # Independent search provider has its own cooldown, never bypass Wikimedia limits.
 openverse_gate = wiki.Gate()
+scientific_gate = wiki.Gate()
+crawler_gate = wiki.Gate()
 
 
 def norm(s):
@@ -83,14 +85,14 @@ def fetch(url, params, deadline, limit):
     u=urlsplit(url)
     if u.scheme!="https" or u.hostname not in HOSTS or u.username or u.password or u.port not in (None,443):
         raise InsufficientResearch("Unsupported source")
-    gate=openverse_gate if u.hostname=="api.openverse.org" else wiki.gate
+    gate=openverse_gate if u.hostname=="api.openverse.org" else scientific_gate if u.hostname=="www.ebi.ac.uk" else crawler_gate if u.hostname=="developer.mozilla.org" else wiki.gate
     remaining=deadline-time.monotonic()
     if remaining<1 or not gate.lock.acquire(timeout=min(2,remaining)):
         raise InsufficientResearch("Research busy")
     try:
         if gate.blocked(): raise InsufficientResearch("Source cooldown")
         if params: url+="?"+urlencode(params)
-        req=Request(url,headers={"User-Agent":UA,"Accept":"application/json, text/html"})
+        req=Request(url,headers={"User-Agent":UA,"Accept":"application/json, text/html, application/xml"})
         try:
             with build_opener(SafeRedirect()).open(req,timeout=max(1,min(6,deadline-time.monotonic()))) as r:
                 data=bytearray()
@@ -428,7 +430,7 @@ class DeckCache:
             db.execute("DELETE FROM research_decks_v35 WHERE expires<=?",(clock.time(),))
     @staticmethod
     def key(key):
-        return hashlib.sha256(json.dumps(("focus-v37",key),ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+        return hashlib.sha256(json.dumps(("search-v38",key),ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
     def get(self,key,count,lang):
         with self.lock:
             row=self.db.execute("SELECT body FROM research_decks_v35 WHERE key=? AND expires>?",(self.key(key),self.clock.time())).fetchone()
@@ -438,11 +440,11 @@ class DeckCache:
             if not isinstance(result,list) or result[0].get("source")!="Research Engine":return None
             content.require_detailed(result,count)
             require_language(result,lang)
-            if not all(item.get("source_ref",{}).get("license","").startswith("https://creativecommons.org/licenses/by-sa/") for item in result[1:]):return None
+            if not all(search_index.allowed_license(item.get("source_ref",{}).get("license","")) for item in result[1:]):return None
             return result
         except (ValueError,TypeError,IndexError,AttributeError):return None
     def put(self,key,deck):
-        if not all(item.get("source_ref",{}).get("license","").startswith("https://creativecommons.org/licenses/by-sa/") for item in deck[1:]):return
+        if not all(search_index.allowed_license(item.get("source_ref",{}).get("license","")) for item in deck[1:]):return
         body=json.dumps(deck,ensure_ascii=False,separators=(",",":"))
         if len(body.encode("utf-8"))>128*1024:return
         now=self.clock.time()
@@ -452,9 +454,11 @@ class DeckCache:
             self.db.execute("DELETE FROM research_decks_v35 WHERE key NOT IN (SELECT key FROM research_decks_v35 ORDER BY expires DESC LIMIT 16)")
 
 class Engine:
-    def __init__(self, fetcher=fetch, deck_cache=None):
+    def __init__(self, fetcher=fetch, deck_cache=None, index=None, public_sources=None):
         self.fetch=fetcher
         self.deck_cache=deck_cache
+        self.index=index
+        self.public_sources=public_sources
         self.cache=OrderedDict()
         self.cache_sizes={}
         self.page_cache=OrderedDict()
@@ -462,8 +466,8 @@ class Engine:
         self.lock=threading.Lock()
     def _get_json(self,host,params,deadline):
         return json.loads(self.fetch(f"https://{host}/w/api.php",{"action":"query","format":"json","formatversion":2,**params},deadline,MAX_JSON))
-    def _pages(self,host,query,deadline,search=False,link_target="en",anchor=()):
-        cache_key=(host,query,search,link_target,anchor)
+    def _pages(self,host,query,deadline,search=False,link_target="en",anchor=(),fulltext=False):
+        cache_key=(host,query,search,link_target,anchor,fulltext)
         with self.lock:
             entry=self.page_cache.get(cache_key)
             if entry and time.monotonic()-entry[0]<300:
@@ -471,19 +475,20 @@ class Engine:
                 return entry[1]
         params={"prop":"info|pageprops|langlinks|pageimages","piprop":"name","pilicense":"free","lllang":link_target,"lllimit":1,"inprop":"url","meta":"siteinfo","siprop":"rightsinfo","redirects":"1"}
         params.update({"generator":"search","gsrsearch":query,"gsrnamespace":0,"gsrlimit":5} if search else {"titles":query})
+        if fulltext:params["gsrwhat"]="text"
         result=self._get_json(host,params,deadline).get("query",{})
         rights=result.get("rightsinfo",{})
         license_url=rights.get("url","")
         if not re.fullmatch(r"https?://creativecommons\.org/licenses/by-sa/(?:3\.0|4\.0)/?(?:deed\.[a-zA-Z_-]+)?",license_url):
             return []
-        license_url=license_url.split("deed.",1)[0]
+        license_url=license_url.split("deed.",1)[0].replace("http://creativecommons.org/","https://creativecommons.org/",1)
         pages=[]
         for page in result.get("pages",[]):
             if page.get("missing") or page.get("ns")!=0 or "disambiguation" in page.get("pageprops",{}): continue
             if not page.get("title") or not page.get("pageid") or not page.get("lastrevid"): continue
             if anchor:
                 if not covers(set(anchor),page["title"],host.split(".")[0]):continue
-            elif search and not relevant(query,page["title"]): continue
+            elif search and not fulltext and not relevant(query,page["title"]): continue
             pages.append((page,license_url))
         with self.lock:
             self.page_cache[cache_key]=(time.monotonic(),pages)
@@ -524,6 +529,9 @@ class Engine:
                 "authors":f"https://{host}/w/index.php?title={quote(title.replace(' ','_'))}&action=history",
                 "license":license_url,"project":host,"english_title":next((x.get("title","") for x in page.get("langlinks",[]) if x.get("lang")=="en"),""),"related":linked_titles(raw,title) if not facet else [],"entity_id":page.get("pageprops",{}).get("wikibase_item",""),"lead_image":lead,"work_links":work_links(raw,facet or FACETS["asarlari"]) if raw else []}
         article=(source,blocks)
+        if self.index and blocks:
+            try:self.index.record(article,language,facet)
+            except Exception:pass
         with self.lock:
             self.cache[key]=article
             self.cache.move_to_end(key)
@@ -594,10 +602,13 @@ class Engine:
                 return deck
         articles=[]; seen=set()
         scope=topic_facet(queries[-1],language)
-        projects=("wikipedia","wikibooks","wikiversity") if language!="uz" else ("wikipedia","wikibooks")
-        def collect(host,query,search=False,related=False,facet=None,linked=False,anchor=(),required=(),work=False):
-            if time.monotonic()>deadline-2 or wiki.gate.blocked():return
-            try: pages=self._pages(host,query,deadline,search,anchor=anchor)
+        public_enabled=bool(self.public_sources and language in ("en","ru") and not scope)
+        wiki_deadline=deadline-12 if public_enabled and seconds>=24 else deadline
+        public_tried=False
+        projects=("wikipedia","wikibooks","wikiversity") if language!="uz" or self.index else ("wikipedia","wikibooks")
+        def collect(host,query,search=False,related=False,facet=None,linked=False,anchor=(),required=(),work=False,fulltext=False):
+            if time.monotonic()>wiki_deadline-2 or wiki.gate.blocked():return
+            try: pages=self._pages(host,query,wiki_deadline,search,anchor=anchor,fulltext=fulltext)
             except Exception:return
             for page,license_url in pages[:3]:
                 if scope and not work:
@@ -610,7 +621,7 @@ class Engine:
                 if ident in seen:continue
                 seen.add(ident)
                 try:
-                    article=self._article(host,page,license_url,deadline,language,facet)
+                    article=self._article(host,page,license_url,wiki_deadline,language,facet)
                     if article[1]:
                         if related: article=({**article[0],"context_source":True},article[1])
                         if scope and not work: article=({**article[0],"topic_scope":scope[1],"work_links":article[0].get("work_links") or []},article[1])
@@ -630,6 +641,29 @@ class Engine:
                 capacity=max(capacity,e.available_count)
                 return None
             except ValueError:return None
+        if self.index:
+            # Search own corpus before sending queries to any remote provider. Reapply
+            # the original topic scope; never trust a previous query's selection.
+            try:records=self.index.search(queries[-1],language)
+            except Exception:records=[]
+            for record in records:
+                source,blocks=record["source"],record["blocks"]
+                old_scope=tuple(record.get("facet",[]))
+                if scope:
+                    if not covers(topic_terms(scope[0],language),source["title"],language):continue
+                    if old_scope!=scope[1] and not facet_match(source["title"],scope[1]):
+                        blocks=[b for b in blocks if facet_match(b[0],scope[1])]
+                    source={**source,"topic_scope":scope[1]}
+                else:
+                    # Previously narrow article sections cannot substitute for a general theme.
+                    if old_scope:continue
+                    if not relevant(queries[-1],source["title"]):
+                        source={**source,"required_terms":tuple(sorted(topic_terms(queries[-1],language)))}
+                if blocks:articles.append((source,blocks))
+            deck=ready()
+            if deck:
+                print(f"Own Search: local index hit ({len(records)} sources)")
+                return deck
         expanded=set()
         def expand_primary(limit):
             if not articles:return None
@@ -644,14 +678,32 @@ class Engine:
                     deck=ready()
                     if deck:return deck
                 return None
-            if primary.get("required_terms"):return None
+            if primary.get("required_terms") or primary.get("project") not in HOSTS:return None
             for title in primary.get("related",[])[:limit]:
                 if title in expanded or time.monotonic()>deadline-3:continue
                 expanded.add(title)
-                collect(primary["project"],title,related=True)
+                collect(primary["project"],title,related=True,required=tuple(sorted(topic_terms(queries[-1],language))) if self.index else ())
                 deck=ready()
                 if deck:return deck
             return None
+        def discover_public():
+            nonlocal public_tried
+            if public_tried or not public_enabled or time.monotonic()>deadline-3:return None
+            public_tried=True
+            for article in self.public_sources.discover(queries[-1],language,deadline):
+                if self.index:
+                    try:self.index.record(article,language)
+                    except Exception:pass
+                source,blocks=article
+                articles.append(({**source,"required_terms":tuple(sorted(topic_terms(queries[-1],language)))},blocks))
+                deck=ready()
+                if deck:
+                    print("Own Search: independent public-source crawler")
+                    return deck
+            return None
+        if wiki.gate.blocked():
+            deck=discover_public()
+            if deck:return deck
         for project in projects:
             host=f"{language}.{project}.org"
             for query in queries:
@@ -659,6 +711,21 @@ class Engine:
                     collect(host,query,search)
                     deck=ready()
                     if deck:return deck
+            if self.index and not scope and time.monotonic()>wiki_deadline-2:
+                pass  # reserve time for the independent corpus
+            elif self.index and not scope:
+                required=tuple(sorted(topic_terms(queries[-1],language)))
+                if required:
+                    # Same official API, but title no longer has to equal the question.
+                    # Actual text is checked per slide, not accepted because search ranked it.
+                    collect(host,queries[-1],search=True,fulltext=True,required=required)
+                    deck=ready()
+                    if deck:return deck
+                    variants=query_plan(queries[-1],language)
+                    if variants:
+                        collect(host,variants[0][0],search=True,fulltext=True,required=required)
+                        deck=ready()
+                        if deck:return deck
             if project=="wikipedia":
                 facet=topic_facet(queries[-1],language)
                 if facet:
@@ -676,11 +743,11 @@ class Engine:
                 deck=expand_primary(2)
                 if deck:return deck
                 # Exact cross-language links, not machine translations or foreign text.
-                if not articles and time.monotonic()<deadline-5:
+                if not articles and time.monotonic()<wiki_deadline-5:
                     for foreign in ("en","ru","uz"):
-                        if foreign==language or time.monotonic()>deadline-5:continue
+                        if foreign==language or time.monotonic()>wiki_deadline-5:continue
                         try:
-                            links=self._pages(f"{foreign}.wikipedia.org",queries[-1],deadline,link_target=language)
+                            links=self._pages(f"{foreign}.wikipedia.org",queries[-1],wiki_deadline,link_target=language)
                             for page,_ in links[:1]:
                                 target=next((l.get("title") for l in page.get("langlinks",[]) if l.get("lang")==language and isinstance(l.get("title"),str)),None)
                                 if target and len(target)<=180 and "|" not in target:
@@ -696,7 +763,9 @@ class Engine:
                     collect(host,query,search=True,anchor=anchor,required=required)
                     deck=ready()
                     if deck:return deck
-            if wiki.gate.blocked() or time.monotonic()>deadline-2:break
+            if wiki.gate.blocked() or time.monotonic()>wiki_deadline-2:break
+        deck=discover_public()
+        if deck:return deck
         # Related source expansion only from links in a directly relevant article.
         # Keep at least half of content in primary sources; no unrelated filler.
         deck=expand_primary(4)
@@ -723,6 +792,12 @@ def language_ok(text,language):
         uzbek=sum(w in {"va","ham","uchun","bilan","bu","esa","orqali","yoki","boʻlgan","edi","bir","shuningdek"} or w.endswith(("ning","lar","lari","dan","dagi","gan","ishi")) for w in words)
         if english>=4 and uzbek<2:return False
     return True
+
+def license_label(url):
+    if "/publicdomain/zero/" in url:return "CC0"
+    if "/licenses/by-sa/" in url:return "CC BY-SA"
+    if "/licenses/by/" in url:return "CC BY"
+    return "Source license"
 
 def assemble(topic,count,language,articles,focus=()):
     # Pick entire source sentences, preserving their order and factual wording.
@@ -818,7 +893,7 @@ def assemble(topic,count,language,articles,focus=()):
             lead=source.get("lead_image","")
             if lead and lead not in used_images:image=lead
         if image:used_images.add(image)
-        cards.append({"title":title[:120],"points":points,"highlight":f"{WORDS[language][1]}: {source['title']} · CC BY-SA"[:150],
+        cards.append({"title":title[:120],"points":points,"highlight":f"{WORDS[language][1]}: {source['title']} · {license_label(source['license'])}"[:150],
                       "source_ref":{k:v for k,v in source.items() if k not in ("related","english_title","work_links","lead_image")},"image_query":"","image_entity":"",
                       "research_image":image,
                       "research_images":[n for n in images if n!=image][:2],
@@ -860,9 +935,9 @@ def source_notes(item):
     if ref.get("origin")=="computed":
         return ("Original educational explanation and mathematical derivation. Related reading (not a quoted source): "+str(ref.get("url","")))
     # All field values are metadata from the pinned, permitted source.
-    return ("Source excerpt (selected and rearranged; CC BY-SA)\n"
+    return (f"Source excerpt (selected and rearranged; {license_label(str(ref.get('license','')))})\n"
             + str(ref.get("title",""))+"\n"+str(ref.get("url",""))+"\n"
-            +"Contributors: "+str(ref.get("authors",""))+"\nLicense: "+str(ref.get("license","")))
+            +"Contributors: "+str(ref.get("authors",""))+"\nLicense: "+str(ref.get("license",""))+("\nRetrieved: "+str(ref["retrieved"]) if ref.get("retrieved") else ""))
 
 def commons_photo(name, deadline, fetcher=fetch):
     """Resolve an exact article-linked file; validate reuse rights and origin before download."""
